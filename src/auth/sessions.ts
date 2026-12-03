@@ -1,0 +1,63 @@
+import type { Context } from "hono";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { randomToken, sha256Hex } from "../lib/crypto";
+import { DAY, addMs, iso } from "../lib/time";
+import type { AppEnv, SessionUser } from "../types";
+
+export const SESSION_COOKIE = "__Host-session";
+const IDLE_LIMIT_MS = 7 * DAY;
+const ABSOLUTE_LIMIT_MS = 30 * DAY;
+
+/** Creates a session and returns the raw cookie value. Only its hash is stored. */
+export async function createSession(db: D1Database, userId: string): Promise<string> {
+  const raw = randomToken(32);
+  const now = new Date();
+  await db
+    .prepare("INSERT INTO sessions (id_hash, user_id, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?)")
+    .bind(await sha256Hex(raw), userId, iso(now), iso(now), iso(addMs(now, ABSOLUTE_LIMIT_MS)))
+    .run();
+  return raw;
+}
+
+/** Returns the user for a live session, or null. A session dies when revoked, idle, past its absolute limit, or its user is inactive. */
+export async function readSession(db: D1Database, raw: string): Promise<{ user: SessionUser; hash: string } | null> {
+  const hash = await sha256Hex(raw);
+  const now = new Date();
+  const user = await db
+    .prepare(
+      `SELECT u.id, u.email, u.name, u.role
+         FROM sessions s JOIN users u ON u.id = s.user_id
+        WHERE s.id_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND s.last_seen_at > ? AND u.active = 1`,
+    )
+    .bind(hash, iso(now), iso(addMs(now, -IDLE_LIMIT_MS)))
+    .first<SessionUser>();
+  if (!user) return null;
+  await db.prepare("UPDATE sessions SET last_seen_at = ? WHERE id_hash = ?").bind(iso(now), hash).run();
+  return { user, hash };
+}
+
+export function revokeSessionStatement(db: D1Database, hash: string): D1PreparedStatement {
+  return db.prepare("UPDATE sessions SET revoked_at = ? WHERE id_hash = ? AND revoked_at IS NULL").bind(iso(new Date()), hash);
+}
+
+export function revokeAllSessionsStatement(db: D1Database, userId: string): D1PreparedStatement {
+  return db.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(iso(new Date()), userId);
+}
+
+export function setSessionCookie(c: Context<AppEnv>, raw: string): void {
+  setCookie(c, SESSION_COOKIE, raw, {
+    path: "/",
+    httpOnly: true,
+    secure: true,
+    sameSite: "Lax",
+    maxAge: ABSOLUTE_LIMIT_MS / 1000,
+  });
+}
+
+export function readSessionCookie(c: Context<AppEnv>): string | undefined {
+  return getCookie(c, SESSION_COOKIE);
+}
+
+export function clearSessionCookie(c: Context<AppEnv>): void {
+  deleteCookie(c, SESSION_COOKIE, { path: "/", secure: true });
+}

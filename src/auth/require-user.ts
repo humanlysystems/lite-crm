@@ -1,0 +1,23 @@
+import type { MiddlewareHandler } from "hono";
+import { AppError } from "../lib/errors";
+import type { AppEnv, Role } from "../types";
+import { readSession, readSessionCookie } from "./sessions";
+
+export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const raw = readSessionCookie(c);
+  const session = raw ? await readSession(c.env.DB, raw) : null;
+  if (!session) throw new AppError(401, "signed_out", "Sign in to continue.");
+  c.set("user", session.user);
+  c.set("sessionHash", session.hash);
+  await next();
+};
+
+/** Use after requireUser. */
+export function requireRole(...allowed: Role[]): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    if (!allowed.includes(c.get("user").role)) {
+      throw new AppError(403, "forbidden", "You don't have access to this.");
+    }
+    await next();
+  };
+}

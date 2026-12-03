@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { handleError, handleNotFound } from "./lib/errors";
 import { csrfGuard } from "./middleware/csrf";
 import { requestId } from "./middleware/request-id";
+import { authRoutes, meRoutes } from "./routes/auth";
 import { healthRoutes } from "./routes/health";
 import type { AppEnv } from "./types";
 
@@ -13,3 +14,5 @@ app.notFound(handleNotFound);
 app.use("/api/*", csrfGuard);
 
 app.route("/api/health", healthRoutes);
+app.route("/api/auth", authRoutes);
+app.route("/api/me", meRoutes);
