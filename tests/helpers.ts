@@ -1,0 +1,69 @@
+import { env } from "cloudflare:test";
+import { app } from "../src/app";
+import type { Role } from "../src/types";
+
+export const ORIGIN = "http://localhost:8787";
+
+export type SentEmail = EmailMessageBuilder;
+
+/**
+ * Env with a fake email binding that records messages instead of sending them, and a rate limiter
+ * that always allows. Storage persists across tests within one file, so the real limiter would trip
+ * after ten sign-ins from the same test IP. Rate limiting has its own test using the real binding.
+ */
+export function testEnv(): { env: Env; sent: SentEmail[] } {
+  const sent: SentEmail[] = [];
+  const EMAIL: SendEmail = {
+    send: async (message: EmailMessage | EmailMessageBuilder) => {
+      if ("subject" in message) sent.push(message);
+      return { messageId: `test-${sent.length}` };
+    },
+  };
+  const AUTH_LIMITER: RateLimit = { limit: async () => ({ success: true }) };
+  return { env: { ...env, EMAIL, AUTH_LIMITER }, sent };
+}
+
+interface CallOptions {
+  body?: unknown;
+  cookie?: string;
+  headers?: Record<string, string>;
+}
+
+/** Calls the app the way the browser app will: same origin, custom header, JSON. */
+export function call(e: Env, method: string, path: string, opts: CallOptions = {}) {
+  const headers: Record<string, string> = { Origin: ORIGIN, "X-Requested-With": "lite-crm", ...opts.headers };
+  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  if (opts.cookie) headers.Cookie = opts.cookie;
+  return app.request(path, { method, headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body) }, e);
+}
+
+export function sessionCookie(res: Response): string {
+  const match = (res.headers.get("Set-Cookie") ?? "").match(/__Host-session=([^;]+)/);
+  return match ? `__Host-session=${match[1]}` : "";
+}
+
+let seq = 0;
+export async function seedUser(e: Env, opts: { email?: string; role?: Role; active?: boolean; name?: string } = {}) {
+  seq += 1;
+  const id = `user-${seq}-${crypto.randomUUID()}`;
+  const email = opts.email ?? `person${seq}@acme.example`;
+  const now = new Date().toISOString();
+  await e.DB.prepare("INSERT INTO users (id, email, name, role, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .bind(id, email, opts.name ?? "", opts.role ?? "sales", opts.active === false ? 0 : 1, now, now)
+    .run();
+  return { id, email };
+}
+
+/** Signs a user in through the real magic-link endpoints and returns the session cookie. */
+export async function signIn(e: Env, sent: SentEmail[], email: string): Promise<string> {
+  await call(e, "POST", "/api/auth/link", { body: { email } });
+  const token = extractToken(sent.at(-1));
+  const res = await call(e, "POST", "/api/auth/redeem", { body: { token } });
+  return sessionCookie(res);
+}
+
+export function extractToken(mail: SentEmail | undefined): string {
+  const match = (mail?.text ?? "").match(/#token=([A-Za-z0-9_-]+)/);
+  if (!match?.[1]) throw new Error("no sign-in link in email");
+  return match[1];
+}
