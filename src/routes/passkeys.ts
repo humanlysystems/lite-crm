@@ -1,0 +1,181 @@
+import {
+  generateAuthenticationOptions,
+  generateRegistrationOptions,
+  verifyAuthenticationResponse,
+  verifyRegistrationResponse,
+} from "@simplewebauthn/server";
+import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
+import { Hono } from "hono";
+import { z } from "zod";
+import { auditStatement } from "../audit";
+import { consumeChallenge, storeChallenge } from "../auth/challenges";
+import { requireUser } from "../auth/require-user";
+import { createSession, setSessionCookie } from "../auth/sessions";
+import { findActiveUserByEmail, findActiveUserById } from "../auth/users-repo";
+import { base64url, hmacSha256Hex } from "../lib/crypto";
+import { AppError } from "../lib/errors";
+import { clientIp, enforceLimit } from "../lib/rate-limit";
+import { nowIso } from "../lib/time";
+import { parseJson } from "../lib/validate";
+import type { AppEnv } from "../types";
+
+const EmailBody = z.object({ email: z.email().max(254) });
+const isObject = (v: unknown) => typeof v === "object" && v !== null;
+const VerifyAuthBody = z.object({ challengeId: z.string().max(40), response: z.custom<AuthenticationResponseJSON>(isObject) });
+const VerifyRegisterBody = z.object({
+  challengeId: z.string().max(40),
+  response: z.custom<RegistrationResponseJSON>(isObject),
+  name: z.string().trim().min(1).max(60).default("Passkey"),
+});
+const RenameBody = z.object({ name: z.string().trim().min(1).max(60) });
+
+const passkeyFailed = () => new AppError(400, "passkey_failed", "That passkey didn't work. Try again or use Sign in.");
+
+interface PasskeyRow {
+  id: string;
+  user_id: string;
+  // D1 returns BLOB columns as an array of byte values.
+  public_key: ArrayBuffer | number[];
+  counter: number;
+  transports: string;
+}
+
+// simplewebauthn v14 types transports as plain strings.
+async function descriptors(db: D1Database, userId: string) {
+  const { results } = await db.prepare("SELECT id, transports FROM passkeys WHERE user_id = ?").bind(userId).all<{ id: string; transports: string }>();
+  return results.map((r) => ({ id: r.id, transports: JSON.parse(r.transports) as string[] }));
+}
+
+// Stable fake credential id for emails with no passkeys, so the options look the same as a real user's.
+async function fakeCredentialId(secret: string, email: string): Promise<string> {
+  const hex = await hmacSha256Hex(secret, `fake-credential:${email.trim().toLowerCase()}`);
+  const bytes = new Uint8Array(hex.match(/../g)!.map((h) => parseInt(h, 16)));
+  return base64url(bytes);
+}
+
+/** Public: sign in with a passkey. */
+export const passkeySignInRoutes = new Hono<AppEnv>()
+  .post("/options", async (c) => {
+    const { email } = await parseJson(c, EmailBody);
+    await enforceLimit(c.env.AUTH_LIMITER, `pk-options:ip:${clientIp(c)}`);
+    const user = await findActiveUserByEmail(c.env.DB, email);
+    const real = user ? await descriptors(c.env.DB, user.id) : [];
+    const allowCredentials = real.length > 0 ? real : [{ id: await fakeCredentialId(c.env.AUTH_SECRET, email) }];
+    const options = await generateAuthenticationOptions({ rpID: c.env.RP_ID, allowCredentials, userVerification: "preferred" });
+    const challengeId = await storeChallenge(c.env.DB, options.challenge, user?.id ?? null, "authenticate");
+    return c.json({ challengeId, options });
+  })
+
+  .post("/verify", async (c) => {
+    const { challengeId, response } = await parseJson(c, VerifyAuthBody);
+    await enforceLimit(c.env.AUTH_LIMITER, `pk-verify:ip:${clientIp(c)}`);
+    const challenge = await consumeChallenge(c.env.DB, challengeId, "authenticate");
+    if (!challenge || typeof response.id !== "string") throw passkeyFailed();
+
+    const key = await c.env.DB.prepare(
+      "SELECT p.id, p.user_id, p.public_key, p.counter, p.transports FROM passkeys p JOIN users u ON u.id = p.user_id WHERE p.id = ? AND u.active = 1",
+    )
+      .bind(response.id)
+      .first<PasskeyRow>();
+    // The challenge was issued for a specific email; the passkey must belong to that person.
+    if (!key || key.user_id !== challenge.user_id) throw passkeyFailed();
+
+    const result = await verifyAuthenticationResponse({
+      response,
+      expectedChallenge: challenge.challenge,
+      expectedOrigin: c.env.APP_ORIGIN,
+      expectedRPID: c.env.RP_ID,
+      credential: {
+        id: key.id,
+        publicKey: new Uint8Array(key.public_key),
+        counter: key.counter,
+        transports: JSON.parse(key.transports) as string[],
+      },
+    }).catch(() => null);
+    if (!result?.verified) throw passkeyFailed();
+
+    const raw = await createSession(c.env.DB, key.user_id);
+    await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ?").bind(result.authenticationInfo.newCounter, nowIso(), key.id),
+      auditStatement(c.env.DB, { actorId: key.user_id, action: "auth.sign_in", objectType: "user", objectId: key.user_id, detail: { method: "passkey" } }),
+    ]);
+    setSessionCookie(c, raw);
+    return c.json({ user: await findActiveUserById(c.env.DB, key.user_id) });
+  });
+
+/** Signed in: add, list, rename and remove your own passkeys. */
+export const passkeyManageRoutes = new Hono<AppEnv>()
+  .use("*", requireUser)
+
+  .get("/", async (c) => {
+    const { results } = await c.env.DB.prepare("SELECT id, name, created_at, last_used_at FROM passkeys WHERE user_id = ? ORDER BY created_at")
+      .bind(c.get("user").id)
+      .all();
+    return c.json({ passkeys: results });
+  })
+
+  .post("/register/options", async (c) => {
+    const user = c.get("user");
+    const options = await generateRegistrationOptions({
+      rpName: c.env.APP_NAME,
+      rpID: c.env.RP_ID,
+      userName: user.email,
+      userDisplayName: user.name || user.email,
+      // Copied into a fresh Uint8Array: the library wants an ArrayBuffer-backed array and the runtime
+      // types give TextEncoder output a wider ArrayBufferLike backing.
+      userID: new Uint8Array(new TextEncoder().encode(user.id)),
+      excludeCredentials: await descriptors(c.env.DB, user.id),
+      authenticatorSelection: { residentKey: "preferred", userVerification: "preferred" },
+      attestationType: "none",
+    });
+    const challengeId = await storeChallenge(c.env.DB, options.challenge, user.id, "register");
+    return c.json({ challengeId, options });
+  })
+
+  .post("/register/verify", async (c) => {
+    const user = c.get("user");
+    const { challengeId, response, name } = await parseJson(c, VerifyRegisterBody);
+    const challenge = await consumeChallenge(c.env.DB, challengeId, "register");
+    if (!challenge || challenge.user_id !== user.id) throw passkeyFailed();
+    const result = await verifyRegistrationResponse({
+      response,
+      expectedChallenge: challenge.challenge,
+      expectedOrigin: c.env.APP_ORIGIN,
+      expectedRPID: c.env.RP_ID,
+    }).catch(() => null);
+    if (!result?.verified) throw passkeyFailed();
+    const { credential } = result.registrationInfo;
+    await c.env.DB.batch([
+      c.env.DB.prepare("INSERT INTO passkeys (id, user_id, public_key, counter, transports, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(
+        credential.id,
+        user.id,
+        credential.publicKey,
+        credential.counter,
+        JSON.stringify(credential.transports ?? []),
+        name,
+        nowIso(),
+      ),
+      auditStatement(c.env.DB, { actorId: user.id, action: "passkey.added", objectType: "passkey", objectId: credential.id }),
+    ]);
+    return c.json({ passkey: { id: credential.id, name } }, 201);
+  })
+
+  .patch("/:id", async (c) => {
+    const { name } = await parseJson(c, RenameBody);
+    const res = await c.env.DB.prepare("UPDATE passkeys SET name = ? WHERE id = ? AND user_id = ?").bind(name, c.req.param("id"), c.get("user").id).run();
+    if (res.meta.changes === 0) throw new AppError(404, "not_found", "Not found.");
+    return c.json({ ok: true });
+  })
+
+  // Credentials are security material, not CRM records, so removal is a real delete.
+  // The audit row is written even when nothing matched: it records the attempt, and saves a second round trip.
+  .delete("/:id", async (c) => {
+    const user = c.get("user");
+    const id = c.req.param("id");
+    const [del] = await c.env.DB.batch([
+      c.env.DB.prepare("DELETE FROM passkeys WHERE id = ? AND user_id = ?").bind(id, user.id),
+      auditStatement(c.env.DB, { actorId: user.id, action: "passkey.removed", objectType: "passkey", objectId: id }),
+    ]);
+    if (del!.meta.changes === 0) throw new AppError(404, "not_found", "Not found.");
+    return c.json({ ok: true });
+  });
