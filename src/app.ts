@@ -4,6 +4,7 @@ import { csrfGuard } from "./middleware/csrf";
 import { requestId } from "./middleware/request-id";
 import { authRoutes, meRoutes } from "./routes/auth";
 import { healthRoutes } from "./routes/health";
+import { userRoutes } from "./routes/users";
 import type { AppEnv } from "./types";
 
 export const app = new Hono<AppEnv>();
@@ -16,3 +17,4 @@ app.use("/api/*", csrfGuard);
 app.route("/api/health", healthRoutes);
 app.route("/api/auth", authRoutes);
 app.route("/api/me", meRoutes);
+app.route("/api/users", userRoutes);
