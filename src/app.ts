@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { handleError, handleNotFound } from "./lib/errors";
 import { csrfGuard } from "./middleware/csrf";
 import { requestId } from "./middleware/request-id";
+import { securityHeaders } from "./middleware/security-headers";
 import { activityRoutes } from "./routes/activities";
 import { authRoutes, meRoutes } from "./routes/auth";
 import { companyRoutes } from "./routes/companies";
@@ -37,6 +38,8 @@ import type { AppEnv } from "./types";
 
 export const app = new Hono<AppEnv>();
 
+// First, so its after-next() step runs last and sees every response, error and 404 answers included.
+app.use("*", securityHeaders);
 app.use("*", requestId);
 app.onError(handleError);
 app.notFound(handleNotFound);

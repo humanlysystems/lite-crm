@@ -16,8 +16,9 @@ import {
   getInvoiceApproval,
   getSealMode,
 } from "../invoices/billing-settings";
-import { type BusinessImage, imageProblem, readImageInfo } from "../invoices/images";
+import { type BusinessImage, MAX_IMAGE_BYTES, imageProblem, readImageInfo } from "../invoices/images";
 import { TemplateOptionsSchema, parseTemplateOptions } from "../invoices/templates";
+import { readBodyCapped } from "../lib/body";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
@@ -35,6 +36,8 @@ const INVOICE_WRITERS = requireRole("admin", "manager", "sales", "accounts");
 
 const text = (max: number) => z.string().trim().max(max);
 const notFound = () => new AppError(404, "not_found", "Not found.");
+const IMAGE_UPLOAD_MAX_BYTES = MAX_IMAGE_BYTES + 64 * 1024;
+const imageTooLarge = () => new AppError(413, "too_large", "The file is over 512 KB. Save a smaller copy and try again.");
 
 const ProfileBody = z.object({
   legalName: text(200),
@@ -193,9 +196,11 @@ export const billingRoutes = new Hono<AppEnv>()
   // Raw image body; the type comes from its bytes (src/invoices/images.ts).
   .put("/profile/:slot{logo|icon|seal}", ADMIN_ONLY, async (c) => {
     const slot = c.req.param("slot") as BusinessImage;
-    const length = Number(c.req.header("Content-Length") ?? "0");
-    if (length > 600 * 1024) throw new AppError(413, "too_large", "The file is over 512 KB. Save a smaller copy and try again.");
-    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    // Counted while streaming (Content-Length alone can be absent or wrong). A little over the image limit,
+    // so a file just past 512 KB still gets imageProblem's own message rather than a bare 413.
+    const bytes = await readBodyCapped(c.req.raw, IMAGE_UPLOAD_MAX_BYTES).catch((error: unknown) => {
+      throw error instanceof AppError && error.status === 413 ? imageTooLarge() : error;
+    });
     const problem = imageProblem(slot, bytes);
     if (problem) throw new AppError(400, "bad_image", problem);
     const info = readImageInfo(bytes)!;

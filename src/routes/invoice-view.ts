@@ -3,6 +3,7 @@ import { storedPdfResponse } from "../invoices/pdf";
 import { renderInvoiceHtml } from "../invoices/render";
 import { type InvoiceRow, invoiceView, loadLines } from "../invoices/repo";
 import { canPayOnline, createCheckoutSession, handleCheckoutCompleted, stripeEnabled, verifyStripeSignature } from "../invoices/stripe";
+import { readTextCapped } from "../lib/body";
 import { sha256Hex } from "../lib/crypto";
 import { clientIp } from "../lib/rate-limit";
 import type { AppEnv } from "../types";
@@ -72,10 +73,15 @@ export const invoiceViewRoutes = new Hono<AppEnv>()
     }
   });
 
+/** Stripe's checkout events are a few KB; 64 KB leaves ample room. */
+const STRIPE_WEBHOOK_MAX_BYTES = 64 * 1024;
+
 /** Stripe's webhook (design §7). Signed with STRIPE_WEBHOOK_SECRET; anything unsigned or stale is refused. */
 export const stripeWebhookRoutes = new Hono<AppEnv>().post("/stripe", async (c) => {
   if (!stripeEnabled(c.env)) return c.text("Not found.", 404);
-  const body = await c.req.text();
+  // Read (capped) before the signature check: the HMAC needs the exact bytes, and the cap keeps an
+  // unauthenticated caller from making us buffer an unbounded body first.
+  const body = await readTextCapped(c.req.raw, STRIPE_WEBHOOK_MAX_BYTES);
   if (!(await verifyStripeSignature(c.env.STRIPE_WEBHOOK_SECRET!, c.req.header("Stripe-Signature"), body))) return c.text("Bad signature.", 400);
   const event = JSON.parse(body) as { type?: string; data?: { object?: unknown } };
   if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {

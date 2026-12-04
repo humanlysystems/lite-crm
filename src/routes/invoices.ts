@@ -32,7 +32,7 @@ import { randomToken, sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
-import { parseJson } from "../lib/validate";
+import { jsonCapForText, parseJson } from "../lib/validate";
 import type { AppEnv } from "../types";
 
 // Invoices (design §7). Admin, Manager, Sales and Accounts create, send, mark paid and credit; Viewer reads.
@@ -63,6 +63,11 @@ const DraftBody = z.object({
   // Only read when "Seal on invoices" is set to choose per invoice.
   applySeal: z.boolean().default(false),
 });
+/**
+ * A full draft: 100 lines of up to 2,000-character descriptions plus notes, address and ids, about 225k
+ * characters at most. Rounded up so a legitimate maximal invoice is never refused.
+ */
+const DRAFT_JSON_BYTES = jsonCapForText(250_000);
 const PaidBody = z.object({ paidOn: isoDay, note: z.string().trim().max(500).default("") });
 const STATUS_FILTERS = ["draft", "sent", "overdue", "paid", "void", "all"] as const;
 const PAGE = 50;
@@ -286,7 +291,7 @@ export const invoiceRoutes = new Hono<AppEnv>()
   })
 
   .put("/:id", INVOICE_WRITERS, async (c) => {
-    const body = await parseJson(c, DraftBody);
+    const body = await parseJson(c, DraftBody, DRAFT_JSON_BYTES);
     const invoice = await visibleInvoice(c);
     if (invoice.status !== "draft") throw new AppError(409, "not_draft", "A sent invoice can't be changed. Issue a credit note and a new invoice instead.");
     if (invoice.version !== body.version) throw new AppError(409, "stale", "This invoice changed since you opened it. Reload and try again.");
