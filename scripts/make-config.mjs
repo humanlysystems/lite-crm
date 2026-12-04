@@ -15,7 +15,7 @@ if (!target || !databaseId) {
 
 const envFile = `deploy.${target}.env`;
 const fromFile = existsSync(envFile) ? parseEnvFile(readFileSync(envFile, "utf8")) : {};
-const keys = ["APP_ORIGIN", "MAIL_FROM", "TURNSTILE_SITE_KEY", "ROUTE"];
+const keys = ["APP_ORIGIN", "MAIL_FROM", "TURNSTILE_SITE_KEY", "SECURITY_EMAIL", "ROUTE"];
 const env = Object.fromEntries(keys.map((k) => [k, process.env[k] ?? fromFile[k]]));
 
 try {

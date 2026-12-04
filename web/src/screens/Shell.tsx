@@ -150,8 +150,8 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
             </span>
           </span>
         </Link>
-        <a className="credit" href="https://litecrm.org" target="_blank" rel="noopener">
-          Lite CRM
+        <a className="credit logo-credit" href="https://litecrm.org" target="_blank" rel="noopener">
+          <img src="/logo.svg" alt="Lite CRM" width={53} height={15} />
         </a>
       </aside>
 

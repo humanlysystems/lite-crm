@@ -91,11 +91,14 @@ export function deploySettings(target, env) {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mailFrom)) problems.push("MAIL_FROM must be an address on a domain onboarded to Cloudflare Email Sending.");
   const turnstileSiteKey = (env.TURNSTILE_SITE_KEY ?? "").trim();
   if (!turnstileSiteKey) problems.push("TURNSTILE_SITE_KEY is missing: create an invisible Turnstile widget for your hostname.");
+  // Shown on /security and in /.well-known/security.txt, so people who find a flaw know whom to tell.
+  const securityEmail = (env.SECURITY_EMAIL ?? "").trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(securityEmail)) problems.push("SECURITY_EMAIL must be the address that takes security reports for this install.");
   const route = (env.ROUTE ?? "").trim();
   if (route && target !== "production") problems.push("ROUTE (a custom domain) is for production only; staging stays on workers.dev.");
   if (route && origin && route !== origin.host) problems.push(`ROUTE must be the host of APP_ORIGIN (${origin.host}).`);
   if (problems.length) throw new Error(problems.join("\n"));
-  return { origin: origin.origin, rpId: origin.hostname, mailFrom, turnstileSiteKey, route: route || null };
+  return { origin: origin.origin, rpId: origin.hostname, mailFrom, turnstileSiteKey, securityEmail, route: route || null };
 }
 
 /**
@@ -118,6 +121,7 @@ export function generateConfig(baseConfigText, target, databaseId, settings) {
     RP_ID: settings.rpId,
     MAIL_FROM: settings.mailFrom,
     TURNSTILE_SITE_KEY: settings.turnstileSiteKey,
+    SECURITY_EMAIL: settings.securityEmail,
   };
   config.d1_databases = config.d1_databases.map((d) => (d.binding === "DB" ? { ...d, database_name: names.database, database_id: databaseId } : d));
   config.r2_buckets = config.r2_buckets.map((b) => (b.binding === "FILES" ? { ...b, bucket_name: names.bucket } : b));

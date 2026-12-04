@@ -102,10 +102,15 @@ function savedAdminEmail() {
   return (process.env.ADMIN_EMAIL ?? fromFile).trim().toLowerCase();
 }
 
+/** One saved answer, so asking again offers it as the default. */
+function savedEnvValue(target, key) {
+  return (process.env[key] ?? readEnvFile(`deploy.${target}.env`)[key] ?? "").trim();
+}
+
 /** Settings from the environment, then deploy.<target>.env; null when something needed is missing. */
 function savedSettings(target) {
   const file = readEnvFile(`deploy.${target}.env`);
-  const env = Object.fromEntries(["APP_ORIGIN", "MAIL_FROM", "TURNSTILE_SITE_KEY", "ROUTE"].map((k) => [k, process.env[k] ?? file[k]]));
+  const env = Object.fromEntries(["APP_ORIGIN", "MAIL_FROM", "TURNSTILE_SITE_KEY", "SECURITY_EMAIL", "ROUTE"].map((k) => [k, process.env[k] ?? file[k]]));
   try {
     return deploySettings(target, env);
   } catch {
@@ -192,6 +197,13 @@ async function interview(target, accountId) {
   const adminEmail = (
     await askUntil("Email of the first Admin (gets the sign-in link)", (a) => (EMAIL_PATTERN.test(a) ? "" : "Type an email address."), savedAdminEmail())
   ).toLowerCase();
+  const securityEmail = (
+    await askUntil(
+      "Email for security reports (shown on the install's /security page)",
+      (a) => (EMAIL_PATTERN.test(a) ? "" : "Type an email address."),
+      savedEnvValue(target, "SECURITY_EMAIL") || adminEmail,
+    )
+  ).toLowerCase();
   const hostname = new URL(placement.origin).hostname;
   const turnstile = await turnstileFor(accountId, hostname);
 
@@ -199,13 +211,13 @@ async function interview(target, accountId) {
   const current = existsSync(envFile) ? readFileSync(envFile, "utf8") : "";
   writeFileSync(
     envFile,
-    updateEnvFile(current, { APP_ORIGIN: placement.origin, MAIL_FROM: mailFrom, TURNSTILE_SITE_KEY: turnstile.siteKey, ROUTE: placement.route ?? "" }),
+    updateEnvFile(current, { APP_ORIGIN: placement.origin, MAIL_FROM: mailFrom, TURNSTILE_SITE_KEY: turnstile.siteKey, SECURITY_EMAIL: securityEmail, ROUTE: placement.route ?? "" }),
   );
   writeFileSync(".admin-email", `${adminEmail}\n`);
   ok(`Saved your answers in ${envFile} and .admin-email (both untracked).`);
 
   enableEmailSending(mailDomain);
-  return { settings: deploySettings(target, { APP_ORIGIN: placement.origin, MAIL_FROM: mailFrom, TURNSTILE_SITE_KEY: turnstile.siteKey, ROUTE: placement.route ?? undefined }), turnstileSecret: turnstile.secret, adminEmail };
+  return { settings: deploySettings(target, { APP_ORIGIN: placement.origin, MAIL_FROM: mailFrom, TURNSTILE_SITE_KEY: turnstile.siteKey, SECURITY_EMAIL: securityEmail, ROUTE: placement.route ?? undefined }), turnstileSecret: turnstile.secret, adminEmail };
 }
 
 async function settingsFor(target, accountId, reconfigure) {
@@ -369,6 +381,7 @@ async function main() {
 
   console.log(`\n    ${options.target === "production" ? "Production" : "Staging"}: ${settings.origin}`);
   console.log(`    Email from: ${settings.mailFrom}`);
+  console.log(`    Security reports to: ${settings.securityEmail}`);
   console.log(`    First Admin: ${adminEmail || "(none)"}\n`);
   if (!options.yes) {
     if (!canAsk()) throw new Error("No terminal to confirm in. Run with --yes to deploy without asking.");
