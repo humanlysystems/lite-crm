@@ -8,7 +8,7 @@ import { LEAD_SELECT, type LeadRow, OPEN_STATUS_SQL, createLead, leadJson, sugge
 import { normaliseEmail } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
-import { guardRecord, ownerScope, scopeFilter } from "../crm/visibility";
+import { canSee, guardRecord, ownerScope, scopeFilter } from "../crm/visibility";
 import { type ColumnValues, changeDetail, changedFields, versionedUpdate } from "../crm/versioned-write";
 import { dealEventData, emitSafely, leadEventData } from "../events";
 import { announceNewLead } from "../intake/pipeline";
@@ -105,8 +105,11 @@ export const leadRoutes = new Hono<AppEnv>()
       actor.id,
     );
     if (!result.deduped) await announceNewLead(c.env, result.leadId, ownerId, actor.id);
-    const lead = leadJson(await loadLead(c.env.DB, result.leadId));
-    return c.json({ lead, deduped: result.deduped }, result.deduped ? 200 : 201);
+    const row = await loadLead(c.env.DB, result.leadId);
+    // Dedupe can land on another rep's lead. Under "own records only" the rep must not get that lead's body
+    // (contact details, message, owner) back; they only learn it was merged, as the intake sources do.
+    if (result.deduped && !canSee(await ownerScope(c), row.owner_id)) return c.json({ deduped: true }, 200);
+    return c.json({ lead: leadJson(row), deduped: result.deduped }, result.deduped ? 200 : 201);
   })
 
   .get("/:id", async (c) => {
@@ -183,7 +186,7 @@ export const leadRoutes = new Hono<AppEnv>()
   .post("/:id/convert", requireWriter, async (c) => {
     const body = await parseJson(c, ConvertBody);
     const lead = await loadLead(c.env.DB, c.req.param("id"));
-    const result = await convertLead(c.env.DB, lead, body, c.get("user").id);
+    const result = await convertLead(c.env.DB, lead, body, c.get("user").id, await ownerScope(c));
     await emitSafely(c.env, "lead.converted", async () => ({ ...(await leadEventData(c.env.DB, lead.id)), ...result }));
     if (result.dealId) await emitSafely(c.env, "deal.created", () => dealEventData(c.env.DB, result.dealId!));
     return c.json(result);

@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
-import { text } from "./common";
+import { notFound, text } from "./common";
 import { getCurrencies } from "./currencies";
 import { DateOnly, MinorAmount, assertEnabledCurrency, assertLiveRecord, newDealStatements, resolveStage } from "./deals";
 import { type LeadRow, leadJson } from "./leads";
 import { InvalidDomainError, emailDomain, isFreeMailDomain, normaliseDomain } from "./normalise";
 import { type Guard, guardedAuditStatement, ifWritten, versionedUpdate } from "./versioned-write";
+import { canSee } from "./visibility";
 
 const Id = z.string().max(64);
 
@@ -68,7 +69,34 @@ function newCompanyDomain(typed: string | undefined, leadEmail: string | null): 
  * batch matches no lead row, writes nothing, and gets 409 `stale`. The unique index on
  * deals.source_lead_id is a second lock on the same door.
  */
-export async function convertLead(db: D1Database, lead: LeadRow, input: ConvertInput, actorId: string): Promise<ConvertResult> {
+/**
+ * An "existing" company or contact picked during conversion must be live AND within the converting person's
+ * scope ("Sales see only their own records"); otherwise a rep could attach their lead, deal and activities to
+ * another rep's record by id. Out of scope answers 404, like the record's own page.
+ */
+async function assertExistingTargetUsable(
+  db: D1Database,
+  table: "companies" | "contacts",
+  id: string,
+  converterOwnerScope: string | null,
+): Promise<void> {
+  if (converterOwnerScope) {
+    const row = await db.prepare(`SELECT owner_id FROM ${table} WHERE id = ?`).bind(id).first<{ owner_id: string | null }>();
+    if (row && !canSee(converterOwnerScope, row.owner_id)) throw notFound();
+  }
+  await assertLiveRecord(db, table, id);
+}
+
+/**
+ * `converterOwnerScope` is ownerScope() of the person converting: null when they may see every record.
+ */
+export async function convertLead(
+  db: D1Database,
+  lead: LeadRow,
+  input: ConvertInput,
+  actorId: string,
+  converterOwnerScope: string | null,
+): Promise<ConvertResult> {
   if (lead.status === "converted") throw new AppError(409, "already_converted", "This lead has already been converted.");
   if (lead.archived_at) throw new AppError(409, "archived", "Restore this lead before converting it.");
 
@@ -80,7 +108,7 @@ export async function convertLead(db: D1Database, lead: LeadRow, input: ConvertI
   let companyId: string | null = null;
   let newCompany: { name: string; domain: string | null } | null = null;
   if (input.company.mode === "existing") {
-    await assertLiveRecord(db, "companies", input.company.id);
+    await assertExistingTargetUsable(db, "companies", input.company.id, converterOwnerScope);
     companyId = input.company.id;
   } else if (input.company.mode === "new") {
     const name = (input.company.name ?? lead.company_name).trim();
@@ -98,7 +126,7 @@ export async function convertLead(db: D1Database, lead: LeadRow, input: ConvertI
   let contactId: string;
   let createContact = false;
   if (input.contact.mode === "existing") {
-    await assertLiveRecord(db, "contacts", input.contact.id);
+    await assertExistingTargetUsable(db, "contacts", input.contact.id, converterOwnerScope);
     contactId = input.contact.id;
   } else {
     if (lead.email) {

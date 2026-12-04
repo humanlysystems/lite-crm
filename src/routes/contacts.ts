@@ -5,6 +5,7 @@ import { requireUser } from "../auth/require-user";
 import { archiveRoutes } from "../crm/archive";
 import { ListQuery, type OwnerColumns, PAGE_SIZE, VersionBody, notFound, ownerJson, pageOf, parseQuery, requireWriter, text } from "../crm/common";
 import { assertVisible, guardRecord, ownerScope, scopeFilter } from "../crm/visibility";
+import { LinkedInUrlSchema } from "../crm/linkedin-url";
 import { normaliseEmail } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
@@ -15,15 +16,13 @@ import { nowIso } from "../lib/time";
 import { parseJson } from "../lib/validate";
 import type { AppEnv } from "../types";
 
-const LinkedInUrl = z.union([z.literal(""), z.url({ protocol: /^https$/ }).max(300)]);
-
 const ContactFields = z.object({
   firstName: text(100).optional(),
   lastName: text(100).optional(),
   email: z.union([z.literal(""), z.email().max(254)]).optional(),
   phone: text(40).optional(),
   title: text(120).optional(),
-  linkedinUrl: LinkedInUrl.optional(),
+  linkedinUrl: LinkedInUrlSchema.optional(),
   companyId: z.string().max(64).nullable().optional(),
   ownerId: z.string().max(64).nullable().optional(),
 });

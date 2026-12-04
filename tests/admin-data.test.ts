@@ -276,6 +276,24 @@ describe("import", () => {
     const empty = await json<Err>(env, cookie, "POST", "/api/import/leads/preview", { csv: "Name,Email" });
     expect(empty.body.error.code).toBe("invalid_file");
   });
+
+  it("refuses LinkedIn cells that aren't https URLs, as the contact form does", async () => {
+    const { env, cookie } = await sessionAs("admin");
+    const csv = [
+      "First Name,Email,LinkedIn",
+      "Good,li-good@vis.example,https://www.linkedin.com/in/good",
+      "Script,li-script@vis.example,javascript:alert(1)",
+      "Plain,li-plain@vis.example,http://www.linkedin.com/in/plain",
+      "Empty,li-empty@vis.example,",
+    ].join("\n");
+    const run = await json(env, cookie, "POST", "/api/import/contacts", { csv, fileName: "li.csv" });
+    expect(run.body).toMatchObject({ created: 2, failed: 2 });
+    const stored = await env.DB.prepare("SELECT email, linkedin_url FROM contacts WHERE email LIKE 'li-%@vis.example' ORDER BY email").all();
+    expect(stored.results).toEqual([
+      { email: "li-empty@vis.example", linkedin_url: "" },
+      { email: "li-good@vis.example", linkedin_url: "https://www.linkedin.com/in/good" },
+    ]);
+  });
 });
 
 describe("reports", () => {

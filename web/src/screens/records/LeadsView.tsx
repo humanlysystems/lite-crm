@@ -142,7 +142,8 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
           setFlash(deduped ? "This person already sent something in the last 24 hours, so it was added to their open lead." : "");
           announceLeadsChanged();
           void list.reload();
-          navigate(`/leads/${lead.id}`);
+          // No lead back: it was merged into a lead owned by someone this person can't see, so stay on the list.
+          if (lead) navigate(`/leads/${lead.id}`);
         }}
       />
     </>
