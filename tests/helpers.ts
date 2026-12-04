@@ -63,6 +63,26 @@ export async function signIn(e: Env, sent: SentEmail[], email: string): Promise<
   return sessionCookie(res);
 }
 
+/** A fresh env plus a signed-in user of the given role. */
+export async function sessionAs(role: Role, opts: { name?: string } = {}) {
+  const { env, sent } = testEnv();
+  const user = await seedUser(env, { role, name: opts.name });
+  const cookie = await signIn(env, sent, user.email);
+  return { env, sent, user, cookie };
+}
+
+/** Calls the app as an already signed-in user and returns status + parsed JSON. */
+export async function json<T = Record<string, unknown>>(
+  e: Env,
+  cookie: string,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<{ status: number; body: T }> {
+  const res = await call(e, method, path, { cookie, body });
+  return { status: res.status, body: (await res.json()) as T };
+}
+
 export function extractToken(mail: SentEmail | undefined): string {
   const match = (mail?.text ?? "").match(/#token=([A-Za-z0-9_-]+)/);
   if (!match?.[1]) throw new Error("no sign-in link in email");

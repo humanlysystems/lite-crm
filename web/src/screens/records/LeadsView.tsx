@@ -1,0 +1,146 @@
+import { type CSSProperties, useCallback, useState } from "react";
+import { Icon } from "../../components/Icon";
+import { type Column, RecordList } from "../../components/RecordList";
+import { LEAD_STATUS_LABEL, type Lead, announceLeadsChanged } from "../../lib/crm";
+import { personLabel } from "../../lib/directory";
+import { shortWhen } from "../../lib/format";
+import { initials } from "../../lib/initials";
+import { navigate } from "../../lib/router";
+import type { SessionUser } from "../../lib/types";
+import { usePaged } from "../../lib/use-paged";
+import { LeadForm } from "./LeadForm";
+import { LeadPanel } from "./LeadPanel";
+import { useLeadCounts } from "./lead-counts";
+
+type View = "open" | "unassigned" | "all";
+const VIEWS: { view: View; label: string }[] = [
+  { view: "open", label: "Open" },
+  { view: "unassigned", label: "Unassigned" },
+  { view: "all", label: "All" },
+];
+
+const avatarStyle = { "--bgc": "#2F86FF" } as CSSProperties;
+
+const COLUMNS: Column<Lead>[] = [
+  {
+    header: "Name",
+    show: "mobile",
+    cell: (l) => (
+      <div className="who">
+        <b>{l.name || l.email}</b>
+        <span>{l.name ? l.email : ""}</span>
+      </div>
+    ),
+  },
+  { header: "Company", show: "wide", cell: (l) => l.companyName },
+  {
+    header: "Source",
+    cell: (l) => (
+      <span className="src">
+        <b>{l.source.site || "Manual"}</b> {l.source.form}
+      </span>
+    ),
+  },
+  { header: "Status", show: "mobile", align: "right", cell: (l) => <span className={`status ${l.status}`}>{LEAD_STATUS_LABEL[l.status]}</span> },
+  {
+    header: "Owner",
+    show: "wide",
+    cell: (l) =>
+      l.owner ? (
+        <span className="avatar" style={avatarStyle} title={personLabel(l.owner)}>
+          {initials(l.owner.name, l.owner.email)}
+        </span>
+      ) : (
+        <span className="faint">Unassigned</span>
+      ),
+  },
+  { header: "Received", show: "wide", align: "right", cell: (l) => <span className="num faint">{shortWhen(l.createdAt)}</span> },
+];
+
+export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: string | null }) {
+  const [view, setView] = useState<View>("open");
+  const [creating, setCreating] = useState(false);
+  const [flash, setFlash] = useState("");
+  const list = usePaged<Lead>(`/api/leads?view=${view}`, "leads");
+  const counts = useLeadCounts();
+  const close = useCallback(() => navigate("/leads"), []);
+  const canWrite = me.role !== "viewer";
+
+  return (
+    <>
+      <div className="toolbar">
+        <h2>Leads</h2>
+        <div className="seg" role="group" aria-label="Filter">
+          {VIEWS.map((v) => (
+            <button key={v.view} type="button" aria-pressed={view === v.view} className={v.view === "all" ? "hide-m" : undefined} onClick={() => setView(v.view)}>
+              {v.label}
+              {v.view === "unassigned" && counts && counts.unassigned > 0 && <span className="faint"> {counts.unassigned}</span>}
+            </button>
+          ))}
+        </div>
+        <div className="spacer" />
+        {/* Plan 7: "Import CSV" sits here. */}
+        {canWrite && (
+          <button className="btn primary" type="button" onClick={() => setCreating(true)} aria-label="New lead">
+            <Icon name="plus" />
+            <span className="hide-m">New lead</span>
+          </button>
+        )}
+      </div>
+      <div className="content">
+        {list.error && <p className="err" style={{ padding: "0 20px" }}>{list.error}</p>}
+        {list.rows && (
+          <RecordList
+            label="Leads"
+            rows={list.rows}
+            columns={COLUMNS}
+            selectedId={selectedId}
+            onOpen={(id) => {
+              setFlash("");
+              navigate(`/leads/${id}`);
+            }}
+            onClose={close}
+            more={list.more}
+            empty={
+              view === "unassigned" ? (
+                <span>Every open lead has an owner.</span>
+              ) : (
+                <>
+                  <b>No leads yet</b>
+                  <span>Leads from your website forms, API and email will show here.{canWrite ? " You can also add one by hand." : ""}</span>
+                </>
+              )
+            }
+            panel={
+              selectedId && (
+                <LeadPanel
+                  key={selectedId}
+                  id={selectedId}
+                  me={me}
+                  flash={flash}
+                  onClose={close}
+                  onChanged={(lead) => {
+                    list.replace(lead);
+                    // A status or owner change can move it out of this filter; refresh quietly.
+                    if (view !== "all") void list.reload();
+                  }}
+                />
+              )
+            }
+          />
+        )}
+      </div>
+      <LeadForm
+        open={creating}
+        onClose={() => setCreating(false)}
+        onSaved={({ lead, deduped }) => {
+          setCreating(false);
+          setFlash(deduped ? "This person already sent something in the last 24 hours, so it was added to their open lead." : "");
+          announceLeadsChanged();
+          void list.reload();
+          navigate(`/leads/${lead.id}`);
+        }}
+      />
+    </>
+  );
+}

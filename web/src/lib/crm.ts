@@ -1,0 +1,122 @@
+// Shapes the Worker's CRM routes return (src/crm/*, src/routes/*). Kept by hand: small and stable.
+
+export interface Owner {
+  id: string;
+  name: string;
+  email: string;
+}
+
+export type LeadStatus = "new" | "working" | "qualified" | "disqualified" | "converted";
+
+export const LEAD_STATUS_LABEL: Record<LeadStatus, string> = {
+  new: "New",
+  working: "Working",
+  qualified: "Qualified",
+  disqualified: "Disqualified",
+  converted: "Converted",
+};
+
+/** The statuses a person can pick by hand; `converted` comes only from conversion (Plan 4). */
+export const EDITABLE_STATUSES: LeadStatus[] = ["new", "working", "qualified", "disqualified"];
+
+export interface LeadSource {
+  site: string;
+  form: string;
+  channel: string;
+  utmSource: string;
+  utmMedium: string;
+  utmCampaign: string;
+  utmTerm: string;
+  utmContent: string;
+  referrer: string;
+  landingPage: string;
+}
+
+export interface Lead {
+  id: string;
+  name: string;
+  email: string | null;
+  phone: string;
+  companyName: string;
+  title: string;
+  message: string;
+  status: LeadStatus;
+  owner: Owner | null;
+  source: LeadSource;
+  consent: string;
+  matchedContactId: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  archivedAt: string | null;
+}
+
+export interface Contact {
+  id: string;
+  firstName: string;
+  lastName: string;
+  email: string | null;
+  phone: string;
+  title: string;
+  linkedinUrl: string;
+  company: { id: string; name: string } | null;
+  owner: Owner | null;
+  version: number;
+  createdAt: string;
+  archivedAt: string | null;
+}
+
+export interface Company {
+  id: string;
+  name: string;
+  domain: string | null;
+  industry: string;
+  size: string;
+  country: string;
+  owner: Owner | null;
+  version: number;
+  createdAt: string;
+  archivedAt: string | null;
+  contactCount?: number;
+}
+
+export type ActivityType = "note" | "task" | "call" | "meeting" | "email";
+
+export interface ActivityEntry {
+  kind: "activity";
+  id: string;
+  at: string;
+  actor: { id: string; name: string } | null;
+  type: ActivityType;
+  subject: string;
+  body: string;
+  dueAt: string | null;
+  doneAt: string | null;
+}
+
+export interface EventEntry {
+  kind: "event";
+  id: string;
+  at: string;
+  actor: { id: string; name: string } | null;
+  action: string;
+  detail: {
+    via?: string;
+    fields?: string[];
+    status?: { from: LeadStatus; to: LeadStatus };
+    owner?: { from: string | null; to: string | null; fromName?: string | null; toName?: string | null };
+  };
+}
+
+export type TimelineEntry = ActivityEntry | EventEntry;
+
+export type RecordKind = "lead" | "contact" | "company";
+
+export const contactName = (c: { firstName: string; lastName: string; email: string | null }) =>
+  `${c.firstName} ${c.lastName}`.trim() || c.email || "Unnamed";
+
+export const leadName = (l: { name: string; email: string | null }) => l.name || l.email || "Unnamed";
+
+/** Tells the sidebar to refresh its lead counts after a change made elsewhere. */
+export const LEADS_CHANGED = "crm:leads-changed";
+export const announceLeadsChanged = () => window.dispatchEvent(new Event(LEADS_CHANGED));

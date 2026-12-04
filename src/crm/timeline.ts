@@ -1,0 +1,138 @@
+export type TimelineObject = "lead" | "contact" | "company";
+
+const LINK_COLUMN: Record<TimelineObject, string> = { lead: "lead_id", contact: "contact_id", company: "company_id" };
+
+interface Actor {
+  id: string;
+  name: string;
+}
+
+export interface ActivityEntry {
+  kind: "activity";
+  id: string;
+  at: string;
+  actor: Actor | null;
+  type: "note" | "task" | "call" | "meeting" | "email";
+  subject: string;
+  body: string;
+  dueAt: string | null;
+  doneAt: string | null;
+}
+
+/** A record's audit entries, shown as system lines ("Status changed to Working by Sam"). */
+export interface EventEntry {
+  kind: "event";
+  id: string;
+  at: string;
+  actor: Actor | null;
+  action: string;
+  detail: Record<string, unknown>;
+}
+
+export type TimelineEntry = ActivityEntry | EventEntry;
+
+interface ActivityRow {
+  id: string;
+  type: ActivityEntry["type"];
+  subject: string;
+  body: string;
+  due_at: string | null;
+  done_at: string | null;
+  created_at: string;
+  created_by: string | null;
+  actor_name: string | null;
+}
+
+interface AuditRow {
+  id: string;
+  at: string;
+  actor_id: string | null;
+  actor_name: string | null;
+  action: string;
+  detail: string;
+}
+
+// activity.created rows are not shown: the activity itself is already on the timeline.
+const HIDDEN_ACTIONS = ["activity.created"];
+const TIMELINE_LIMIT = 200;
+
+/**
+ * Activities and audit events for one record, newest first. Owner ids inside event detail are
+ * resolved to names here, so the client never needs the full user list to read a timeline.
+ */
+export async function loadTimeline(db: D1Database, object: TimelineObject, id: string): Promise<TimelineEntry[]> {
+  const [activities, events] = await db.batch([
+    db
+      .prepare(
+        `SELECT a.id, a.type, a.subject, a.body, a.due_at, a.done_at, a.created_at, a.created_by, u.name AS actor_name
+           FROM activities a LEFT JOIN users u ON u.id = a.created_by
+          WHERE a.${LINK_COLUMN[object]} = ? AND a.archived_at IS NULL
+          ORDER BY a.created_at DESC LIMIT ${TIMELINE_LIMIT}`,
+      )
+      .bind(id),
+    db
+      .prepare(
+        `SELECT l.id, l.at, l.actor_id, u.name AS actor_name, l.action, l.detail
+           FROM audit_log l LEFT JOIN users u ON u.id = l.actor_id
+          WHERE l.object_type = ? AND l.object_id = ? AND l.action NOT IN (${HIDDEN_ACTIONS.map(() => "?").join(", ")})
+          ORDER BY l.at DESC LIMIT ${TIMELINE_LIMIT}`,
+      )
+      .bind(object, id, ...HIDDEN_ACTIONS),
+  ]);
+
+  const activityEntries = (activities!.results as unknown as ActivityRow[]).map(
+    (row): ActivityEntry => ({
+      kind: "activity",
+      id: row.id,
+      at: row.created_at,
+      actor: row.created_by ? { id: row.created_by, name: row.actor_name ?? "" } : null,
+      type: row.type,
+      subject: row.subject,
+      body: row.body,
+      dueAt: row.due_at,
+      doneAt: row.done_at,
+    }),
+  );
+  const eventEntries = await withOwnerNames(
+    db,
+    (events!.results as unknown as AuditRow[]).map(
+      (row): EventEntry => ({
+        kind: "event",
+        id: row.id,
+        at: row.at,
+        actor: row.actor_id ? { id: row.actor_id, name: row.actor_name ?? "" } : null,
+        action: row.action,
+        detail: JSON.parse(row.detail) as Record<string, unknown>,
+      }),
+    ),
+  );
+  return [...activityEntries, ...eventEntries].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).slice(0, TIMELINE_LIMIT);
+}
+
+/** Owner changes are stored as user ids ({ owner: { from, to } }); add the names for display. */
+async function withOwnerNames(db: D1Database, events: EventEntry[]): Promise<EventEntry[]> {
+  const ids = new Set<string>();
+  for (const e of events) {
+    const owner = e.detail.owner as { from?: string | null; to?: string | null } | undefined;
+    if (owner?.from) ids.add(owner.from);
+    if (owner?.to) ids.add(owner.to);
+  }
+  if (ids.size === 0) return events;
+  const list = [...ids];
+  const { results } = await db
+    .prepare(`SELECT id, name, email FROM users WHERE id IN (${list.map(() => "?").join(", ")})`)
+    .bind(...list)
+    .all<{ id: string; name: string; email: string }>();
+  const names = new Map(results.map((u) => [u.id, u.name || u.email]));
+  return events.map((e) => {
+    const owner = e.detail.owner as { from?: string | null; to?: string | null } | undefined;
+    if (!owner) return e;
+    return {
+      ...e,
+      detail: {
+        ...e.detail,
+        owner: { ...owner, fromName: owner.from ? (names.get(owner.from) ?? "") : null, toName: owner.to ? (names.get(owner.to) ?? "") : null },
+      },
+    };
+  });
+}

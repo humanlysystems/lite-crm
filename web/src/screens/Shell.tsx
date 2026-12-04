@@ -1,4 +1,4 @@
-import { type CSSProperties, Fragment, useState } from "react";
+import { type CSSProperties, Fragment, useEffect, useState } from "react";
 import { Icon, type IconName } from "../components/Icon";
 import { Sheet } from "../components/Sheet";
 import { Link, usePath } from "../lib/router";
@@ -6,6 +6,11 @@ import { initials } from "../lib/initials";
 import { ROLE_LABEL, type Me } from "../lib/types";
 import { CompanyNameDialog } from "./CompanyNameDialog";
 import { EmptyView } from "./EmptyView";
+import { CompaniesView } from "./records/CompaniesView";
+import { ContactsView } from "./records/ContactsView";
+import { LeadsView } from "./records/LeadsView";
+import { useLeadCounts } from "./records/lead-counts";
+import { SearchDialog } from "./SearchDialog";
 import { Settings } from "./settings/Settings";
 
 interface NavItem {
@@ -30,16 +35,36 @@ const NAV_GROUPS: NavItem[][] = [
 const ALL_ITEMS = NAV_GROUPS.flat();
 const TAB_PATHS = ["/leads", "/pipeline", "/tasks", "/contacts"];
 
+/** "/leads/01J…" → "01J…": the record open in a list's side panel. */
+const recordId = (path: string) => path.split("/")[2] || null;
+
 const current = (path: string, prefix: string) => (path === prefix || path.startsWith(`${prefix}/`) ? "page" : undefined);
 
 export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: string) => void }) {
   const path = usePath();
   const [moreOpen, setMoreOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const counts = useLeadCounts();
   const { user, company } = me;
   const item = ALL_ITEMS.find((i) => current(path, i.path));
 
+  // ⌘K / Ctrl+K opens search from anywhere in the app.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   let view;
   if (current(path, "/settings")) view = <Settings me={me} path={path} />;
+  else if (current(path, "/leads")) view = <LeadsView me={user} selectedId={recordId(path)} />;
+  else if (current(path, "/contacts")) view = <ContactsView me={user} selectedId={recordId(path)} />;
+  else if (current(path, "/companies")) view = <CompaniesView me={user} selectedId={recordId(path)} />;
   else if (item) view = <EmptyView title={item.label}>{item.empty}</EmptyView>;
   else
     view = (
@@ -62,6 +87,11 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
     <div className="app">
       <aside className="sidebar" aria-label="Main">
         <div className="org">{company.name ?? "Lite CRM"}</div>
+        <button className="search" type="button" onClick={() => setSearchOpen(true)}>
+          <Icon name="search" />
+          Search
+          <kbd aria-hidden="true">⌘K</kbd>
+        </button>
         <nav className="nav">
           {NAV_GROUPS.map((group, i) => (
             <Fragment key={i}>
@@ -70,6 +100,7 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
                 <Link key={n.path} to={n.path} aria-current={current(path, n.path)}>
                   <Icon name={n.icon} />
                   {n.label}
+                  {n.path === "/leads" && counts !== null && counts.open > 0 && <span className="count">{counts.open}</span>}
                 </Link>
               ))}
             </Fragment>
@@ -116,6 +147,17 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
 
       <Sheet open={moreOpen} title="More" onClose={() => setMoreOpen(false)}>
         <div className="sheet-links">
+          <a
+            href="#"
+            onClick={(e) => {
+              e.preventDefault();
+              setMoreOpen(false);
+              setSearchOpen(true);
+            }}
+          >
+            <Icon name="search" />
+            Search
+          </a>
           <Link to="/companies" onClick={() => setMoreOpen(false)}>
             <Icon name="building" />
             Companies
@@ -129,6 +171,8 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
           Lite CRM is free and open source.
         </a>
       </Sheet>
+
+      <SearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} />
 
       {user.role === "admin" && company.name === null && <CompanyNameDialog onSaved={onCompanySaved} />}
     </div>

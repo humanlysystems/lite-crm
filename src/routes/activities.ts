@@ -1,0 +1,114 @@
+import { Hono } from "hono";
+import { z } from "zod";
+import { auditStatement } from "../audit";
+import { requireUser } from "../auth/require-user";
+import { notFound, requireWriter, text } from "../crm/common";
+import { AppError } from "../lib/errors";
+import { newId } from "../lib/ids";
+import { nowIso } from "../lib/time";
+import { parseJson } from "../lib/validate";
+import type { AppEnv } from "../types";
+
+const ActivityType = z.enum(["note", "task", "call", "meeting", "email"]);
+
+const CreateBody = z
+  .object({
+    type: ActivityType,
+    subject: text(200).default(""),
+    body: text(10_000).default(""),
+    dueAt: z.iso.datetime().nullable().optional(),
+    leadId: z.string().max(64).optional(),
+    contactId: z.string().max(64).optional(),
+    companyId: z.string().max(64).optional(),
+  })
+  // Exactly one record per activity from this API; the schema allows several so Plan 4 conversion can
+  // carry a lead's activities onto the new contact and deal.
+  .refine((b) => [b.leadId, b.contactId, b.companyId].filter(Boolean).length === 1, { message: "one record" })
+  .refine((b) => b.subject !== "" || b.body !== "", { message: "empty" })
+  .refine((b) => b.type === "task" || b.dueAt == null, { message: "only tasks have a due date" });
+
+const UpdateBody = z
+  .object({ done: z.boolean().optional(), subject: text(200).optional(), body: text(10_000).optional() })
+  .refine((b) => b.done !== undefined || b.subject !== undefined || b.body !== undefined);
+
+/** The linked record must exist, be live, and (for a lead) not be converted. */
+async function assertWritableTarget(db: D1Database, body: z.infer<typeof CreateBody>): Promise<void> {
+  const [table, id] = body.leadId ? ["leads", body.leadId] : body.contactId ? ["contacts", body.contactId] : ["companies", body.companyId!];
+  const statusColumn = table === "leads" ? "status" : "'' AS status";
+  const row = await db
+    .prepare(`SELECT archived_at, ${statusColumn} FROM ${table} WHERE id = ?`)
+    .bind(id)
+    .first<{ archived_at: string | null; status: string }>();
+  if (!row) throw notFound();
+  if (row.archived_at) throw new AppError(409, "archived", "Restore this record before adding to it.");
+  if (row.status === "converted") throw new AppError(409, "locked", "This lead has been converted. Add it to the contact or deal instead.");
+}
+
+interface ActivityRow {
+  id: string;
+  type: string;
+  created_by: string | null;
+  done_at: string | null;
+  lead_id: string | null;
+  contact_id: string | null;
+  company_id: string | null;
+}
+
+export const activityRoutes = new Hono<AppEnv>()
+  .use("*", requireUser, requireWriter)
+
+  .post("/", async (c) => {
+    const body = await parseJson(c, CreateBody);
+    const actor = c.get("user");
+    await assertWritableTarget(c.env.DB, body);
+    const id = newId();
+    const now = nowIso();
+    const [objectType, objectId] = body.leadId ? ["lead", body.leadId] : body.contactId ? ["contact", body.contactId] : ["company", body.companyId!];
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO activities (id, type, subject, body, due_at, owner_id, lead_id, contact_id, company_id, created_at, updated_at, created_by, updated_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        id,
+        body.type,
+        body.subject,
+        body.body,
+        body.dueAt ?? null,
+        // A task is the creator's to do; Plan 6 adds assigning tasks to someone else.
+        body.type === "task" ? actor.id : null,
+        body.leadId ?? null,
+        body.contactId ?? null,
+        body.companyId ?? null,
+        now,
+        now,
+        actor.id,
+        actor.id,
+      ),
+      // Logged against the record, so the audit log shows who wrote on it; the timeline hides this action.
+      auditStatement(c.env.DB, { actorId: actor.id, action: "activity.created", objectType, objectId, detail: { activityId: id, type: body.type } }),
+    ]);
+    return c.json({ activity: { id, type: body.type, subject: body.subject, body: body.body, dueAt: body.dueAt ?? null, doneAt: null, createdAt: now } }, 201);
+  })
+
+  .patch("/:id", async (c) => {
+    const body = await parseJson(c, UpdateBody);
+    const actor = c.get("user");
+    const id = c.req.param("id");
+    const row = await c.env.DB.prepare("SELECT id, type, created_by, done_at, lead_id, contact_id, company_id FROM activities WHERE id = ? AND archived_at IS NULL")
+      .bind(id)
+      .first<ActivityRow>();
+    if (!row) throw notFound();
+    if (body.done !== undefined && row.type !== "task") throw new AppError(400, "invalid_input", "Only tasks can be marked done.");
+    // Anyone who can write may tick a task off; only the author or an Admin may reword what someone wrote.
+    if ((body.subject !== undefined || body.body !== undefined) && row.created_by !== actor.id && actor.role !== "admin") {
+      throw new AppError(403, "forbidden", "Only the person who wrote this, or an Admin, can edit it.");
+    }
+    const now = nowIso();
+    const doneAt = body.done === undefined ? row.done_at : body.done ? (row.done_at ?? now) : null;
+    await c.env.DB.prepare(
+      `UPDATE activities SET done_at = ?, subject = COALESCE(?, subject), body = COALESCE(?, body), updated_at = ?, updated_by = ? WHERE id = ?`,
+    )
+      .bind(doneAt, body.subject ?? null, body.body ?? null, now, actor.id, id)
+      .run();
+    return c.json({ activity: { id, doneAt } });
+  });
