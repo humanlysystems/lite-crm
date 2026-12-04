@@ -10,6 +10,8 @@ on:
 
 permissions:
   contents: read
+  # gitleaks-action lists the PR's commits to scan only those; read-only is enough.
+  pull-requests: read
 
 jobs:
   check:
