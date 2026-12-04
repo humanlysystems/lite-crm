@@ -8,7 +8,8 @@ import { api } from "../../lib/api";
 import { type Contact, LEAD_STATUS_LABEL, type LeadStatus, type TimelineEntry, contactName } from "../../lib/crm";
 import { initials } from "../../lib/initials";
 import { Link } from "../../lib/router";
-import { canWriteCrm, type SessionUser } from "../../lib/types";
+import { canWriteCrm, canWriteInvoices, type SessionUser } from "../../lib/types";
+import { DocumentsBox } from "../documents/DocumentsBox";
 import { useLoad } from "../../lib/use-load";
 import { ContactForm } from "./ContactForm";
 import { ActionError, useRecordActions } from "./record-actions";
@@ -99,6 +100,8 @@ export function ContactPanel({ id, me, onClose, onChanged }: { id: string; me: S
           </ul>
         </>
       )}
+
+      <DocumentsBox subjectType="contact" subjectId={contact.id} canSend={canWriteInvoices(me.role) && contact.archivedAt === null} />
 
       <p className="section-title">Activity</p>
       {editable && <Composer kind="contact" id={contact.id} onSaved={() => void detail.reload()} />}

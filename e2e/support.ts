@@ -8,6 +8,12 @@ export function sql(statement: string): void {
   execFileSync("npx", ["wrangler", "d1", "execute", "DB", "--local", "--persist-to", PERSIST, "--command", statement], { stdio: "pipe" });
 }
 
+/** Runs a SELECT against the e2e local D1 store and returns its rows. Test-only. */
+export function query<T = Record<string, unknown>>(statement: string): T[] {
+  const out = execFileSync("npx", ["wrangler", "d1", "execute", "DB", "--local", "--persist-to", PERSIST, "--json", "--command", statement], { stdio: "pipe" }).toString();
+  return (JSON.parse(out) as { results: T[] }[])[0]?.results ?? [];
+}
+
 const q = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
 export function seedUser(role: "admin" | "manager" | "sales" | "viewer" | "accounts", name = "Test Person"): { id: string; email: string } {

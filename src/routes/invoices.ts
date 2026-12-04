@@ -5,6 +5,7 @@ import { auditStatement } from "../audit";
 import { requireRole, requireUser } from "../auth/require-user";
 import { assertEnabledCurrency } from "../crm/currencies";
 import { canSee, ownerScope } from "../crm/visibility";
+import { documentOffersInvoice } from "../documents/repo";
 import { emitSafely } from "../events";
 import { getInvoiceSettings } from "../invoices/billing-settings";
 import { renderInvoiceHtml } from "../invoices/render";
@@ -127,7 +128,10 @@ async function draftFromDeal(c: Context<AppEnv>, dealId: string) {
     .first<{ id: string; name: string; amount: number; currency: string; outcome: string; owner_id: string | null; company_id: string | null; primary_contact_id: string | null }>();
   const scope = await ownerScope(c);
   if (!deal || !canSee(scope, deal.owner_id)) throw notFound();
-  if (deal.outcome !== "won") throw new AppError(409, "deal_not_won", "Invoices are created from won deals. Mark the deal won first.");
+  // Plan 10: a completed document whose template offers it (a signed SOW, an order form) also allows an invoice.
+  if (deal.outcome !== "won" && !(await documentOffersInvoice(db, deal.id))) {
+    throw new AppError(409, "deal_not_won", "Invoices are created from won deals. Mark the deal won first.");
+  }
 
   const [company, contact, companyTaxIds, settings, template, defaultRate, bank, links] = await Promise.all([
     deal.company_id ? db.prepare("SELECT name, address, country FROM companies WHERE id = ?").bind(deal.company_id).first<{ name: string; address: string; country: string }>() : null,

@@ -7,19 +7,29 @@ function escapeHtml(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
+/** Characters a backslash makes literal. Merge values (src/documents/merge.ts) are escaped with these. */
+const ESCAPABLE = /\\([\\*[\]#_`-])/g;
+const LITERAL = (n: number) => `\u0000${n}\u0000`;
+
 function inline(escaped: string): string {
-  return escaped
+  // Escaped characters step aside as placeholders, so no rule below can see them, and come back as text.
+  const literals: string[] = [];
+  const shielded = escaped.replace(ESCAPABLE, (_, ch: string) => LITERAL(literals.push(ch) - 1));
+  return shielded
     .replace(/\[([^\]]+)\]\(((?:https:\/\/|mailto:)[^\s)]+)\)/g, '<a href="$2" rel="noopener">$1</a>')
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>");
+    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
+    .replace(/\u0000(\d+)\u0000/g, (_, i: string) => literals[Number(i)]!);
 }
 
 export function renderMarkdown(source: string): string {
-  const blocks = source.replace(/\r\n?/g, "\n").split(/\n{2,}/);
+  // NUL is the placeholder marker in inline(); it has no business in text anyway.
+  const blocks = source.replace(/\u0000/g, "").replace(/\r\n?/g, "\n").split(/\n{2,}/);
   return blocks
     .map((block) => block.trim())
     .filter(Boolean)
     .map((block) => {
+      // "\# x" or "\- x" is text, not a heading or list: the backslash stops both patterns below.
       const heading = block.match(/^(#{1,3})\s+(.+)$/);
       if (heading && !block.includes("\n")) {
         // The page title is the only h1; Admin headings start at h2.

@@ -7,6 +7,7 @@ import { ROLE_LABEL, type Me } from "../lib/types";
 import { CompanyNameDialog } from "./CompanyNameDialog";
 import { ReportsView } from "./ReportsView";
 import { ApprovalsView } from "./invoices/ApprovalsView";
+import { DocumentPage } from "./documents/DocumentPage";
 import { InvoicePage } from "./invoices/InvoicePage";
 import { api } from "../lib/api";
 import { InvoicesView } from "./invoices/InvoicesView";
@@ -62,7 +63,7 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
   const counts = useLeadCounts();
   const { user, company } = me;
   const item = ALL_ITEMS.find((i) => current(path, i.path));
-  const approver = me.permissions.approveInvoices;
+  const approver = me.permissions.approveInvoices || me.permissions.approveDocuments;
   const approvals = useApprovalCount(approver, path);
   const navGroups = approver ? NAV_GROUPS : NAV_GROUPS.map((g) => g.filter((n) => n.path !== "/approvals"));
 
@@ -82,6 +83,7 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
   if (current(path, "/settings")) view = <Settings me={me} path={path} onCompanySaved={onCompanySaved} />;
   else if (current(path, "/tasks")) view = <TasksView me={user} />;
   else if (current(path, "/reports")) view = <ReportsView />;
+  else if (under(path, "/documents") && recordId(path)) view = <DocumentPage key={recordId(path)} me={me} id={recordId(path)!} />;
   else if (under(path, "/invoices") && recordId(path)) view = <InvoicePage key={recordId(path)} me={me} id={recordId(path)!} />;
   else if (current(path, "/approvals") && approver) view = <ApprovalsView />;
   else if (current(path, "/invoices")) view = <InvoicesView canExport={user.role !== "viewer"} />;
@@ -225,8 +227,8 @@ function useApprovalCount(enabled: boolean, path: string): number {
   useEffect(() => {
     if (!enabled) return;
     let live = true;
-    api<{ mine: unknown[] }>("GET", "/api/approvals").then(
-      (r) => live && setCount(r.mine.length),
+    api<{ mine: unknown[]; documents: { mine: unknown[] } }>("GET", "/api/approvals").then(
+      (r) => live && setCount(r.mine.length + r.documents.mine.length),
       () => undefined,
     );
     return () => {

@@ -12,6 +12,12 @@ describe("newId", () => {
     const b = newId(new Date("2026-01-01T00:00:01Z"));
     expect(a < b).toBe(true);
   });
+  it("keeps order within one millisecond (monotonic)", () => {
+    const at = new Date("2026-02-02T00:00:00Z");
+    const ids = Array.from({ length: 50 }, () => newId(at));
+    expect([...ids].sort()).toEqual(ids);
+    expect(new Set(ids).size).toBe(50);
+  });
   it("does not repeat", () => {
     const ids = new Set(Array.from({ length: 1000 }, () => newId()));
     expect(ids.size).toBe(1000);

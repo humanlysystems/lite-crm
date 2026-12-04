@@ -4,6 +4,8 @@ export interface Owner {
   id: string;
   name: string;
   email: string;
+  /** From the directory only: may approve documents (Plan 10 route picker). */
+  canApproveDocuments?: boolean;
 }
 
 export type LeadStatus = "new" | "working" | "qualified" | "disqualified" | "converted";
