@@ -1,0 +1,169 @@
+import { Hono } from "hono";
+import { z } from "zod";
+import { requireUser } from "../auth/require-user";
+import { archiveRoutes } from "../crm/archive";
+import { PAGE_SIZE, VersionBody, notFound, pageOf, parseQuery, requireWriter, text } from "../crm/common";
+import { LEAD_SELECT, type LeadRow, OPEN_STATUS_SQL, createLead, leadJson, suggestedCompanyFor } from "../crm/leads";
+import { normaliseEmail } from "../crm/normalise";
+import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
+import { loadTimeline } from "../crm/timeline";
+import { type ColumnValues, changeDetail, changedFields, versionedUpdate } from "../crm/versioned-write";
+import { AppError } from "../lib/errors";
+import { parseJson } from "../lib/validate";
+import type { AppEnv } from "../types";
+
+const Email = z.union([z.literal(""), z.email().max(254)]);
+// `converted` is set only by conversion (Plan 4), never by hand.
+const EditableStatus = z.enum(["new", "working", "qualified", "disqualified"]);
+
+const LeadFields = z.object({
+  name: text(200).optional(),
+  email: Email.optional(),
+  phone: text(40).optional(),
+  companyName: text(200).optional(),
+  title: text(120).optional(),
+  message: text(5000).optional(),
+  ownerId: z.string().max(64).nullable().optional(),
+});
+const CreateBody = LeadFields.refine((b) => (b.name ?? "") !== "" || (b.email ?? "") !== "", { message: "name or email required" });
+const UpdateBody = LeadFields.extend({ status: EditableStatus.optional(), ...VersionBody.shape });
+
+const ListParams = z.object({
+  view: z.enum(["open", "unassigned", "all"]).default("open"),
+  owner: z.enum(["me", "anyone"]).default("anyone"),
+  cursor: z.string().max(64).optional(),
+});
+
+const VIEW_SQL = {
+  open: `l.${OPEN_STATUS_SQL}`,
+  unassigned: `l.${OPEN_STATUS_SQL} AND l.owner_id IS NULL`,
+  all: "1 = 1",
+} as const;
+
+async function loadLead(db: D1Database, id: string): Promise<LeadRow> {
+  const row = await db.prepare(`${LEAD_SELECT} WHERE l.id = ?`).bind(id).first<LeadRow>();
+  if (!row) throw notFound();
+  return row;
+}
+
+export const leadRoutes = new Hono<AppEnv>()
+  .use("*", requireUser)
+
+  .get("/", async (c) => {
+    const params = parseQuery(ListParams, c.req.query());
+    const mine = params.owner === "me" ? " AND l.owner_id = ?2" : "";
+    const { results } = await c.env.DB.prepare(
+      `${LEAD_SELECT} WHERE l.archived_at IS NULL AND ${VIEW_SQL[params.view]}${mine} AND (?1 IS NULL OR l.id < ?1)
+        ORDER BY l.id DESC LIMIT ${PAGE_SIZE + 1}`,
+    )
+      .bind(params.cursor ?? null, ...(mine ? [c.get("user").id] : []))
+      .all<LeadRow>();
+    const page = pageOf(results);
+    return c.json({ leads: page.items.map(leadJson), nextCursor: page.nextCursor });
+  })
+
+  // For the sidebar badge and the filter labels. Plan 7's "Sales see only own records" will scope these too.
+  .get("/counts", async (c) => {
+    const row = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS open, SUM(CASE WHEN owner_id IS NULL THEN 1 ELSE 0 END) AS unassigned
+         FROM leads WHERE archived_at IS NULL AND ${OPEN_STATUS_SQL}`,
+    ).first<{ open: number; unassigned: number | null }>();
+    return c.json({ open: row?.open ?? 0, unassigned: row?.unassigned ?? 0 });
+  })
+
+  .post("/", requireWriter, async (c) => {
+    const body = await parseJson(c, CreateBody);
+    const actor = c.get("user");
+    // A lead you type in yourself is yours unless you say otherwise.
+    const ownerId = body.ownerId === undefined ? actor.id : body.ownerId;
+    assertOwnerChangeAllowed(actor, null, ownerId);
+    await assertActiveOwner(c.env.DB, ownerId);
+    const result = await createLead(
+      c.env.DB,
+      {
+        name: body.name ?? "",
+        email: body.email ?? null,
+        phone: body.phone ?? "",
+        companyName: body.companyName ?? "",
+        title: body.title ?? "",
+        message: body.message ?? "",
+        ownerId,
+        source: {},
+        consent: "",
+      },
+      actor.id,
+    );
+    const lead = leadJson(await loadLead(c.env.DB, result.leadId));
+    return c.json({ lead, deduped: result.deduped }, result.deduped ? 200 : 201);
+  })
+
+  .get("/:id", async (c) => {
+    const id = c.req.param("id");
+    const row = await loadLead(c.env.DB, id);
+    const matchedContact = row.matched_contact_id
+      ? await c.env.DB.prepare(
+          `SELECT p.id, p.first_name, p.last_name, co.name AS company_name
+             FROM contacts p LEFT JOIN companies co ON co.id = p.company_id WHERE p.id = ?`,
+        )
+          .bind(row.matched_contact_id)
+          .first<{ id: string; first_name: string; last_name: string; company_name: string | null }>()
+      : null;
+    return c.json({
+      lead: leadJson(row),
+      matchedContact: matchedContact && {
+        id: matchedContact.id,
+        name: `${matchedContact.first_name} ${matchedContact.last_name}`.trim(),
+        companyName: matchedContact.company_name,
+      },
+      suggestedCompany: await suggestedCompanyFor(c.env.DB, row.email),
+      timeline: await loadTimeline(c.env.DB, "lead", id),
+    });
+  })
+
+  .patch("/:id", requireWriter, async (c) => {
+    const body = await parseJson(c, UpdateBody);
+    const actor = c.get("user");
+    const id = c.req.param("id");
+    const current = await loadLead(c.env.DB, id);
+    if (current.status === "converted") throw new AppError(409, "locked", "This lead has been converted and can no longer be changed.");
+    if (current.archived_at) throw new AppError(409, "archived", "Restore this lead before editing it.");
+
+    const next: ColumnValues = {};
+    if (body.name !== undefined) next.name = body.name;
+    if (body.email !== undefined) next.email = normaliseEmail(body.email);
+    if (body.phone !== undefined) next.phone = body.phone;
+    if (body.companyName !== undefined) next.company_name = body.companyName;
+    if (body.title !== undefined) next.title = body.title;
+    if (body.message !== undefined) next.message = body.message;
+    if (body.status !== undefined) next.status = body.status;
+    if (body.ownerId !== undefined) {
+      assertOwnerChangeAllowed(actor, current.owner_id, body.ownerId);
+      await assertActiveOwner(c.env.DB, body.ownerId);
+      next.owner_id = body.ownerId;
+    }
+    if ((next.name ?? current.name) === "" && (next.email === undefined ? current.email : next.email) === null) {
+      throw new AppError(400, "invalid_input", "A lead needs a name or an email.");
+    }
+    const changed = changedFields(current as unknown as ColumnValues, next);
+    if ("email" in changed) {
+      // A new email may now match (or stop matching) a contact.
+      const match = changed.email
+        ? await c.env.DB.prepare("SELECT id FROM contacts WHERE email = ? AND archived_at IS NULL").bind(changed.email).first<{ id: string }>()
+        : null;
+      changed.matched_contact_id = match?.id ?? null;
+    }
+    if (Object.keys(changed).length === 0) return c.json({ lead: leadJson(current) });
+
+    await versionedUpdate(c.env.DB, {
+      table: "leads",
+      id,
+      expectedVersion: body.version,
+      set: changed,
+      actorId: actor.id,
+      audit: { action: "lead.updated", objectType: "lead", detail: changeDetail(current.owner_id, changed, current.status) },
+      extraWhere: "status != 'converted' AND archived_at IS NULL",
+    });
+    return c.json({ lead: leadJson(await loadLead(c.env.DB, id)) });
+  })
+
+  .route("/", archiveRoutes({ table: "leads", objectType: "lead", lockedWhere: "status = 'converted'" }));
