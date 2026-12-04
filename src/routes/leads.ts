@@ -9,7 +9,10 @@ import { normaliseEmail } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
 import { type ColumnValues, changeDetail, changedFields, versionedUpdate } from "../crm/versioned-write";
+import { dealEventData, emitSafely, leadEventData } from "../events";
+import { announceNewLead } from "../intake/pipeline";
 import { AppError } from "../lib/errors";
+import { queueLeadAssigned } from "../notify";
 import { parseJson } from "../lib/validate";
 import type { AppEnv } from "../types";
 
@@ -94,6 +97,7 @@ export const leadRoutes = new Hono<AppEnv>()
       },
       actor.id,
     );
+    if (!result.deduped) await announceNewLead(c.env, result.leadId, ownerId, actor.id);
     const lead = leadJson(await loadLead(c.env.DB, result.leadId));
     return c.json({ lead, deduped: result.deduped }, result.deduped ? 200 : 201);
   })
@@ -164,6 +168,7 @@ export const leadRoutes = new Hono<AppEnv>()
       audit: { action: "lead.updated", objectType: "lead", detail: changeDetail(current.owner_id, changed, current.status) },
       extraWhere: "status != 'converted' AND archived_at IS NULL",
     });
+    if ("owner_id" in changed) await queueLeadAssigned(c.env, id, changed.owner_id as string | null, actor.id);
     return c.json({ lead: leadJson(await loadLead(c.env.DB, id)) });
   })
 
@@ -171,7 +176,10 @@ export const leadRoutes = new Hono<AppEnv>()
   .post("/:id/convert", requireWriter, async (c) => {
     const body = await parseJson(c, ConvertBody);
     const lead = await loadLead(c.env.DB, c.req.param("id"));
-    return c.json(await convertLead(c.env.DB, lead, body, c.get("user").id));
+    const result = await convertLead(c.env.DB, lead, body, c.get("user").id);
+    await emitSafely(c.env, "lead.converted", async () => ({ ...(await leadEventData(c.env.DB, lead.id)), ...result }));
+    if (result.dealId) await emitSafely(c.env, "deal.created", () => dealEventData(c.env.DB, result.dealId!));
+    return c.json(result);
   })
 
   .route("/", archiveRoutes({ table: "leads", objectType: "lead", lockedWhere: "status = 'converted'" }));

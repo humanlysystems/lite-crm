@@ -12,6 +12,7 @@ import { embedRoutes } from "./intake/embed";
 import { formRoutes } from "./intake/form-route";
 import { v1Routes } from "./intake/v1-routes";
 import { intakeAdminRoutes } from "./routes/intake-admin";
+import { webhookRoutes } from "./routes/webhooks";
 import { leadRoutes } from "./routes/leads";
 import { searchRoutes } from "./routes/search";
 import { healthRoutes } from "./routes/health";
@@ -48,6 +49,7 @@ app.route("/api/close-reasons", closeReasonRoutes);
 app.route("/api/activities", activityRoutes);
 app.route("/api/search", searchRoutes);
 app.route("/api/intake", intakeAdminRoutes);
+app.route("/api/webhooks", webhookRoutes);
 app.route("/", legalRoutes);
 // Public intake (design §5): never a session, never the CSRF guard. Each route has its own checks.
 app.route("/f", formRoutes);

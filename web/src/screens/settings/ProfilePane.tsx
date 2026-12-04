@@ -68,6 +68,7 @@ export function ProfilePane({ me }: { me: Me }) {
       </p>
 
       <ViewCurrency me={me} />
+      <NotifyEmail me={me} />
 
       <p className="section-title">
         Passkeys<span className="grow" />
@@ -221,6 +222,43 @@ function ViewCurrency({ me }: { me: Me }) {
               </option>
             ))}
           </select>
+        </div>
+      </div>
+      {error && (
+        <p className="err" role="alert">
+          {error}
+        </p>
+      )}
+    </>
+  );
+}
+
+/** "New lead" and "Due now" emails. Saves at once, like the other switches. */
+function NotifyEmail({ me }: { me: Me }) {
+  const [on, setOn] = useState(me.notifyEmail);
+  const [error, setError] = useState("");
+
+  async function toggle(next: boolean) {
+    setError("");
+    setOn(next);
+    try {
+      await api("PUT", "/api/me/notify-email", { on: next });
+    } catch (e) {
+      setOn(!next);
+      setError(errorMessage(e));
+    }
+  }
+
+  return (
+    <>
+      <p className="section-title">Email</p>
+      <div className="list" style={{ marginBottom: 22 }}>
+        <div className="item">
+          <span className="grow">
+            <b>Email me about my work</b>
+            <span>When a lead is given to you, and when one of your tasks falls due.</span>
+          </span>
+          <input type="checkbox" className="switch" checked={on} aria-label="Email me about my work" onChange={(e) => void toggle(e.target.checked)} />
         </div>
       </div>
       {error && (

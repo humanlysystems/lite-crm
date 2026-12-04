@@ -1,0 +1,100 @@
+import { COMPANY_NAME_KEY, getSetting } from "./settings-repo";
+import { DAY, iso, nowIso } from "./lib/time";
+
+/** Queued when a lead is given to someone other than the person giving it (design §5). */
+export interface LeadAssignedJob {
+  type: "notify.lead_assigned";
+  leadId: string;
+  ownerId: string;
+}
+
+interface Recipient {
+  email: string;
+  notify_email: number;
+  active: number;
+}
+
+/** Only people who can still sign in and haven't turned notification email off. */
+async function recipient(db: D1Database, userId: string): Promise<string | null> {
+  const row = await db.prepare("SELECT email, notify_email, active FROM users WHERE id = ?").bind(userId).first<Recipient>();
+  return row && row.active === 1 && row.notify_email === 1 ? row.email : null;
+}
+
+async function companyName(db: D1Database, fallback: string): Promise<string> {
+  return (await getSetting(db, COMPANY_NAME_KEY)) || fallback;
+}
+
+/** Text only, one link, the workspace name in the footer, and how to stop these emails. */
+async function sendNotification(env: Env, to: string, subject: string, lines: string[]): Promise<void> {
+  const footer = `\n\n—\n${await companyName(env.DB, env.APP_NAME)}\nTurn these emails off under Profile in ${env.APP_NAME}.`;
+  await env.EMAIL.send({ from: { email: env.MAIL_FROM, name: env.APP_NAME }, to, subject, text: `${lines.join("\n")}${footer}` });
+}
+
+/**
+ * Queues the "new lead" email, but only when someone is given a lead by another person or by intake: you
+ * don't need an email about the lead you just typed in. Failure is logged; the lead is already saved.
+ */
+export async function queueLeadAssigned(env: Env, leadId: string, ownerId: string | null, actorId: string | null): Promise<void> {
+  if (!ownerId || ownerId === actorId) return;
+  try {
+    await env.JOBS.send({ type: "notify.lead_assigned", leadId, ownerId } satisfies LeadAssignedJob);
+  } catch (error) {
+    console.error(JSON.stringify({ level: "error", job: "notify.lead_assigned", message: error instanceof Error ? error.message : String(error) }));
+  }
+}
+
+/** Runs in the queue consumer. Skips quietly if the lead moved on to someone else before the job ran. */
+export async function sendLeadAssigned(env: Env, job: LeadAssignedJob): Promise<"sent" | "skipped"> {
+  const lead = await env.DB.prepare("SELECT name, email, owner_id FROM leads WHERE id = ? AND archived_at IS NULL")
+    .bind(job.leadId)
+    .first<{ name: string; email: string | null; owner_id: string | null }>();
+  if (!lead || lead.owner_id !== job.ownerId) return "skipped";
+  const to = await recipient(env.DB, job.ownerId);
+  if (!to) return "skipped";
+  const name = lead.name || lead.email || "Someone";
+  await sendNotification(env, to, `New lead: ${name}`, [`${name} is now yours.`, "", `${env.APP_ORIGIN}/leads/${job.leadId}`]);
+  return "sent";
+}
+
+interface DueTask {
+  id: string;
+  subject: string;
+  due_at: string;
+  owner_id: string | null;
+}
+
+/**
+ * "Due now" email, once per task (design §5). Each task is claimed by setting reminded_at before the email
+ * goes out, so two overlapping cron runs can't both send it; a failed send is not retried (a missed reminder
+ * beats a doubled one). Tasks that were already more than a day overdue when first seen are marked without
+ * mail, so a long outage doesn't end in a flood.
+ */
+export async function remindDueTasks(env: Env, now = new Date()): Promise<{ sent: number; skipped: number }> {
+  const { results } = await env.DB.prepare(
+    `SELECT id, subject, due_at, owner_id FROM activities
+      WHERE type = 'task' AND done_at IS NULL AND reminded_at IS NULL AND archived_at IS NULL AND due_at <= ?
+      ORDER BY due_at LIMIT 200`,
+  )
+    .bind(iso(now))
+    .all<DueTask>();
+  const tooOld = iso(new Date(now.getTime() - DAY));
+  let sent = 0;
+  let skipped = 0;
+  for (const task of results) {
+    const claim = await env.DB.prepare("UPDATE activities SET reminded_at = ? WHERE id = ? AND reminded_at IS NULL").bind(nowIso(), task.id).run();
+    if (claim.meta.changes !== 1) continue;
+    const to = task.owner_id && task.due_at >= tooOld ? await recipient(env.DB, task.owner_id) : null;
+    if (!to) {
+      skipped += 1;
+      continue;
+    }
+    try {
+      const subject = task.subject || "A task";
+      await sendNotification(env, to, `Due now: ${subject}`, [`${subject} is due now.`, "", `${env.APP_ORIGIN}/tasks`]);
+      sent += 1;
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", job: "notify.task_due", message: error instanceof Error ? error.message : String(error) }));
+    }
+  }
+  return { sent, skipped };
+}

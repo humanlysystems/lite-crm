@@ -4,10 +4,11 @@ import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
 import { type HookPreset, type InboundHook, PRESET_LABEL, leadsThisMonthText } from "../../lib/intake";
 import { CopyButton, DefaultOwnerField, ShowOnce, whenUsed } from "./intake-bits";
+import { OutgoingWebhooks } from "./OutgoingWebhooks";
 
 /**
- * Admin: webhooks. Incoming hooks take leads from Zapier, Make, n8n and Google Ads lead forms.
- * Plan 6 adds outgoing webhooks (lead and deal events) to this pane.
+ * Admin: webhooks. Incoming hooks take leads from Zapier, Make, n8n and Google Ads lead forms; outgoing
+ * ones tell other systems when leads and deals change.
  */
 export function WebhooksPane() {
   const [hooks, setHooks] = useState<InboundHook[] | null>(null);
@@ -41,7 +42,10 @@ export function WebhooksPane() {
       <div className="pane-head">
         <h3>Webhooks</h3>
       </div>
-      <p>Leads from no-code tools and ad platforms. Each incoming webhook has its own address and secret, so you can turn one off without touching the rest.</p>
+      <p>
+        Incoming webhooks take leads from no-code tools and ad platforms. Outgoing webhooks tell another system when a lead comes in or a deal moves. Each has
+        its own address and secret, so you can turn one off without touching the rest.
+      </p>
       {error && (
         <p className="err" role="alert">
           {error}
@@ -77,6 +81,7 @@ export function WebhooksPane() {
           ))}
         </div>
       )}
+      <OutgoingWebhooks />
       <NewHookSheet open={creating} onClose={() => setCreating(false)} onCreated={() => void reload()} />
     </div>
   );

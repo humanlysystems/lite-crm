@@ -1,5 +1,7 @@
 import { type CreateLeadResult, createLead } from "../crm/leads";
+import { emitSafely, leadEventData } from "../events";
 import { AppError } from "../lib/errors";
+import { queueLeadAssigned } from "../notify";
 import { deriveChannel } from "./channel";
 import { type MappedSubmission, hasContactDetail, leadInputFrom } from "./fields";
 
@@ -14,6 +16,8 @@ export interface IntakeSource {
   ref: string;
   /** A fixed channel for sources that know it (Google Ads → Paid search, email → Email). */
   channel?: string;
+  /** The signed-in person behind this lead, if any (a forward, a test from Settings): they get no "New lead" email. */
+  actorId?: string;
 }
 
 /** The default owner only if they can still sign in; a deactivated owner would hide the lead from everyone's queue. */
@@ -26,13 +30,22 @@ async function activeOwnerOrNull(db: D1Database, ownerId: string | null): Promis
 export const missingContactDetail = () => new AppError(400, "invalid_input", "Add a name or an email address.");
 
 /**
- * Every intake source ends here (design §5): normalise → validate → dedupe → save. Side effects (webhooks,
- * owner email) come from Plan 6 and never decide whether the lead is saved.
+ * Every intake source ends here (design §5): normalise → validate → dedupe → save, then the side effects
+ * (the lead.created webhook, the owner's email). Those run after the save and never decide whether the lead
+ * is kept. A deduped resubmission is not a new lead, so it triggers neither.
  */
-export async function intakeLead(db: D1Database, mapped: MappedSubmission, source: IntakeSource, raw: unknown): Promise<CreateLeadResult> {
+export async function intakeLead(env: Env, mapped: MappedSubmission, source: IntakeSource, raw: unknown): Promise<CreateLeadResult> {
   if (!hasContactDetail(mapped.fields)) throw missingContactDetail();
   const channel = mapped.fields.channel || source.channel || deriveChannel(mapped.fields, source.ownHosts);
   const input = leadInputFrom(mapped, channel);
-  const ownerId = await activeOwnerOrNull(db, source.defaultOwnerId);
-  return createLead(db, { ...input, ownerId, raw, intakeRef: source.ref, source: { ...input.source, site: source.site, form: source.form } }, null);
+  const ownerId = await activeOwnerOrNull(env.DB, source.defaultOwnerId);
+  const result = await createLead(env.DB, { ...input, ownerId, raw, intakeRef: source.ref, source: { ...input.source, site: source.site, form: source.form } }, null);
+  if (!result.deduped) await announceNewLead(env, result.leadId, ownerId, source.actorId ?? null);
+  return result;
+}
+
+/** lead.created to webhooks, and "New lead" to an owner who didn't create it themselves. */
+export async function announceNewLead(env: Env, leadId: string, ownerId: string | null, actorId: string | null): Promise<void> {
+  await emitSafely(env, "lead.created", () => leadEventData(env.DB, leadId));
+  await queueLeadAssigned(env, leadId, ownerId, actorId);
 }

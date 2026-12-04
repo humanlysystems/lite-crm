@@ -1,25 +1,92 @@
+import type { WebhookDeliverJob } from "../events";
 import { type EmailReceivedJob, processEmail } from "../intake/email-intake";
+import { type LeadAssignedJob, remindDueTasks, sendLeadAssigned } from "../notify";
+import { cleanUp } from "./cleanup";
+import { deliverWebhook, markDeliveryDead } from "./webhook-delivery";
 
-/** Every message on the JOBS queue. Plan 6 adds webhook deliveries and notification email. */
-export type Job = EmailReceivedJob;
+/** Every message on the JOBS queue. */
+export type Job = EmailReceivedJob | WebhookDeliverJob | LeadAssignedJob;
+
+/** Must match the dead-letter queue name in wrangler.jsonc. */
+export const DEAD_LETTER_QUEUE = "lite-crm-jobs-dlq";
+
+function logError(job: string | undefined, attempt: number, error: unknown) {
+  // No personal data in logs: the job type and error message only.
+  console.error(JSON.stringify({ level: "error", job, attempt, message: error instanceof Error ? error.message : String(error) }));
+}
+
+async function runJob(env: Env, message: Message<Job>): Promise<void> {
+  const job = message.body;
+  switch (job.type) {
+    case "email.received": {
+      const outcome = await processEmail(env, job);
+      console.log(JSON.stringify({ level: "info", job: job.type, outcome: outcome.kind, ...(outcome.kind === "ignored" ? { reason: outcome.reason } : {}) }));
+      message.ack();
+      return;
+    }
+    case "webhook.deliver": {
+      // A failed attempt is not an error: the delivery row records it and the message comes back after the
+      // planned delay. Only a throw (a bug, D1 down) uses the queue's own retries and, at the end, the DLQ.
+      const result = await deliverWebhook(env, job);
+      if (result.kind === "retry") message.retry({ delaySeconds: result.delaySeconds });
+      else message.ack();
+      return;
+    }
+    case "notify.lead_assigned":
+      await sendLeadAssigned(env, job);
+      message.ack();
+      return;
+    default:
+      // An unknown job from a newer or older version of the code: drop it rather than retrying forever.
+      console.warn(JSON.stringify({ level: "warn", job: (job as { type?: string }).type, message: "unknown job type" }));
+      message.ack();
+  }
+}
 
 /**
- * The Worker's queue() entry. Each message is acked or retried on its own, so one bad message never holds up
- * the rest of the batch. After max_retries (wrangler.jsonc) a message is dropped; Plan 6 adds the dead-letter queue.
+ * The Worker's queue() entry for both queues. Each message is acked or retried on its own, so one bad
+ * message never holds up the rest of the batch.
  */
 export async function handleJobs(batch: MessageBatch<Job>, env: Env): Promise<void> {
+  if (batch.queue === DEAD_LETTER_QUEUE) return handleDeadLetters(batch, env);
   for (const message of batch.messages) {
     try {
-      const job = message.body;
-      if (job.type === "email.received") {
-        const outcome = await processEmail(env, job);
-        console.log(JSON.stringify({ level: "info", job: job.type, outcome: outcome.kind, ...(outcome.kind === "ignored" ? { reason: outcome.reason } : {}) }));
-      }
+      await runJob(env, message);
+    } catch (error) {
+      logError(message.body?.type, message.attempts, error);
+      message.retry({ delaySeconds: Math.min(300, 10 * 2 ** message.attempts) });
+    }
+  }
+}
+
+/**
+ * Messages that threw on every try. A webhook delivery is marked dead so the Admin sees it and can replay it;
+ * anything else is logged (an email job's raw message is still in R2) and acked.
+ */
+async function handleDeadLetters(batch: MessageBatch<Job>, env: Env): Promise<void> {
+  for (const message of batch.messages) {
+    try {
+      if (message.body?.type === "webhook.deliver") await markDeliveryDead(env, message.body.deliveryId);
+      else logError(message.body?.type, message.attempts, new Error("job gave up after its retries"));
       message.ack();
     } catch (error) {
-      // No personal data in logs: the job type and error message only.
-      console.error(JSON.stringify({ level: "error", job: message.body?.type, attempt: message.attempts, message: error instanceof Error ? error.message : String(error) }));
-      message.retry({ delaySeconds: Math.min(300, 10 * 2 ** message.attempts) });
+      logError(message.body?.type, message.attempts, error);
+      message.retry();
+    }
+  }
+}
+
+/** The cron (every 15 minutes): task reminders, then cleanup. One failing never stops the other. */
+export async function handleSchedule(env: Env, now = new Date()): Promise<void> {
+  const steps: Array<[string, () => Promise<unknown>]> = [
+    ["remindDueTasks", () => remindDueTasks(env, now)],
+    ["cleanUp", () => cleanUp(env.DB, now)],
+  ];
+  for (const [name, run] of steps) {
+    try {
+      console.log(JSON.stringify({ level: "info", cron: name, result: await run() }));
+    } catch (error) {
+      logError(`cron.${name}`, 0, error);
     }
   }
 }

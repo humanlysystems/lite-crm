@@ -111,7 +111,7 @@ async function postLead(c: Context<AppEnv>): Promise<Response> {
 
   try {
     const { mapped, formLabel } = mapApiBody(body);
-    const result = await intakeLead(c.env.DB, mapped, { site: "API", form: formLabel || apiKey.name, defaultOwnerId: apiKey.default_owner_id, ref: apiKey.id }, body);
+    const result = await intakeLead(c.env, mapped, { site: "API", form: formLabel || apiKey.name, defaultOwnerId: apiKey.default_owner_id, ref: apiKey.id }, body);
     const statements = [c.env.DB.prepare("UPDATE api_keys SET last_used_at = ? WHERE id = ?").bind(nowIso(), apiKey.id)];
     if (idempotencyKey) {
       statements.push(
@@ -216,7 +216,7 @@ async function postHook(c: Context<AppEnv>): Promise<Response> {
   const { google_key: _secret, ...rawWithoutSecret } = body;
   const mapped = mapFields(submission, parseMapping(hook.field_mapping));
   const result = await intakeLead(
-    c.env.DB,
+    c.env,
     mapped,
     { site, form: formLabel, defaultOwnerId: hook.default_owner_id, ref: hook.id, channel: hook.preset === "google_ads" ? CHANNELS.paidSearch : undefined },
     rawWithoutSecret,

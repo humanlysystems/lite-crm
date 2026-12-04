@@ -105,7 +105,7 @@ async function handleSubmission(c: Context<AppEnv>, live: LiveForm, origin: stri
   // A plain HTML form doesn't send its page; the Referer header (when the browser sends one) is that page.
   mapped.fields.landingPage ??= (c.req.header("referer") ?? "").slice(0, 1000) || undefined;
   await intakeLead(
-    c.env.DB,
+    c.env,
     mapped,
     { site: live.site.name, form: live.form.name, defaultOwnerId: live.form.default_owner_id, ownHosts: hostsOf(live.allowedOrigins), ref: live.form.id },
     submission,

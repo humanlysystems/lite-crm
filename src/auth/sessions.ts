@@ -5,7 +5,7 @@ import { DAY, addMs, iso } from "../lib/time";
 import type { AppEnv, SessionUser } from "../types";
 
 export const SESSION_COOKIE = "__Host-session";
-const IDLE_LIMIT_MS = 7 * DAY;
+export const IDLE_LIMIT_MS = 7 * DAY;
 const ABSOLUTE_LIMIT_MS = 30 * DAY;
 
 /** Creates a session and returns the raw cookie value. Only its hash is stored. */
