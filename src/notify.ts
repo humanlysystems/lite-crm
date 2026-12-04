@@ -1,3 +1,4 @@
+import { sendMail } from "./email/send-mail";
 import { COMPANY_NAME_KEY, getSetting, getTimeZone } from "./settings-repo";
 import { DAY, iso, nowIso } from "./lib/time";
 import type { ApprovalNotifyJob } from "./invoices/approvals";
@@ -29,7 +30,7 @@ async function companyName(db: D1Database, fallback: string): Promise<string> {
 /** Text only, one link, the workspace name in the footer, and how to stop these emails. */
 async function sendNotification(env: Env, to: string, subject: string, lines: string[]): Promise<void> {
   const footer = `\n\n—\n${await companyName(env.DB, env.APP_NAME)}\nTurn these emails off under Profile in ${env.APP_NAME}.`;
-  await env.EMAIL.send({ from: { email: env.MAIL_FROM, name: env.APP_NAME }, to, subject, text: `${lines.join("\n")}${footer}` });
+  await sendMail(env, { from: { email: env.MAIL_FROM, name: env.APP_NAME }, to, subject, text: `${lines.join("\n")}${footer}` });
 }
 
 /**

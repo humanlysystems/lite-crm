@@ -1,11 +1,12 @@
-import { hmacSha256Hex } from "../lib/crypto";
+import { sendMail } from "../email/send-mail";
+import { hmacWithAuthSecret } from "../lib/crypto";
 import { COMPANY_NAME_KEY, getSetting } from "../settings-repo";
 
 // Every email the documents flow sends. Plain text, one link at most. Signer links are derived from the
 // recipient id with AUTH_SECRET, so a reminder can repeat the same link; only the link's hash is stored.
 
 /** The signer's link token: HMAC of the route row id. 256 bits, never stored, recomputable for reminders. */
-export const signerToken = (env: Env, recipientId: string) => hmacSha256Hex(env.AUTH_SECRET, `document-signer:${recipientId}`);
+export const signerToken = (env: Env, recipientId: string) => hmacWithAuthSecret(env.AUTH_SECRET, `document-signer:${recipientId}`);
 
 export const signerLink = async (env: Env, recipientId: string) => `${env.APP_ORIGIN}/s/${await signerToken(env, recipientId)}`;
 
@@ -14,7 +15,7 @@ async function fromName(env: Env): Promise<string> {
 }
 
 async function send(env: Env, to: string, subject: string, lines: string[], attachment?: { filename: string; content: ArrayBuffer }): Promise<void> {
-  await env.EMAIL.send({
+  await sendMail(env, {
     from: { email: env.MAIL_FROM, name: await fromName(env) },
     to,
     subject,

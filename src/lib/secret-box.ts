@@ -1,4 +1,4 @@
-import { base64url } from "./crypto";
+import { base64url, requireAuthSecret } from "./crypto";
 
 const encoder = new TextEncoder();
 
@@ -12,7 +12,7 @@ function fromBase64url(value: string): Uint8Array {
  * ciphertext made for one can never be opened as another.
  */
 async function boxKey(authSecret: string, purpose: string): Promise<CryptoKey> {
-  const base = await crypto.subtle.importKey("raw", encoder.encode(authSecret), "HKDF", false, ["deriveKey"]);
+  const base = await crypto.subtle.importKey("raw", encoder.encode(requireAuthSecret(authSecret)), "HKDF", false, ["deriveKey"]);
   return crypto.subtle.deriveKey(
     { name: "HKDF", hash: "SHA-256", salt: encoder.encode("lite-crm/secret-box/v1"), info: encoder.encode(purpose) },
     base,

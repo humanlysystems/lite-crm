@@ -96,7 +96,8 @@ async function handleSubmission(c: Context<AppEnv>, live: LiveForm, origin: stri
     if (!token || token.length > 2048) {
       throw new AppError(400, "bot_check", "We couldn't confirm this came from a person. Reload the page and try again.");
     }
-    await verifyTurnstile(c.env.TURNSTILE_SECRET, token, clientIp(c));
+    // The widget runs on the customer's own pages, so the token must have been solved on one of the site's origins.
+    await verifyTurnstile(c.env.TURNSTILE_SECRET, token, clientIp(c), live.allowedOrigins.map((origin) => new URL(origin).hostname));
   }
   delete submission[HONEYPOT_FIELD];
   delete submission[TURNSTILE_FIELD];

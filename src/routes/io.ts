@@ -8,8 +8,16 @@ import { EXPORT_KINDS, type ExportKind, exportCsv } from "../io/export";
 import { ImportFileError, MAX_IMPORT_BYTES, analyseImport, runImport } from "../io/import";
 import { IMPORT_FIELDS, IMPORT_KINDS, type ImportKind } from "../io/import-fields";
 import { AppError } from "../lib/errors";
+import { DEFAULT_JSON_BODY_BYTES } from "../lib/body";
 import { parseJson } from "../lib/validate";
 import type { AppEnv } from "../types";
+
+/**
+ * The CSV rides inside JSON. 3 bytes per character covers non-Latin text in UTF-8 and the 2-byte escapes
+ * for quotes, newlines and tabs; the 6x worst case (control characters) is not a real CSV, and would mean
+ * a ~30 MB buffer, so it is deliberately refused with 413.
+ */
+const IMPORT_JSON_BYTES = MAX_IMPORT_BYTES * 3 + DEFAULT_JSON_BODY_BYTES;
 
 const ImportBody = z.object({
   // Characters, not bytes; the byte cap is checked on the raw body below.
@@ -44,13 +52,13 @@ export const importRoutes = new Hono<AppEnv>()
   /** The dry run. With no mapping, the columns are matched automatically and the result says how. */
   .post("/:kind/preview", async (c) => {
     const kind = importKind(c.req.param("kind"));
-    const body = await parseJson(c, ImportBody);
+    const body = await parseJson(c, ImportBody, IMPORT_JSON_BYTES);
     return c.json(await withFileErrors(() => analyseImport(c.env.DB, c.get("user"), kind, body.csv, body.mapping, body.fileName)));
   })
 
   .post("/:kind", async (c) => {
     const kind = importKind(c.req.param("kind"));
-    const body = await parseJson(c, ImportBody);
+    const body = await parseJson(c, ImportBody, IMPORT_JSON_BYTES);
     return c.json(await withFileErrors(() => runImport(c.env.DB, c.get("user"), kind, body.csv, body.mapping, body.fileName)));
   });
 

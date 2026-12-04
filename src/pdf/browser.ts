@@ -28,11 +28,18 @@ export async function embeddedFontCss(env: Env): Promise<string | undefined> {
   }
 }
 
+/**
+ * The printed HTML includes user-written text (document bodies, invoice lines). It is escaped, but as a second
+ * line of defence the headless browser runs no script and fetches nothing: fonts and images are already
+ * inlined as data: URLs, so a stray <img src="https://..."> can't leak data or probe the network.
+ */
+const LOCKED_DOWN_PAGE: { setJavaScriptEnabled: boolean; allowRequestPattern: string[] } = { setJavaScriptEnabled: false, allowRequestPattern: ["^data:"] };
+
 /** HTML in, PDF bytes out. A4; the page's own CSS sets the margins it needs. */
 export async function htmlToPdf(env: Env, html: string, margin = { top: "12mm", bottom: "12mm", left: "0", right: "0" }): Promise<ArrayBuffer> {
   let res: Response;
   try {
-    res = await env.BROWSER.quickAction("pdf", { html, pdfOptions: { format: "a4", printBackground: true, margin } });
+    res = await env.BROWSER.quickAction("pdf", { html, ...LOCKED_DOWN_PAGE, pdfOptions: { format: "a4", printBackground: true, margin } });
   } catch (error) {
     throw new PdfError(`The PDF couldn't be made: ${error instanceof Error ? error.message : String(error)}`);
   }

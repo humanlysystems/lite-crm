@@ -20,7 +20,7 @@ import {
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
-import { parseJson } from "../lib/validate";
+import { jsonCapForText, parseJson } from "../lib/validate";
 import type { AppEnv } from "../types";
 import { loadTemplate } from "./doc-templates";
 import { INVOICE_HTML_HEADERS } from "./invoices";
@@ -37,6 +37,9 @@ const RouteRowSchema = z.object({
   email: z.string().trim().max(254),
   name: z.string().trim().max(120),
 });
+/** A draft carries the whole document body (up to 100k characters), past the default 64 KB JSON cap. */
+const DRAFT_JSON_BYTES = jsonCapForText(100_000);
+
 const DraftBody = z.object({
   version: z.number().int().min(1),
   title: z.string().trim().min(1).max(200),
@@ -157,7 +160,7 @@ export const documentRoutes = new Hono<AppEnv>()
   })
 
   .put("/:id", DOCUMENT_SENDERS, async (c) => {
-    const body = await parseJson(c, DraftBody);
+    const body = await parseJson(c, DraftBody, DRAFT_JSON_BYTES);
     const { doc, subjectName } = await visibleDocument(c);
     if (doc.status !== "draft") throw new AppError(409, "not_draft", "Only a draft can be edited.");
     const actor = c.get("user");

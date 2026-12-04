@@ -11,9 +11,9 @@ import { auditStatement } from "../audit";
 import { consumeChallenge, storeChallenge } from "../auth/challenges";
 import { requireUser } from "../auth/require-user";
 import { createSession, setSessionCookie } from "../auth/sessions";
-import { BotCheckedEmailBody, verifyTurnstile } from "../auth/turnstile";
+import { BotCheckedEmailBody, appHostnames, verifyTurnstile } from "../auth/turnstile";
 import { findActiveUserByEmail, findActiveUserById } from "../auth/users-repo";
-import { base64url, hmacSha256Hex } from "../lib/crypto";
+import { base64url, hmacWithAuthSecret, requireAuthSecret } from "../lib/crypto";
 import { AppError } from "../lib/errors";
 import { clientIp, enforceLimit } from "../lib/rate-limit";
 import { nowIso } from "../lib/time";
@@ -47,8 +47,8 @@ async function descriptors(db: D1Database, userId: string) {
 }
 
 // Stable fake credential id for emails with no passkeys, so the options look the same as a real user's.
-async function fakeCredentialId(secret: string, email: string): Promise<string> {
-  const hex = await hmacSha256Hex(secret, `fake-credential:${email.trim().toLowerCase()}`);
+async function fakeCredentialId(authSecret: string, email: string): Promise<string> {
+  const hex = await hmacWithAuthSecret(authSecret, `fake-credential:${email.trim().toLowerCase()}`);
   const bytes = new Uint8Array(hex.match(/../g)!.map((h) => parseInt(h, 16)));
   return base64url(bytes);
 }
@@ -58,7 +58,9 @@ export const passkeySignInRoutes = new Hono<AppEnv>()
   .post("/options", async (c) => {
     const { email, turnstileToken } = await parseJson(c, BotCheckedEmailBody);
     await enforceLimit(c.env.AUTH_LIMITER, `pk-options:ip:${clientIp(c)}`);
-    await verifyTurnstile(c.env.TURNSTILE_SECRET, turnstileToken, clientIp(c));
+    await verifyTurnstile(c.env.TURNSTILE_SECRET, turnstileToken, clientIp(c), appHostnames(c.env));
+    // Checked for every email, not just the decoy branch: a 500 for unknown emails only would reveal accounts.
+    requireAuthSecret(c.env.AUTH_SECRET);
     const user = await findActiveUserByEmail(c.env.DB, email);
     const real = user ? await descriptors(c.env.DB, user.id) : [];
     const allowCredentials = real.length > 0 ? real : [{ id: await fakeCredentialId(c.env.AUTH_SECRET, email) }];

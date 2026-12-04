@@ -1,10 +1,11 @@
 import { type Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { documentView } from "../documents/flow";
-import { DOCUMENT_CSS } from "../documents/render";
+import { DOCUMENT_CSS, MAX_SIGNATURE_IMAGE_LENGTH } from "../documents/render";
 import { renderMarkdown } from "../legal/markdown";
 import { decline, hasSession, requestCode, sign, type SignerContext, signerForToken, verifyCode } from "../documents/signer";
 import { escapeHtml as e } from "../invoices/render";
+import { readFormCapped } from "../lib/body";
 import { randomToken } from "../lib/crypto";
 import { AppError } from "../lib/errors";
 import { clientIp } from "../lib/rate-limit";
@@ -131,14 +132,25 @@ function sameOrigin(c: Context<AppEnv>): boolean {
 const facts = (c: Context<AppEnv>) => ({ ip: clientIp(c), userAgent: c.req.header("User-Agent") ?? "" });
 const back = (c: Context<AppEnv>, token: string, msg?: string) => c.redirect(`/s/${token}${msg ? `?m=${encodeURIComponent(msg)}` : ""}`, 303);
 
+/** Code, verify, decline and /verify forms carry a few short fields. */
+const SMALL_FORM_BYTES = 16 * 1024;
+/**
+ * The sign form also carries the drawn signature as a data URL of up to MAX_SIGNATURE_IMAGE_LENGTH characters;
+ * urlencoding turns base64's "+", "/" and "=" into 3 bytes each, so allow 3 bytes per character.
+ */
+const SIGN_FORM_BYTES = MAX_SIGNATURE_IMAGE_LENGTH * 3 + SMALL_FORM_BYTES;
+
 /** Runs a signer action; a known failure comes back to the page as its message key. */
-async function act(c: Context<AppEnv>, run: (ctx: SignerContext, form: Record<string, string>) => Promise<string | undefined>): Promise<Response> {
+async function act(
+  c: Context<AppEnv>,
+  run: (ctx: SignerContext, form: Record<string, string>) => Promise<string | undefined>,
+  maxFormBytes = SMALL_FORM_BYTES,
+): Promise<Response> {
   const token = c.req.param("token")!;
   if (!sameOrigin(c)) return c.text("Forbidden.", 403);
   const ctx = await withSigner(c);
   if (ctx instanceof Response) return ctx.status === 429 ? back(c, token, "limited") : ctx;
-  const body = await c.req.parseBody();
-  const form = Object.fromEntries(Object.entries(body).map(([k, v]) => [k, typeof v === "string" ? v : ""]));
+  const form = await readFormCapped(c.req.raw, maxFormBytes);
   try {
     return back(c, token, await run(ctx, form));
   } catch (error) {
@@ -176,7 +188,7 @@ export const signingRoutes = new Hono<AppEnv>()
     act(c, async (ctx, form) => {
       await sign(c.env, ctx, getCookie(c, SESSION_COOKIE), { typedName: form.typedName ?? "", consent: form.consent === "1", signatureImage: form.signatureImage ?? "" }, facts(c));
       return undefined;
-    }),
+    }, SIGN_FORM_BYTES),
   )
   .post(`${TOKEN}/decline`, (c) =>
     act(c, async (ctx, form) => {
@@ -212,7 +224,7 @@ export const verifyRoutes = new Hono<AppEnv>()
     if (!sameOrigin(c)) return c.text("Forbidden.", 403);
     const { success } = await c.env.INTAKE_LIMITER.limit({ key: `verify:${clientIp(c)}` });
     if (!success) return verifyPage(nonce, `<p class="msg err" role="alert">${e(MESSAGES.limited!)}</p>`);
-    const hash = String((await c.req.parseBody()).hash ?? "").trim().toLowerCase();
+    const hash = String((await readFormCapped(c.req.raw, SMALL_FORM_BYTES)).hash ?? "").trim().toLowerCase();
     if (!/^[a-f0-9]{64}$/.test(hash)) return verifyPage(nonce, `<p class="msg err" role="alert">That isn't a SHA-256 hash: it has 64 letters a–f and digits.</p>`);
     // Only completed documents answer, by their signed final or their original. Nothing else is revealed.
     const match = await c.env.DB.prepare(
