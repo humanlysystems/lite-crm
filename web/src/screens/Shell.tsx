@@ -5,6 +5,8 @@ import { Link, usePath } from "../lib/router";
 import { initials } from "../lib/initials";
 import { ROLE_LABEL, type Me } from "../lib/types";
 import { CompanyNameDialog } from "./CompanyNameDialog";
+import { ReportsView } from "./ReportsView";
+import { TasksView } from "./TasksView";
 import { DealPage } from "./deals/DealPage";
 import { PipelineView } from "./deals/PipelineView";
 import { EmptyView } from "./EmptyView";
@@ -33,6 +35,7 @@ const NAV_GROUPS: NavItem[][] = [
     { path: "/contacts", label: "Contacts", icon: "person", empty: "People at the companies you work with will show here." },
     { path: "/companies", label: "Companies", icon: "building", empty: "The companies you sell to will show here." },
   ],
+  [{ path: "/reports", label: "Reports", icon: "chart", empty: "" }],
 ];
 const ALL_ITEMS = NAV_GROUPS.flat();
 const TAB_PATHS = ["/leads", "/pipeline", "/tasks", "/contacts"];
@@ -65,7 +68,9 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
   }, []);
 
   let view;
-  if (current(path, "/settings")) view = <Settings me={me} path={path} />;
+  if (current(path, "/settings")) view = <Settings me={me} path={path} onCompanySaved={onCompanySaved} />;
+  else if (current(path, "/tasks")) view = <TasksView me={user} />;
+  else if (current(path, "/reports")) view = <ReportsView />;
   else if (current(path, "/leads")) view = <LeadsView me={user} selectedId={recordId(path)} />;
   else if (current(path, "/contacts")) view = <ContactsView me={user} selectedId={recordId(path)} />;
   else if (current(path, "/companies")) view = <CompaniesView me={user} selectedId={recordId(path)} />;
@@ -145,7 +150,7 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
             </Link>
           );
         })}
-        <button type="button" onClick={() => setMoreOpen(true)} aria-current={current(path, "/companies") ?? current(path, "/settings")}>
+        <button type="button" onClick={() => setMoreOpen(true)} aria-current={current(path, "/companies") ?? current(path, "/reports") ?? current(path, "/settings")}>
           <Icon name="dots" />
           More
         </button>
@@ -167,6 +172,10 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
           <Link to="/companies" onClick={() => setMoreOpen(false)}>
             <Icon name="building" />
             Companies
+          </Link>
+          <Link to="/reports" onClick={() => setMoreOpen(false)}>
+            <Icon name="chart" />
+            Reports
           </Link>
           <Link to="/settings" onClick={() => setMoreOpen(false)}>
             <Icon name="gear" />

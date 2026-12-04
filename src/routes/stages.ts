@@ -77,12 +77,54 @@ export const stageRoutes = new Hono<AppEnv>()
     return c.json({ stages: (await liveStages(db)).map(stageJson) });
   });
 
-// Plan 7: Admin editing of close reasons (Settings). The seeded list covers v1.
-export const closeReasonRoutes = new Hono<AppEnv>().use("*", requireUser).get("/", async (c) => {
-  const { results } = await c.env.DB.prepare("SELECT id, label, kind FROM close_reasons WHERE active = 1 ORDER BY kind, position").all<{
+const ReasonList = z.array(z.object({ id: z.string().max(64).optional(), label: z.string().trim().min(1).max(60) })).max(30);
+const CloseReasonsBody = z.object({ won: ReasonList, lost: ReasonList.min(1, "Keep at least one lost reason: Mark lost needs one.") });
+
+async function liveReasons(db: D1Database) {
+  const { results } = await db.prepare("SELECT id, label, kind FROM close_reasons WHERE active = 1 ORDER BY kind, position").all<{
     id: string;
     label: string;
     kind: "won" | "lost";
   }>();
-  return c.json({ won: results.filter((r) => r.kind === "won"), lost: results.filter((r) => r.kind === "lost") });
-});
+  return { won: results.filter((r) => r.kind === "won"), lost: results.filter((r) => r.kind === "lost") };
+}
+
+export const closeReasonRoutes = new Hono<AppEnv>()
+  .use("*", requireUser)
+  .get("/", async (c) => c.json(await liveReasons(c.env.DB)))
+
+  /**
+   * Replaces both ordered lists, like stages. A reason left out is turned off, not deleted: deals closed with
+   * it keep showing it, it just can't be chosen again. An id must stay with its own kind.
+   */
+  .put("/", requireRole("admin"), async (c) => {
+    const body = await parseJson(c, CloseReasonsBody);
+    const db = c.env.DB;
+    const current = await liveReasons(db);
+    const actor = c.get("user");
+    const statements: D1PreparedStatement[] = [];
+    for (const kind of ["won", "lost"] as const) {
+      const live = new Set(current[kind].map((r) => r.id));
+      for (const r of body[kind]) if (r.id && !live.has(r.id)) throw new AppError(400, "invalid_input", "One of the reasons no longer exists. Reload and try again.");
+      const kept = new Set(body[kind].map((r) => r.id).filter(Boolean));
+      for (const r of current[kind]) if (!kept.has(r.id)) statements.push(db.prepare("UPDATE close_reasons SET active = 0 WHERE id = ?").bind(r.id));
+      body[kind].forEach((r, index) => {
+        statements.push(
+          r.id
+            ? db.prepare("UPDATE close_reasons SET label = ?, position = ? WHERE id = ?").bind(r.label, index + 1, r.id)
+            : db.prepare("INSERT INTO close_reasons (id, label, kind, position) VALUES (?, ?, ?, ?)").bind(newId(), r.label, kind, index + 1),
+        );
+      });
+    }
+    statements.push(
+      auditStatement(db, {
+        actorId: actor.id,
+        action: "settings.updated",
+        objectType: "setting",
+        objectId: "close_reasons",
+        detail: { won: body.won.map((r) => r.label), lost: body.lost.map((r) => r.label) },
+      }),
+    );
+    await db.batch(statements);
+    return c.json(await liveReasons(db));
+  });

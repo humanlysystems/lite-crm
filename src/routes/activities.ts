@@ -3,6 +3,7 @@ import { z } from "zod";
 import { auditStatement } from "../audit";
 import { requireUser } from "../auth/require-user";
 import { notFound, requireWriter, text } from "../crm/common";
+import { assertVisible } from "../crm/visibility";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
@@ -64,6 +65,7 @@ interface ActivityRow {
   lead_id: string | null;
   contact_id: string | null;
   company_id: string | null;
+  deal_id: string | null;
 }
 
 export const activityRoutes = new Hono<AppEnv>()
@@ -73,6 +75,8 @@ export const activityRoutes = new Hono<AppEnv>()
     const body = await parseJson(c, CreateBody);
     const actor = c.get("user");
     await assertWritableTarget(c.env.DB, body);
+    const [targetType, targetId] = targetOf(body);
+    await assertVisible(c, TABLE_OF[targetType], targetId);
     const id = newId();
     const now = nowIso();
     const [objectType, objectId] = targetOf(body);
@@ -107,10 +111,15 @@ export const activityRoutes = new Hono<AppEnv>()
     const body = await parseJson(c, UpdateBody);
     const actor = c.get("user");
     const id = c.req.param("id");
-    const row = await c.env.DB.prepare("SELECT id, type, created_by, done_at, lead_id, contact_id, company_id FROM activities WHERE id = ? AND archived_at IS NULL")
+    const row = await c.env.DB.prepare("SELECT id, type, created_by, done_at, lead_id, contact_id, company_id, deal_id FROM activities WHERE id = ? AND archived_at IS NULL")
       .bind(id)
       .first<ActivityRow>();
     if (!row) throw notFound();
+    // Under "own records only", an activity is reachable only through a record the person can see.
+    await assertVisible(c, "leads", row.lead_id);
+    await assertVisible(c, "contacts", row.contact_id);
+    await assertVisible(c, "companies", row.company_id);
+    await assertVisible(c, "deals", row.deal_id);
     if (body.done !== undefined && row.type !== "task") throw new AppError(400, "invalid_input", "Only tasks can be marked done.");
     // Anyone who can write may tick a task off; only the author or an Admin may reword what someone wrote.
     if ((body.subject !== undefined || body.body !== undefined) && row.created_by !== actor.id && actor.role !== "admin") {

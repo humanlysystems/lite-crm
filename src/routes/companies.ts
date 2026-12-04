@@ -15,6 +15,7 @@ import {
   requireWriter,
   text,
 } from "../crm/common";
+import { guardRecord, ownerScope, scopeFilter } from "../crm/visibility";
 import { InvalidDomainError, normaliseDomain } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
@@ -86,17 +87,20 @@ async function loadCompany(db: D1Database, id: string): Promise<CompanyRow> {
 
 export const companyRoutes = new Hono<AppEnv>()
   .use("*", requireUser)
+  .use("/:id", guardRecord("companies"))
+  .use("/:id/*", guardRecord("companies"))
 
   .get("/", async (c) => {
     const { cursor } = parseQuery(ListQuery, c.req.query());
+    const scope = scopeFilter(await ownerScope(c), "c.owner_id");
     const { results } = await c.env.DB.prepare(
       `SELECT c.*, o.name AS owner_name, o.email AS owner_email,
               (SELECT COUNT(*) FROM contacts p WHERE p.company_id = c.id AND p.archived_at IS NULL) AS contact_count
          FROM companies c LEFT JOIN users o ON o.id = c.owner_id
-        WHERE c.archived_at IS NULL AND (?1 IS NULL OR c.id < ?1)
+        WHERE c.archived_at IS NULL${scope.sql} AND (? IS NULL OR c.id < ?)
         ORDER BY c.id DESC LIMIT ${PAGE_SIZE + 1}`,
     )
-      .bind(cursor ?? null)
+      .bind(...scope.binds, cursor ?? null, cursor ?? null)
       .all<CompanyRow>();
     const page = pageOf(results);
     return c.json({ companies: page.items.map(companyJson), nextCursor: page.nextCursor });

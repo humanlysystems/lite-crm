@@ -1,0 +1,132 @@
+import { useCallback, useEffect, useState } from "react";
+import { api } from "../lib/api";
+import { errorMessage } from "../lib/errors";
+import { longWhen } from "../lib/format";
+import { Link } from "../lib/router";
+import type { SessionUser } from "../lib/types";
+
+type View = "open" | "overdue" | "done";
+const VIEWS: { view: View; label: string }[] = [
+  { view: "open", label: "To do" },
+  { view: "overdue", label: "Overdue" },
+  { view: "done", label: "Done" },
+];
+
+interface Task {
+  id: string;
+  subject: string;
+  dueAt: string | null;
+  doneAt: string | null;
+  owner: { id: string; name: string } | null;
+  record: { type: "lead" | "contact" | "company" | "deal"; id: string; name: string };
+}
+
+const RECORD_PATH = { lead: "/leads", contact: "/contacts", company: "/companies", deal: "/deals" } as const;
+
+/** The Tasks tab: follow-ups across every record, soonest due first. Ticking one off marks it done. */
+export function TasksView({ me }: { me: SessionUser }) {
+  const [view, setView] = useState<View>("open");
+  const [everyone, setEveryone] = useState(false);
+  const [tasks, setTasks] = useState<Task[] | null>(null);
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const canWrite = me.role !== "viewer";
+
+  const load = useCallback(
+    async (offset: number) => {
+      setError("");
+      try {
+        const page = await api<{ tasks: Task[]; nextOffset: number | null }>("GET", `/api/tasks?view=${view}&owner=${everyone ? "all" : "me"}&offset=${offset}`);
+        setTasks((current) => (offset && current ? [...current, ...page.tasks] : page.tasks));
+        setNextOffset(page.nextOffset);
+      } catch (e) {
+        setError(errorMessage(e));
+      }
+    },
+    [view, everyone],
+  );
+
+  useEffect(() => {
+    void load(0);
+  }, [load]);
+
+  async function toggle(task: Task, done: boolean) {
+    setError("");
+    try {
+      await api("PATCH", `/api/activities/${task.id}`, { done });
+      // It leaves this view; the others pick it up on their next load.
+      setTasks((current) => current?.filter((t) => t.id !== task.id) ?? null);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  const now = Date.now();
+  return (
+    <>
+      <div className="toolbar">
+        <h2>Tasks</h2>
+        <div className="seg" role="group" aria-label="Filter">
+          {VIEWS.map((v) => (
+            <button key={v.view} type="button" aria-pressed={view === v.view} onClick={() => setView(v.view)}>
+              {v.label}
+            </button>
+          ))}
+        </div>
+        <div className="spacer" />
+        <label className="muted" style={{ display: "flex", gap: 8, alignItems: "center", fontSize: ".8125rem" }}>
+          <input type="checkbox" className="switch" checked={everyone} onChange={(e) => setEveryone(e.target.checked)} />
+          <span className="hide-m">Everyone's</span>
+          <span className="sr-only">Show everyone's tasks</span>
+        </label>
+      </div>
+      <div className="content" style={{ padding: "0 20px 20px" }}>
+        {error && (
+          <p className="err" role="alert">
+            {error}
+          </p>
+        )}
+        {tasks?.length === 0 && (
+          <div className="empty">
+            <b>{view === "done" ? "Nothing done yet" : view === "overdue" ? "Nothing overdue" : "Nothing to do"}</b>
+            <span>Add a task from a lead, contact, company or deal and it shows here.</span>
+          </div>
+        )}
+        {tasks && tasks.length > 0 && (
+          <div className="list" aria-label="Tasks">
+            {tasks.map((t) => {
+              const late = !t.doneAt && t.dueAt !== null && Date.parse(t.dueAt) < now;
+              return (
+                <div className="item" key={t.id}>
+                  <input
+                    type="checkbox"
+                    checked={t.doneAt !== null}
+                    disabled={!canWrite}
+                    aria-label={`${t.doneAt ? "Reopen" : "Mark done"}: ${t.subject || "Task"}`}
+                    onChange={(e) => void toggle(t, e.target.checked)}
+                    style={{ accentColor: "var(--ok)", width: 16, height: 16 }}
+                  />
+                  <span className="grow">
+                    <b>{t.subject || "Task"}</b>
+                    <span>
+                      <Link to={`${RECORD_PATH[t.record.type]}/${t.record.id}`}>{t.record.name || "Open record"}</Link>
+                      {everyone && t.owner ? `, ${t.owner.name}` : ""}
+                    </span>
+                  </span>
+                  <span className={`num ${late ? "err" : "faint"}`} style={{ fontSize: ".8125rem" }}>
+                    {t.doneAt ? `Done ${longWhen(t.doneAt)}` : t.dueAt ? longWhen(t.dueAt) : "No date"}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {nextOffset !== null && (
+          <button className="btn" type="button" style={{ marginTop: 12 }} onClick={() => void load(nextOffset)}>
+            Show more
+          </button>
+        )}
+      </div>
+    </>
+  );
+}

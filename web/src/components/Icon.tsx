@@ -1,5 +1,6 @@
 const PATHS = {
   arrow: <path d="M5 12h14M13 6l6 6-6 6" />,
+  chart: <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />,
   key: (
     <>
       <circle cx="8" cy="15" r="4" />

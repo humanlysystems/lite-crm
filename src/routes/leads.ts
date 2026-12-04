@@ -8,6 +8,7 @@ import { LEAD_SELECT, type LeadRow, OPEN_STATUS_SQL, createLead, leadJson, sugge
 import { normaliseEmail } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
+import { guardRecord, ownerScope, scopeFilter } from "../crm/visibility";
 import { type ColumnValues, changeDetail, changedFields, versionedUpdate } from "../crm/versioned-write";
 import { dealEventData, emitSafely, leadEventData } from "../events";
 import { announceNewLead } from "../intake/pipeline";
@@ -52,26 +53,32 @@ async function loadLead(db: D1Database, id: string): Promise<LeadRow> {
 
 export const leadRoutes = new Hono<AppEnv>()
   .use("*", requireUser)
+  .use("/:id", guardRecord("leads"))
+  .use("/:id/*", guardRecord("leads"))
 
   .get("/", async (c) => {
     const params = parseQuery(ListParams, c.req.query());
-    const mine = params.owner === "me" ? " AND l.owner_id = ?2" : "";
+    const mine = scopeFilter(params.owner === "me" ? c.get("user").id : null, "l.owner_id");
+    const scope = scopeFilter(await ownerScope(c), "l.owner_id");
     const { results } = await c.env.DB.prepare(
-      `${LEAD_SELECT} WHERE l.archived_at IS NULL AND ${VIEW_SQL[params.view]}${mine} AND (?1 IS NULL OR l.id < ?1)
+      `${LEAD_SELECT} WHERE l.archived_at IS NULL AND ${VIEW_SQL[params.view]}${mine.sql}${scope.sql} AND (? IS NULL OR l.id < ?)
         ORDER BY l.id DESC LIMIT ${PAGE_SIZE + 1}`,
     )
-      .bind(params.cursor ?? null, ...(mine ? [c.get("user").id] : []))
+      .bind(...mine.binds, ...scope.binds, params.cursor ?? null, params.cursor ?? null)
       .all<LeadRow>();
     const page = pageOf(results);
     return c.json({ leads: page.items.map(leadJson), nextCursor: page.nextCursor });
   })
 
-  // For the sidebar badge and the filter labels. Plan 7's "Sales see only own records" will scope these too.
+  // For the sidebar badge and the filter labels, within the person's scope.
   .get("/counts", async (c) => {
+    const scope = scopeFilter(await ownerScope(c), "owner_id");
     const row = await c.env.DB.prepare(
       `SELECT COUNT(*) AS open, SUM(CASE WHEN owner_id IS NULL THEN 1 ELSE 0 END) AS unassigned
-         FROM leads WHERE archived_at IS NULL AND ${OPEN_STATUS_SQL}`,
-    ).first<{ open: number; unassigned: number | null }>();
+         FROM leads WHERE archived_at IS NULL AND ${OPEN_STATUS_SQL}${scope.sql}`,
+    )
+      .bind(...scope.binds)
+      .first<{ open: number; unassigned: number | null }>();
     return c.json({ open: row?.open ?? 0, unassigned: row?.unassigned ?? 0 });
   })
 
