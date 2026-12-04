@@ -2,6 +2,7 @@ import { auditStatement } from "../audit";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
+import { currentStep } from "../routing/engine";
 import { getInvoiceApproval, needsApproval } from "./billing-settings";
 import { type InvoiceRow, loadInvoice } from "./repo";
 import { afterSend, sealCheck, sendInvoice } from "./send";
@@ -38,8 +39,8 @@ export async function loadRoute(db: D1Database, invoiceId: string): Promise<Rout
   return results;
 }
 
-/** The lowest step that still has someone waiting: the only step anyone can act on. */
-export const currentStep = (route: RouteRow[]) => route.filter((r) => r.status === "waiting").reduce<number | null>((low, r) => (low === null || r.step < low ? r.step : low), null);
+// Plan 10: the step rules live in the shared routing engine; re-exported for existing callers.
+export { currentStep };
 
 async function canApprove(db: D1Database, userId: string): Promise<boolean> {
   const row = await db.prepare("SELECT can_approve_invoices FROM users WHERE id = ? AND active = 1").bind(userId).first<{ can_approve_invoices: number }>();

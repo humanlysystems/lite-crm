@@ -1,0 +1,47 @@
+import { describe, expect, it } from "vitest";
+import { escapeMarkdownValue, fillMergeFields, markPlaceholders, remainingPlaceholders } from "../src/documents/merge";
+import { renderMarkdown } from "../src/legal/markdown";
+
+describe("merge fields", () => {
+  it("fills known fields, spaces inside the braces allowed", () => {
+    const body = "Between {{company.legal_name}} and {{ client.company }}, dated {{today}}.";
+    expect(fillMergeFields(body, { "company.legal_name": "Acme Labs Ltd", "client.company": "Globex", today: "4 Dec 2026" })).toBe(
+      "Between Acme Labs Ltd and Globex, dated 4 Dec 2026.",
+    );
+  });
+
+  it("leaves unknown and empty fields for the sender, and lists them once each", () => {
+    const filled = fillMergeFields("{{deal.name}} {{client.address}} {{nope.field}} {{ client.address }}", { "deal.name": "Pilot", "client.address": "  " });
+    expect(filled).toBe("Pilot {{client.address}} {{nope.field}} {{ client.address }}");
+    expect(remainingPlaceholders(filled)).toEqual(["client.address", "nope.field"]);
+  });
+
+  it("nothing left means nothing blocks Send", () => {
+    expect(remainingPlaceholders("All filled in.")).toEqual([]);
+  });
+
+  it("escapes values so they can't become Markdown", () => {
+    const filled = fillMergeFields("Client: {{client.company}}", { "client.company": "**Evil** [click](https://evil.example) #1 a-b" });
+    const html = renderMarkdown(filled);
+    expect(html).not.toContain("<strong>");
+    expect(html).not.toContain("<a ");
+    expect(html).toContain("**Evil** [click](https://evil.example) #1 a-b");
+  });
+
+  it("a value on its own line can't become a heading or list", () => {
+    const html = renderMarkdown(fillMergeFields("{{client.company}}", { "client.company": "# Big" }) + "\n\n" + fillMergeFields("{{deal.name}}", { "deal.name": "- item" }));
+    expect(html).toBe("<p># Big</p>\n<p>- item</p>");
+  });
+
+  it("values can't smuggle HTML either", () => {
+    expect(renderMarkdown(fillMergeFields("{{deal.name}}", { "deal.name": "<script>x</script>" }))).toBe("<p>&lt;script&gt;x&lt;/script&gt;</p>");
+  });
+
+  it("escapeMarkdownValue flattens newlines", () => {
+    expect(escapeMarkdownValue("a\nb")).toBe("a b");
+  });
+
+  it("marks what's left in the preview", () => {
+    expect(markPlaceholders(renderMarkdown("Dear {{client.contact_name}},"))).toBe("<p>Dear <mark>{{client.contact_name}}</mark>,</p>");
+  });
+});

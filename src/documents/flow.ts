@@ -1,0 +1,501 @@
+import { auditStatement } from "../audit";
+import { emitSafely } from "../events";
+import { getBusinessProfile } from "../invoices/billing-settings";
+import { dataUrl } from "../invoices/images";
+import { sha256Hex } from "../lib/crypto";
+import { AppError } from "../lib/errors";
+import { newId } from "../lib/ids";
+import { DAY, nowIso } from "../lib/time";
+import { embeddedFontCss, htmlToPdf } from "../pdf/browser";
+import { compactSteps, openRows, routeState } from "../routing/engine";
+import { COMPANY_NAME_KEY, getSetting } from "../settings-repo";
+import { emailApprovalRequest, emailFinal, emailSender, emailSignRequest, signerToken } from "./emails";
+import { remainingPlaceholders } from "./merge";
+import { type CertificateEntry, type SignatureBlock, renderDocumentHtml } from "./render";
+import { type DocRouteRow, type DocumentRow, documentJson, loadDocRoute, loadDocument, parseOptions, parseRouteDraft } from "./repo";
+
+// The life of a sent document (design §8): Send freezes the copy and writes the route; a job renders the
+// original PDF and opens step 1; each approval or signature advances the route; the last one completes it and
+// a second job renders the final PDF and mails it to everyone. Every step writes doc_events (append-only).
+
+/** Signer links and the document itself stop working this long after Send (design §8). */
+export const DOCUMENT_LIFETIME_DAYS = 30;
+
+/** Queued after Send (render the original, open step 1) and on completion (render and mail the final). */
+export interface DocumentJob {
+  type: "document.sent" | "document.complete";
+  documentId: string;
+}
+
+const LIVE = "('sent', 'partially_signed')";
+
+async function queue(env: Env, job: DocumentJob): Promise<void> {
+  await env.JOBS.send(job);
+}
+
+/**
+ * The event row for the trail. Statement form, so callers can batch it with the change it records. With
+ * `afterChange`, it is written only if the statement just before it in the batch changed a row: D1 has no IF
+ * inside a batch, and changes() reports the previous statement.
+ */
+export function docEventStatement(
+  db: D1Database,
+  event: { documentId: string; recipientId?: string | null; kind: string; email?: string; ip?: string; userAgent?: string; typedName?: string; documentSha256?: string | null; detail?: unknown; at?: string },
+  { afterChange = false } = {},
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO doc_events (id, document_id, recipient_id, kind, email, ip, user_agent, typed_name, document_sha256, detail, at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${afterChange ? " WHERE changes() = 1" : ""}`,
+    )
+    .bind(
+      newId(),
+      event.documentId,
+      event.recipientId ?? null,
+      event.kind,
+      event.email ?? "",
+      event.ip ?? "",
+      (event.userAgent ?? "").slice(0, 300),
+      event.typedName ?? "",
+      event.documentSha256 ?? "",
+      JSON.stringify(event.detail ?? {}),
+      event.at ?? nowIso(),
+    );
+}
+
+/** An audit row written only if the statement before it changed a row (see docEventStatement). */
+function auditAfterChange(db: D1Database, actorId: string | null, action: string, documentId: string, detail: Record<string, unknown> = {}): D1PreparedStatement {
+  return db
+    .prepare("INSERT INTO audit_log (id, at, actor_id, action, object_type, object_id, detail) SELECT ?, ?, ?, ?, 'document', ?, ? WHERE changes() = 1")
+    .bind(newId(), nowIso(), actorId, action, documentId, JSON.stringify(detail));
+}
+
+const emitDocument = (env: Env, type: "document.sent" | "document.signed" | "document.completed" | "document.declined", id: string, extra: Record<string, unknown> = {}) =>
+  emitSafely(env, type, async () => ({ document: documentJson(await loadDocument(env.DB, id)), ...extra }));
+
+// --- Send ----------------------------------------------------------------------------------------------
+
+interface UserFacts {
+  id: string;
+  email: string;
+  name: string;
+  active: number;
+  can_approve_documents: number;
+}
+
+async function usersById(db: D1Database, ids: string[]): Promise<Map<string, UserFacts>> {
+  if (ids.length === 0) return new Map();
+  const { results } = await db
+    .prepare(`SELECT id, email, name, active, can_approve_documents FROM users WHERE id IN (${ids.map(() => "?").join(", ")})`)
+    .bind(...ids)
+    .all<UserFacts>();
+  return new Map(results.map((u) => [u.id, u]));
+}
+
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Freezes the draft and writes its route, in one batch guarded by the draft version. Blocked while any
+ * {{field}} is left, without a signer, or when a named approver can't approve.
+ */
+export async function sendDocument(env: Env, documentId: string, version: number, actorId: string): Promise<DocumentRow> {
+  const doc = await loadDocument(env.DB, documentId);
+  if (doc.status !== "draft") throw new AppError(409, "not_draft", "This document has already been sent.");
+  if (doc.version !== version) throw new AppError(409, "stale", "This document changed since you opened it. Reload and try again.");
+  const missing = remainingPlaceholders(doc.body_markdown);
+  if (missing.length) throw new AppError(400, "missing_fields", `Fill in ${missing.map((m) => `{{${m}}}`).join(", ")} before sending.`);
+
+  const route = compactSteps(parseRouteDraft(doc.route_draft));
+  if (!route.some((r) => r.role === "sign")) throw new AppError(400, "no_signer", "Add at least one person who signs.");
+  const users = await usersById(env.DB, [...new Set(route.map((r) => r.userId).filter((id): id is string => id !== null))]);
+  for (const r of route) {
+    const user = r.userId ? users.get(r.userId) : undefined;
+    if (r.userId && (!user || user.active !== 1)) throw new AppError(400, "bad_recipient", "Someone in the route can no longer sign in.");
+    if (r.role === "approve" && user && user.can_approve_documents !== 1) throw new AppError(400, "not_an_approver", `${user.name || user.email} can't approve documents.`);
+    if (r.role === "approve" && r.userId === actorId) throw new AppError(400, "self_approval", "You can't approve a document you send.");
+    if (r.role !== "approve" && !EMAIL.test(user?.email ?? r.email)) throw new AppError(400, "bad_email", `${r.name || "A recipient"} needs an email address.`);
+  }
+
+  const now = new Date();
+  const at = now.toISOString();
+  const expires = new Date(now.getTime() + DOCUMENT_LIFETIME_DAYS * DAY).toISOString();
+  const guard = "EXISTS (SELECT 1 FROM documents WHERE id = ? AND status = 'sent' AND sent_at = ? AND updated_by = ?)";
+  const rows = await Promise.all(
+    route.map(async (r) => {
+      const id = newId();
+      const user = r.userId ? users.get(r.userId) : undefined;
+      // Only signers get a link. Its hash is stored now; the email goes out when their step opens.
+      const tokenHash = r.role === "sign" ? await sha256Hex(await signerToken(env, id)) : null;
+      return { id, ...r, email: user?.email ?? r.email.trim().toLowerCase(), name: user ? user.name || user.email : r.name.trim(), tokenHash };
+    }),
+  );
+  const statements = [
+    env.DB.prepare(
+      `UPDATE documents SET status = 'sent', sent_at = ?, expires_at = ?, sender_id = ?, original_key = NULL, original_sha256 = NULL, final_key = NULL,
+              final_sha256 = NULL, completed_at = NULL, last_reminded_at = NULL, version = version + 1, updated_at = ?, updated_by = ?
+        WHERE id = ? AND status = 'draft' AND version = ?`,
+    ).bind(at, expires, actorId, at, actorId, documentId, version),
+    // Rows of an earlier round (a returned send) stay for the record, cancelled.
+    env.DB.prepare(`UPDATE route_recipients SET status = 'cancelled', token_hash = NULL WHERE subject_type = 'document' AND subject_id = ? AND status = 'waiting' AND ${guard}`).bind(
+      documentId,
+      documentId,
+      at,
+      actorId,
+    ),
+    ...rows.map((r) =>
+      env.DB.prepare(
+        `INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, email, name, token_hash, created_at)
+         SELECT ?, 'document', ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard}`,
+      ).bind(r.id, documentId, r.step, r.role, r.userId, r.email, r.name, r.tokenHash, at, documentId, at, actorId),
+    ),
+    env.DB.prepare(`INSERT INTO doc_events (id, document_id, kind, detail, at) SELECT ?, ?, 'sent', ?, ? WHERE ${guard}`).bind(
+      newId(),
+      documentId,
+      JSON.stringify({ by: actorId, recipients: rows.length }),
+      at,
+      documentId,
+      at,
+      actorId,
+    ),
+    env.DB.prepare(`INSERT INTO audit_log (id, at, actor_id, action, object_type, object_id, detail) SELECT ?, ?, ?, 'document.sent', 'document', ?, ? WHERE ${guard}`).bind(
+      newId(),
+      at,
+      actorId,
+      documentId,
+      JSON.stringify({ title: doc.title, recipients: rows.length }),
+      documentId,
+      at,
+      actorId,
+    ),
+  ];
+  const results = await env.DB.batch(statements);
+  if (results[0]!.meta.changes !== 1) throw new AppError(409, "stale", "This document changed since you opened it. Reload and try again.");
+  try {
+    await queue(env, { type: "document.sent", documentId });
+  } catch (error) {
+    // Saved and sent in the app's eyes; the cron's reminder pass opens the step if the job never ran.
+    console.error(JSON.stringify({ level: "error", job: "document.sent", message: error instanceof Error ? error.message : String(error) }));
+  }
+  await emitDocument(env, "document.sent", documentId);
+  return loadDocument(env.DB, documentId);
+}
+
+// --- After Send: original PDF, then open the step ------------------------------------------------------
+
+async function companyName(env: Env): Promise<string> {
+  const profile = await getBusinessProfile(env.DB);
+  return profile.legalName || profile.tradingName || (await getSetting(env.DB, COMPANY_NAME_KEY)) || env.APP_NAME;
+}
+
+/** The view every render of this document uses. */
+export async function documentView(env: Env, doc: DocumentRow) {
+  return { title: doc.title, typeLabel: doc.type_label, companyName: await companyName(env), bodyMarkdown: doc.body_markdown };
+}
+
+/** The job after Send. Idempotent: a retry skips the render if it's done and emails nobody twice. */
+export async function prepareSentDocument(env: Env, documentId: string): Promise<void> {
+  let doc = await loadDocument(env.DB, documentId);
+  if (doc.status !== "sent" && doc.status !== "partially_signed") return;
+  if (!doc.original_sha256) {
+    const [view, fontCss] = await Promise.all([documentView(env, doc), embeddedFontCss(env)]);
+    const bytes = await htmlToPdf(env, renderDocumentHtml(view, { fontCss }));
+    const key = `documents/${doc.id}/original-v${doc.version}.pdf`;
+    const hash = await sha256Hex(bytes);
+    await env.FILES.put(key, bytes, { httpMetadata: { contentType: "application/pdf" }, customMetadata: { sha256: hash } });
+    await env.DB.prepare("UPDATE documents SET original_key = ?, original_sha256 = ? WHERE id = ? AND version = ? AND original_key IS NULL").bind(key, hash, doc.id, doc.version).run();
+    doc = await loadDocument(env.DB, documentId);
+  }
+  await openCurrentStep(env, doc);
+}
+
+/** Who gets the "please approve" email for an approve row: the named person, or every document approver. */
+async function approverEmails(db: D1Database, row: DocRouteRow, senderId: string | null): Promise<string[]> {
+  const query = row.user_id
+    ? db.prepare("SELECT id, email, notify_email FROM users WHERE id = ? AND active = 1").bind(row.user_id)
+    : db.prepare("SELECT id, email, notify_email FROM users WHERE can_approve_documents = 1 AND active = 1");
+  const { results } = await query.all<{ id: string; email: string; notify_email: number }>();
+  return results.filter((u) => u.id !== senderId && u.notify_email === 1).map((u) => u.email);
+}
+
+/**
+ * Emails everyone whose step is open and hasn't been told yet. "Told" is the per-recipient `sent` event,
+ * written before the email, so a retried job never mails anyone twice (a failed email is fixed by Remind).
+ */
+export async function openCurrentStep(env: Env, doc: DocumentRow): Promise<void> {
+  if (!doc.original_sha256) return; // the job opens the step once the original exists
+  for (const row of openRows(await loadDocRoute(env.DB, doc.id))) {
+    const told = await env.DB.prepare(
+      `INSERT INTO doc_events (id, document_id, recipient_id, kind, email, document_sha256, at)
+       SELECT ?, ?, ?, 'sent', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM doc_events WHERE recipient_id = ? AND kind = 'sent')`,
+    )
+      .bind(newId(), doc.id, row.id, row.email, doc.original_sha256, nowIso(), row.id)
+      .run();
+    if (told.meta.changes !== 1) continue;
+    await tell(env, doc, row, false);
+  }
+}
+
+async function tell(env: Env, doc: DocumentRow, row: DocRouteRow, reminder: boolean): Promise<void> {
+  try {
+    if (row.role === "sign") await emailSignRequest(env, { email: row.email, name: row.name, recipientId: row.id }, doc.title, reminder);
+    else if (row.role === "approve") for (const to of await approverEmails(env.DB, row, doc.sender_id)) await emailApprovalRequest(env, to, doc.title, doc.id, reminder);
+  } catch (error) {
+    console.error(JSON.stringify({ level: "error", job: "document.tell", message: error instanceof Error ? error.message : String(error) }));
+  }
+}
+
+// --- Approve and Return (our users, in the app) --------------------------------------------------------
+
+async function canApproveDocuments(db: D1Database, userId: string): Promise<boolean> {
+  const row = await db.prepare("SELECT can_approve_documents FROM users WHERE id = ? AND active = 1").bind(userId).first<{ can_approve_documents: number }>();
+  return row?.can_approve_documents === 1;
+}
+
+/** The open approve row this person may act on, or null. The sender never approves their own document. */
+export async function actionableApproval(db: D1Database, doc: DocumentRow, userId: string): Promise<DocRouteRow | null> {
+  if (doc.status !== "sent" && doc.status !== "partially_signed") return null;
+  if (doc.sender_id === userId || !(await canApproveDocuments(db, userId))) return null;
+  const open = openRows(await loadDocRoute(db, doc.id)).filter((r) => r.role === "approve");
+  return open.find((r) => r.user_id === userId) ?? open.find((r) => r.user_id === null) ?? null;
+}
+
+export async function approveDocument(env: Env, documentId: string, actor: { id: string; email: string }, note: string): Promise<DocumentRow> {
+  const doc = await loadDocument(env.DB, documentId);
+  const row = await actionableApproval(env.DB, doc, actor.id);
+  if (!row) throw new AppError(403, "not_your_step", "This document isn't waiting for your approval.");
+  const at = nowIso();
+  const [update] = await env.DB.batch([
+    env.DB.prepare("UPDATE route_recipients SET status = 'approved', acted_by = ?, note = ?, acted_at = ? WHERE id = ? AND status = 'waiting'").bind(actor.id, note, at, row.id),
+    docEventStatement(env.DB, { documentId, recipientId: row.id, kind: "approved", email: actor.email, documentSha256: doc.original_sha256, detail: { note }, at }, { afterChange: true }),
+    auditAfterChange(env.DB, actor.id, "document.approved", documentId, { step: row.step }),
+  ]);
+  // Only a lost race (someone else took the "any approver" row) lands here; nothing else was written.
+  if (update!.meta.changes !== 1) throw new AppError(409, "already_done", "Someone approved this step a moment ago.");
+  await advance(env, documentId, actor.email);
+  return loadDocument(env.DB, documentId);
+}
+
+export async function returnDocument(env: Env, documentId: string, actor: { id: string; email: string }, note: string): Promise<DocumentRow> {
+  const doc = await loadDocument(env.DB, documentId);
+  const row = await actionableApproval(env.DB, doc, actor.id);
+  if (!row) throw new AppError(403, "not_your_step", "This document isn't waiting for your approval.");
+  const at = nowIso();
+  const [update] = await env.DB.batch([
+    env.DB.prepare("UPDATE route_recipients SET status = 'returned', acted_by = ?, note = ?, acted_at = ? WHERE id = ? AND status = 'waiting'").bind(actor.id, note, at, row.id),
+    docEventStatement(env.DB, { documentId, recipientId: row.id, kind: "returned", email: actor.email, documentSha256: doc.original_sha256, detail: { note }, at }, { afterChange: true }),
+    auditAfterChange(env.DB, actor.id, "document.returned", documentId, { step: row.step }),
+  ]);
+  if (update!.meta.changes !== 1) throw new AppError(409, "already_done", "Someone acted on this step a moment ago.");
+  await advance(env, documentId, actor.email);
+  return loadDocument(env.DB, documentId);
+}
+
+// --- Advancing the route --------------------------------------------------------------------------------
+
+async function senderEmail(db: D1Database, senderId: string | null): Promise<string | null> {
+  if (!senderId) return null;
+  const row = await db.prepare("SELECT email, active FROM users WHERE id = ?").bind(senderId).first<{ email: string; active: number }>();
+  return row?.active === 1 ? row.email : null;
+}
+
+const cancelWaiting = (db: D1Database, documentId: string) =>
+  db.prepare("UPDATE route_recipients SET status = 'cancelled', token_hash = NULL WHERE subject_type = 'document' AND subject_id = ? AND status = 'waiting'").bind(documentId);
+
+/**
+ * After any approval, signature, Return or Decline: stop, finish, or open the next step. Each document status
+ * change is guarded on the status it leaves, so two people acting at once can't both move it.
+ */
+export async function advance(env: Env, documentId: string, actorEmail: string): Promise<void> {
+  const doc = await loadDocument(env.DB, documentId);
+  const route = await loadDocRoute(env.DB, documentId);
+  const state = routeState(route);
+  const at = nowIso();
+
+  if (state === "stopped") {
+    const stopper = route.find((r) => r.status === "declined" || r.status === "returned")!;
+    const declined = stopper.status === "declined";
+    // Return: a draft again, a new version; sending again starts over from step 1 with a new original.
+    const [update] = await env.DB.batch([
+      env.DB.prepare(
+        declined
+          ? `UPDATE documents SET status = 'declined', version = version + 1, updated_at = ? WHERE id = ? AND status IN ${LIVE}`
+          : `UPDATE documents SET status = 'draft', version = version + 1, updated_at = ? WHERE id = ? AND status IN ${LIVE}`,
+      ).bind(at, documentId),
+      cancelWaiting(env.DB, documentId),
+    ]);
+    if (update!.meta.changes !== 1) return;
+    const to = await senderEmail(env.DB, doc.sender_id);
+    if (to) await emailSender(env, to, doc.title, documentId, declined ? "declined" : "returned", stopper.note, stopper.name || actorEmail).catch(logEmail);
+    if (declined) await emitDocument(env, "document.declined", documentId, { reason: stopper.note });
+    return;
+  }
+
+  if (state === "complete") {
+    const [update] = await env.DB.batch([
+      env.DB.prepare(`UPDATE documents SET status = 'completed', completed_at = ?, updated_at = ? WHERE id = ? AND status IN ${LIVE}`).bind(at, at, documentId),
+      env.DB.prepare(`INSERT INTO doc_events (id, document_id, kind, document_sha256, at) SELECT ?, ?, 'completed', ?, ? WHERE changes() = 1`).bind(newId(), documentId, doc.original_sha256 ?? "", at),
+    ]);
+    if (update!.meta.changes === 1) await queue(env, { type: "document.complete", documentId });
+    return;
+  }
+
+  if (doc.status === "sent" && route.some((r) => r.status === "signed")) {
+    await env.DB.prepare("UPDATE documents SET status = 'partially_signed', updated_at = ? WHERE id = ? AND status = 'sent'").bind(at, documentId).run();
+  }
+  await openCurrentStep(env, await loadDocument(env.DB, documentId));
+}
+
+const logEmail = (error: unknown) => console.error(JSON.stringify({ level: "error", job: "document.email", message: error instanceof Error ? error.message : String(error) }));
+
+// --- Completion ------------------------------------------------------------------------------------------
+
+async function sealFor(env: Env, doc: DocumentRow, row: DocRouteRow): Promise<string | null> {
+  if (!parseOptions(doc.options).needsSeal || !row.user_id) return null;
+  const user = await env.DB.prepare("SELECT can_apply_seal FROM users WHERE id = ? AND active = 1").bind(row.user_id).first<{ can_apply_seal: number }>();
+  if (user?.can_apply_seal !== 1) return null;
+  const { sealKey } = await getBusinessProfile(env.DB);
+  const object = sealKey ? await env.FILES.get(sealKey) : null;
+  return object ? dataUrl("image/png", await object.arrayBuffer()) : null;
+}
+
+/** Every event of this round (since the latest Send), oldest first: the certificate's rows. */
+async function certificateEntries(db: D1Database, doc: DocumentRow): Promise<CertificateEntry[]> {
+  const { results } = await db
+    .prepare("SELECT at, kind, email, ip, user_agent, typed_name, document_sha256 FROM doc_events WHERE document_id = ? AND at >= ? ORDER BY at, id")
+    .bind(doc.id, doc.sent_at ?? "")
+    .all<{ at: string; kind: string; email: string; ip: string; user_agent: string; typed_name: string; document_sha256: string }>();
+  return results.map((r) => ({ at: r.at.replace("T", " ").slice(0, 19), kind: r.kind, email: r.email, ip: r.ip, userAgent: r.user_agent, typedName: r.typed_name, documentSha256: r.document_sha256 }));
+}
+
+/**
+ * The job after the last signature: final PDF = the frozen body + a signature page + the certificate of
+ * completion, rendered once and stored with its hash; then emailed to every signer and Copy recipient.
+ */
+export async function completeDocument(env: Env, documentId: string): Promise<void> {
+  const doc = await loadDocument(env.DB, documentId);
+  if (doc.status !== "completed" || doc.final_key || !doc.original_sha256) return;
+  const route = await loadDocRoute(env.DB, documentId);
+  const signatures: SignatureBlock[] = [];
+  for (const r of route.filter((x) => x.role === "sign" && x.status === "signed")) {
+    signatures.push({ name: r.name, email: r.email, typedName: r.typed_name, signedAt: (r.acted_at ?? "").replace("T", " ").slice(0, 19), image: r.signature_image, seal: await sealFor(env, doc, r) });
+  }
+  const [view, fontCss, certificate] = await Promise.all([documentView(env, doc), embeddedFontCss(env), certificateEntries(env.DB, doc)]);
+  const html = renderDocumentHtml(view, {
+    fontCss,
+    final: { signatures, certificate, originalSha256: doc.original_sha256, completedAt: (doc.completed_at ?? "").replace("T", " ").slice(0, 19) },
+  });
+  const bytes = await htmlToPdf(env, html);
+  const key = `documents/${doc.id}/final-v${doc.version}.pdf`;
+  const hash = await sha256Hex(bytes);
+  await env.FILES.put(key, bytes, { httpMetadata: { contentType: "application/pdf" }, customMetadata: { sha256: hash } });
+  const saved = await env.DB.prepare("UPDATE documents SET final_key = ?, final_sha256 = ? WHERE id = ? AND final_key IS NULL").bind(key, hash, doc.id).run();
+  if (saved.meta.changes !== 1) return; // another run finished first and did the rest
+  if (signatures.some((s) => s.seal)) {
+    await auditStatement(env.DB, { actorId: null, action: "document.seal_applied", objectType: "document", objectId: doc.id }).run();
+  }
+
+  const recipients = [...new Set(route.filter((r) => r.role === "sign" || r.role === "copy").map((r) => r.email).filter(Boolean))];
+  for (const to of recipients) await emailFinal(env, to, doc.title, bytes).catch(logEmail);
+  const sender = await senderEmail(env.DB, doc.sender_id);
+  if (sender && !recipients.includes(sender)) await emailSender(env, sender, doc.title, doc.id, "completed", "", "").catch(logEmail);
+  await emitDocument(env, "document.completed", doc.id);
+  await runOnComplete(env, doc);
+}
+
+/** Per-template actions after completion (design §8). Deals only; each is best-effort and audited. */
+async function runOnComplete(env: Env, doc: DocumentRow): Promise<void> {
+  if (doc.subject_type !== "deal") return;
+  const { onComplete } = parseOptions(doc.options);
+  const at = nowIso();
+  try {
+    if (onComplete.stageId) {
+      const moved = await env.DB.prepare(
+        `UPDATE deals SET stage_id = ?, stage_entered_at = ?, version = version + 1, updated_at = ?
+          WHERE id = ? AND outcome = 'open' AND stage_id != ? AND EXISTS (SELECT 1 FROM stages WHERE id = ? AND archived_at IS NULL)`,
+      )
+        .bind(onComplete.stageId, at, at, doc.subject_id, onComplete.stageId, onComplete.stageId)
+        .run();
+      if (moved.meta.changes === 1) {
+        await auditStatement(env.DB, { actorId: null, action: "deal.stage_changed", objectType: "deal", objectId: doc.subject_id, detail: { stageId: onComplete.stageId, by: "document", documentId: doc.id } }).run();
+      }
+    }
+    if (onComplete.createTask) {
+      const deal = await env.DB.prepare("SELECT owner_id FROM deals WHERE id = ?").bind(doc.subject_id).first<{ owner_id: string | null }>();
+      await env.DB.prepare(
+        "INSERT INTO activities (id, type, subject, body, due_at, owner_id, deal_id, created_at, updated_at) VALUES (?, 'task', ?, '', ?, ?, ?, ?, ?)",
+      )
+        .bind(newId(), `Follow up: ${doc.title} is signed`, new Date(Date.now() + DAY).toISOString(), deal?.owner_id ?? doc.sender_id, doc.subject_id, at, at)
+        .run();
+    }
+  } catch (error) {
+    console.error(JSON.stringify({ level: "error", job: "document.on_complete", message: error instanceof Error ? error.message : String(error) }));
+  }
+}
+
+// --- Void, remind, expire ----------------------------------------------------------------------------------
+
+export async function voidDocument(env: Env, documentId: string, actorId: string): Promise<DocumentRow> {
+  const at = nowIso();
+  const [update] = await env.DB.batch([
+    env.DB.prepare(`UPDATE documents SET status = 'voided', version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status IN ${LIVE}`).bind(at, actorId, documentId),
+    env.DB.prepare(
+      "UPDATE route_recipients SET status = 'cancelled', token_hash = NULL WHERE subject_type = 'document' AND subject_id = ? AND status = 'waiting' AND EXISTS (SELECT 1 FROM documents WHERE id = ? AND status = 'voided' AND updated_at = ?)",
+    ).bind(documentId, documentId, at),
+    env.DB.prepare("INSERT INTO doc_events (id, document_id, kind, detail, at) SELECT ?, ?, 'voided', ?, ? WHERE EXISTS (SELECT 1 FROM documents WHERE id = ? AND status = 'voided' AND updated_at = ?)").bind(
+      newId(),
+      documentId,
+      JSON.stringify({ by: actorId }),
+      at,
+      documentId,
+      at,
+    ),
+  ]);
+  if (update!.meta.changes !== 1) throw new AppError(409, "not_live", "Only a document out for signing can be voided.");
+  await auditStatement(env.DB, { actorId, action: "document.voided", objectType: "document", objectId: documentId }).run();
+  return loadDocument(env.DB, documentId);
+}
+
+/** Emails everyone whose step is open again. Signers get the same link as before. */
+export async function remindDocument(env: Env, doc: DocumentRow, actorId: string | null): Promise<number> {
+  if (doc.status !== "sent" && doc.status !== "partially_signed") throw new AppError(409, "not_live", "Only a document out for signing can be reminded.");
+  if (!doc.original_sha256) {
+    // The job after Send never finished (Browser Run was down): try it again instead of reminding.
+    await queue(env, { type: "document.sent", documentId: doc.id });
+    return 0;
+  }
+  const open = openRows(await loadDocRoute(env.DB, doc.id));
+  const at = nowIso();
+  for (const row of open) await tell(env, doc, row, true);
+  await env.DB.batch([
+    env.DB.prepare("UPDATE documents SET last_reminded_at = ? WHERE id = ?").bind(at, doc.id),
+    docEventStatement(env.DB, { documentId: doc.id, kind: "reminded", detail: { by: actorId ?? "schedule", recipients: open.length }, at }),
+  ]);
+  return open.length;
+}
+
+/**
+ * The cron pass (every 15 minutes): expire documents past their 30 days, then remind open steps every N days
+ * (the template's setting). Returns counts for the log.
+ */
+export async function remindAndExpireDocuments(env: Env, now = new Date()): Promise<{ expired: number; reminded: number }> {
+  const at = now.toISOString();
+  const { results: dueToExpire } = await env.DB.prepare(`SELECT id FROM documents WHERE status IN ${LIVE} AND expires_at <= ? LIMIT 100`).bind(at).all<{ id: string }>();
+  for (const { id } of dueToExpire) {
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE documents SET status = 'expired', version = version + 1, updated_at = ? WHERE id = ? AND status IN ${LIVE}`).bind(at, id),
+      docEventStatement(env.DB, { documentId: id, kind: "expired", at }, { afterChange: true }),
+      cancelWaiting(env.DB, id),
+    ]);
+  }
+  const { results: live } = await env.DB.prepare(`SELECT * FROM documents WHERE status IN ${LIVE} AND expires_at > ? LIMIT 200`).bind(at).all<DocumentRow>();
+  let reminded = 0;
+  for (const doc of live) {
+    const every = parseOptions(doc.options).remindEveryDays;
+    const last = Date.parse(doc.last_reminded_at ?? doc.sent_at ?? at);
+    if (every > 0 && now.getTime() - last >= every * DAY) {
+      await remindDocument(env, doc, null);
+      reminded++;
+    }
+  }
+  return { expired: dueToExpire.length, reminded };
+}

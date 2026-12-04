@@ -1,0 +1,249 @@
+import { notFound } from "../crm/common";
+import { getBusinessProfile } from "../invoices/billing-settings";
+import { formatAmount } from "../invoices/render";
+import { getTimeZone } from "../settings-repo";
+import type { RouteRole, RouteStatus } from "../routing/engine";
+import type { MergeValues } from "./merge";
+import { remainingPlaceholders } from "./merge";
+
+export type DocumentStatus = "draft" | "sent" | "partially_signed" | "completed" | "declined" | "voided" | "expired";
+export type SubjectType = "lead" | "contact" | "deal";
+
+export interface DocumentOptions {
+  /** Days between reminder emails to whoever's step is open. 0 = no reminders. */
+  remindEveryDays: number;
+  /** Put the company seal on the signature of our countersigner, when they may apply it. */
+  needsSeal: boolean;
+  onComplete: { stageId?: string | null; createTask?: boolean; offerInvoice?: boolean };
+}
+
+export const DEFAULT_DOCUMENT_OPTIONS: DocumentOptions = { remindEveryDays: 3, needsSeal: false, onComplete: {} };
+
+export function parseOptions(raw: string): DocumentOptions {
+  const parsed = JSON.parse(raw || "{}") as Partial<DocumentOptions>;
+  return { ...DEFAULT_DOCUMENT_OPTIONS, ...parsed, onComplete: { ...(parsed.onComplete ?? {}) } };
+}
+
+export interface DocumentRow {
+  id: string;
+  template_version_id: string | null;
+  subject_type: SubjectType;
+  subject_id: string;
+  title: string;
+  type_label: string;
+  status: DocumentStatus;
+  body_markdown: string;
+  route_draft: string;
+  options: string;
+  original_key: string | null;
+  original_sha256: string | null;
+  final_key: string | null;
+  final_sha256: string | null;
+  sender_id: string | null;
+  sent_at: string | null;
+  completed_at: string | null;
+  expires_at: string | null;
+  last_reminded_at: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  created_by: string | null;
+  updated_by: string | null;
+}
+
+/** One route row of a document, as stored in route_recipients. */
+export interface DocRouteRow {
+  id: string;
+  step: number;
+  role: RouteRole;
+  user_id: string | null;
+  email: string;
+  name: string;
+  status: RouteStatus;
+  acted_by: string | null;
+  note: string;
+  acted_at: string | null;
+  token_hash: string | null;
+  typed_name: string;
+  signature_image: string | null;
+  created_at: string;
+}
+
+/**
+ * The route as the sender sets it on a draft. Approve rows name one of our users (or none: any approver);
+ * sign and copy rows carry an email and name, plus the user id when it's one of us (our countersigner).
+ */
+export interface RouteDraftRow {
+  role: RouteRole;
+  step: number;
+  userId: string | null;
+  email: string;
+  name: string;
+}
+
+export async function loadDocument(db: D1Database, id: string): Promise<DocumentRow> {
+  const row = await db.prepare("SELECT * FROM documents WHERE id = ?").bind(id).first<DocumentRow>();
+  if (!row) throw notFound();
+  return row;
+}
+
+/**
+ * The live route: the rows written by the latest Send (they carry its sent_at as created_at). Rows of earlier
+ * rounds, a Return and what it cancelled, stay in the table for the record but never count again.
+ */
+export async function loadDocRoute(db: D1Database, documentId: string): Promise<DocRouteRow[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT id, step, role, user_id, email, name, status, acted_by, note, acted_at, token_hash, typed_name, signature_image, created_at
+         FROM route_recipients
+        WHERE subject_type = 'document' AND subject_id = ? AND created_at >= COALESCE((SELECT sent_at FROM documents WHERE id = ?), '')
+        ORDER BY step, created_at, id`,
+    )
+    .bind(documentId, documentId)
+    .all<DocRouteRow>();
+  return results;
+}
+
+export interface SubjectInfo {
+  type: SubjectType;
+  id: string;
+  name: string;
+  ownerId: string | null;
+  dealId: string | null;
+  companyId: string | null;
+  contactId: string | null;
+  leadId: string | null;
+}
+
+interface SubjectFacts {
+  info: SubjectInfo;
+  values: MergeValues;
+  /** The person who'd sign for the client: deal primary contact, the contact, or the lead. */
+  signer: { name: string; email: string } | null;
+}
+
+const fullName = (first: string | null, last: string | null) => [first, last].filter(Boolean).join(" ").trim();
+
+/** Reads the record a document is about, for scope checks, merge fields and the default route. */
+export async function subjectFacts(db: D1Database, type: SubjectType, id: string): Promise<SubjectFacts> {
+  if (type === "deal") {
+    const deal = await db
+      .prepare(
+        `SELECT d.id, d.name, d.amount, d.currency, d.owner_id, d.company_id, d.primary_contact_id, co.name AS company_name, co.address AS company_address,
+                c.first_name, c.last_name, c.email, p.start_date, p.planned_end
+           FROM deals d LEFT JOIN companies co ON co.id = d.company_id LEFT JOIN contacts c ON c.id = d.primary_contact_id
+           LEFT JOIN deal_pocs p ON p.deal_id = d.id
+          WHERE d.id = ? AND d.archived_at IS NULL`,
+      )
+      .bind(id)
+      .first<{
+        id: string;
+        name: string;
+        amount: number;
+        currency: string;
+        owner_id: string | null;
+        company_id: string | null;
+        primary_contact_id: string | null;
+        company_name: string | null;
+        company_address: string | null;
+        first_name: string | null;
+        last_name: string | null;
+        email: string | null;
+        start_date: string | null;
+        planned_end: string | null;
+      }>();
+    if (!deal) throw notFound();
+    const contactName = fullName(deal.first_name, deal.last_name);
+    return {
+      info: { type, id, name: deal.name, ownerId: deal.owner_id, dealId: deal.id, companyId: deal.company_id, contactId: deal.primary_contact_id, leadId: null },
+      values: {
+        "client.company": deal.company_name ?? "",
+        "client.contact_name": contactName,
+        "client.address": deal.company_address ?? "",
+        "deal.name": deal.name,
+        "deal.amount": deal.amount > 0 ? `${deal.currency} ${formatAmount(deal.amount, deal.currency)}` : "",
+        "poc.start": deal.start_date ?? "",
+        "poc.end": deal.planned_end ?? "",
+      },
+      signer: deal.email ? { name: contactName, email: deal.email } : null,
+    };
+  }
+  if (type === "contact") {
+    const contact = await db
+      .prepare(
+        `SELECT c.id, c.first_name, c.last_name, c.email, c.owner_id, c.company_id, co.name AS company_name, co.address AS company_address
+           FROM contacts c LEFT JOIN companies co ON co.id = c.company_id WHERE c.id = ? AND c.archived_at IS NULL`,
+      )
+      .bind(id)
+      .first<{ id: string; first_name: string; last_name: string; email: string | null; owner_id: string | null; company_id: string | null; company_name: string | null; company_address: string | null }>();
+    if (!contact) throw notFound();
+    const name = fullName(contact.first_name, contact.last_name);
+    return {
+      info: { type, id, name: name || contact.email || "Contact", ownerId: contact.owner_id, dealId: null, companyId: contact.company_id, contactId: contact.id, leadId: null },
+      values: { "client.company": contact.company_name ?? "", "client.contact_name": name, "client.address": contact.company_address ?? "" },
+      signer: contact.email ? { name, email: contact.email } : null,
+    };
+  }
+  const lead = await db
+    .prepare("SELECT id, name, email, company_name, owner_id FROM leads WHERE id = ? AND archived_at IS NULL")
+    .bind(id)
+    .first<{ id: string; name: string; email: string | null; company_name: string; owner_id: string | null }>();
+  if (!lead) throw notFound();
+  return {
+    info: { type, id, name: lead.name || lead.email || "Lead", ownerId: lead.owner_id, dealId: null, companyId: null, contactId: null, leadId: lead.id },
+    values: { "client.company": lead.company_name, "client.contact_name": lead.name },
+    signer: lead.email ? { name: lead.name, email: lead.email } : null,
+  };
+}
+
+/** "4 December 2026" in the workspace's time zone. */
+export function todayLabel(timeZone: string, now = new Date()): string {
+  return new Intl.DateTimeFormat("en-GB", { timeZone, day: "numeric", month: "long", year: "numeric" }).format(now);
+}
+
+/** Every merge value for one document: our business profile, the record, today, and the sender. */
+export async function mergeValuesFor(db: D1Database, facts: SubjectFacts, senderName: string): Promise<MergeValues> {
+  const [profile, timeZone] = await Promise.all([getBusinessProfile(db), getTimeZone(db)]);
+  return {
+    ...facts.values,
+    "company.legal_name": profile.legalName || profile.tradingName,
+    "company.address": [profile.address, profile.country].filter(Boolean).join("\n"),
+    today: todayLabel(timeZone),
+    "sender.name": senderName,
+  };
+}
+
+export function parseRouteDraft(raw: string): RouteDraftRow[] {
+  return JSON.parse(raw || "[]") as RouteDraftRow[];
+}
+
+/** The document as the app API shows it. */
+export function documentJson(row: DocumentRow, extra: { subjectName?: string; senderName?: string | null } = {}) {
+  return {
+    id: row.id,
+    title: row.title,
+    typeLabel: row.type_label,
+    status: row.status,
+    subject: { type: row.subject_type, id: row.subject_id, name: extra.subjectName ?? null },
+    body: row.body_markdown,
+    route: parseRouteDraft(row.route_draft),
+    options: parseOptions(row.options),
+    missing: row.status === "draft" ? remainingPlaceholders(row.body_markdown) : [],
+    originalSha256: row.original_sha256,
+    finalSha256: row.final_sha256,
+    hasPdf: row.final_key !== null || row.original_key !== null,
+    sender: extra.senderName ?? null,
+    sentAt: row.sent_at,
+    completedAt: row.completed_at,
+    expiresAt: row.expires_at,
+    version: row.version,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+/** Whether a deal may get an invoice before it's won: a completed document from a template that offers it. */
+export async function documentOffersInvoice(db: D1Database, dealId: string): Promise<boolean> {
+  const { results } = await db.prepare("SELECT options FROM documents WHERE subject_type = 'deal' AND subject_id = ? AND status = 'completed'").bind(dealId).all<{ options: string }>();
+  return results.some((r) => parseOptions(r.options).onComplete.offerInvoice === true);
+}

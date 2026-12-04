@@ -6,6 +6,7 @@ import { BusinessPane } from "./BusinessPane";
 import { InvoiceTemplatesPane } from "./InvoiceTemplatesPane";
 import { NumberingPane } from "./NumberingPane";
 import { ApprovalPane } from "./ApprovalPane";
+import { DocumentTemplatesPane } from "./DocumentTemplatesPane";
 import { PaymentDetailsPane } from "./PaymentDetailsPane";
 import { TaxPane } from "./TaxPane";
 import { AuditPane } from "./AuditPane";
@@ -27,14 +28,14 @@ interface PaneLink {
   /** Who sees the pane (design §4). The server checks the same roles on every call the pane makes. */
   roles: Role[] | "all";
   /** Heading the link sits under in the nav, as in the mock. */
-  group: "Workspace" | "Lead capture" | "Billing" | "Data";
+  group: "Workspace" | "Lead capture" | "Billing" | "Documents" | "Data";
 }
 
 const ADMIN: Role[] = ["admin"];
 const WRITERS: Role[] = ["admin", "manager", "sales"];
 const BILLING: Role[] = ["admin", "accounts"];
 
-// Plan 10: the documents panes join here.
+// Plan 10: Documents (templates) for the roles that edit them.
 const PANES: PaneLink[] = [
   { path: "/settings/profile", label: "Your profile", roles: "all", group: "Workspace" },
   { path: "/settings/general", label: "General", roles: ADMIN, group: "Workspace" },
@@ -53,6 +54,7 @@ const PANES: PaneLink[] = [
   { path: "/settings/invoice-templates", label: "Invoice templates", roles: BILLING, group: "Billing" },
   { path: "/settings/numbering", label: "Invoice numbering", roles: BILLING, group: "Billing" },
   { path: "/settings/approval", label: "Approval and seal", roles: BILLING, group: "Billing" },
+  { path: "/settings/documents", label: "Document templates", roles: WRITERS, group: "Documents" },
   { path: "/settings/data", label: "Import and export", roles: WRITERS, group: "Data" },
   { path: "/settings/audit", label: "Audit log", roles: ADMIN, group: "Data" },
 ];
@@ -97,6 +99,7 @@ export function Settings({ me, path, onCompanySaved }: { me: Me; path: string; o
             {pane?.path === "/settings/invoice-templates" && <InvoiceTemplatesPane />}
             {pane?.path === "/settings/numbering" && <NumberingPane />}
         {pane?.path === "/settings/approval" && <ApprovalPane isAdmin={me.user.role === "admin"} />}
+        {pane?.path === "/settings/documents" && <DocumentTemplatesPane />}
             {pane?.path === "/settings/data" && <DataPane />}
             {pane?.path === "/settings/audit" && <AuditPane />}
             {pane?.path === "/settings/stages" && <StagesPane />}

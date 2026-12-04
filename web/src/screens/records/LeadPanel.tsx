@@ -9,7 +9,8 @@ import { EDITABLE_STATUSES, LEAD_STATUS_LABEL, type Lead, type LeadStatus, type 
 import { errorMessage } from "../../lib/errors";
 import { initials } from "../../lib/initials";
 import { Link } from "../../lib/router";
-import { canWriteCrm, type SessionUser } from "../../lib/types";
+import { canWriteCrm, canWriteInvoices, type SessionUser } from "../../lib/types";
+import { DocumentsBox } from "../documents/DocumentsBox";
 import { useLoad } from "../../lib/use-load";
 import { ConvertSheet } from "./ConvertSheet";
 import { LeadForm } from "./LeadForm";
@@ -192,6 +193,8 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
           </div>
         </>
       )}
+
+      <DocumentsBox subjectType="lead" subjectId={lead.id} canSend={canWriteInvoices(me.role) && lead.archivedAt === null} />
 
       <p className="section-title">Activity</p>
       {editable && <Composer kind="lead" id={lead.id} onSaved={() => void detail.reload()} />}

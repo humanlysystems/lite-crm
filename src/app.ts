@@ -21,6 +21,9 @@ import { billingRoutes } from "./routes/billing";
 import { invoiceRoutes } from "./routes/invoices";
 import { invoiceViewRoutes, stripeWebhookRoutes } from "./routes/invoice-view";
 import { approvalRoutes } from "./routes/approvals";
+import { docTemplateRoutes } from "./routes/doc-templates";
+import { documentRoutes } from "./routes/documents";
+import { signingRoutes, verifyRoutes } from "./routes/signing";
 import { leadRoutes } from "./routes/leads";
 import { searchRoutes } from "./routes/search";
 import { healthRoutes } from "./routes/health";
@@ -63,6 +66,8 @@ app.route("/api/audit", auditRoutes);
 app.route("/api/billing", billingRoutes);
 app.route("/api/invoices", invoiceRoutes);
 app.route("/api/approvals", approvalRoutes);
+app.route("/api/doc-templates", docTemplateRoutes);
+app.route("/api/documents", documentRoutes);
 app.route("/api/search", searchRoutes);
 app.route("/api/intake", intakeAdminRoutes);
 app.route("/api/webhooks", webhookRoutes);
@@ -75,3 +80,6 @@ app.route("/v1", v1Routes);
 app.route("/i", invoiceViewRoutes);
 // Payment provider webhooks: signed by the provider, never a session or the CSRF guard.
 app.route("/hooks", stripeWebhookRoutes);
+// The signer's pages and the public hash check (design §8): no session; each signer link is its own key.
+app.route("/s", signingRoutes);
+app.route("/verify", verifyRoutes);
