@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useState } from "react";
+import { ErrorNote } from "../../components/ErrorNote";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
@@ -125,11 +126,7 @@ function NewKeySheet({ open, onClose, onCreated }: { open: boolean; onClose: () 
             <input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} placeholder="Partner portal" autoFocus />
           </label>
           <DefaultOwnerField value={ownerId} onChange={setOwnerId} />
-          {error && (
-            <p className="err" role="alert">
-              {error}
-            </p>
-          )}
+          <ErrorNote message={error} />
           <div className="dlg-actions">
             <button className="btn" type="button" onClick={onClose}>
               Cancel

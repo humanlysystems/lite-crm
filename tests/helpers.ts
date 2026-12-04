@@ -55,12 +55,36 @@ interface CallOptions {
   headers?: Record<string, string>;
 }
 
-/** Calls the app the way the browser app will: same origin, custom header, JSON. */
-export function call(e: Env, method: string, path: string, opts: CallOptions = {}) {
+/**
+ * An ExecutionContext whose waitUntil work is collected, so call() can wait for it. Routes push work such as
+ * the sign-in email into waitUntil to keep response timing equal for known and unknown addresses; tests still
+ * want to read `sent` right after the call returns.
+ */
+function collectingExecutionContext(): { executionContext: ExecutionContext; backgroundWork: Promise<unknown>[] } {
+  const backgroundWork: Promise<unknown>[] = [];
+  const executionContext = {
+    waitUntil: (promise: Promise<unknown>) => void backgroundWork.push(promise),
+    passThroughOnException: () => undefined,
+    props: {},
+  } as unknown as ExecutionContext;
+  return { executionContext, backgroundWork };
+}
+
+/** Calls the app the way the browser app will: same origin, custom header, JSON. Waits for waitUntil work too. */
+export async function call(e: Env, method: string, path: string, opts: CallOptions = {}): Promise<Response> {
   const headers: Record<string, string> = { Origin: ORIGIN, "X-Requested-With": "lite-crm", ...opts.headers };
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
   if (opts.cookie) headers.Cookie = opts.cookie;
-  return app.request(path, { method, headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body) }, e);
+  const { executionContext, backgroundWork } = collectingExecutionContext();
+  const response = await app.request(path, { method, headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body) }, e, executionContext);
+  await Promise.allSettled(backgroundWork);
+  return response;
+}
+
+/** Makes every live session of the user look older than the fresh-sign-in window of sensitive actions. */
+export async function ageSessions(e: Env, userId: string, minutesAgo = 60): Promise<void> {
+  const createdAt = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+  await e.DB.prepare("UPDATE sessions SET created_at = ? WHERE user_id = ?").bind(createdAt, userId).run();
 }
 
 export function sessionCookie(res: Response): string {

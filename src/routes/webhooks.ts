@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
+import { requireRecentSignIn } from "../auth/recent-sign-in";
 import { requireRole, requireUser } from "../auth/require-user";
 import { notFound } from "../crm/common";
 import { EVENT_TYPES, type WebhookDeliverJob, emitEvent } from "../events";
@@ -88,7 +89,8 @@ export const webhookRoutes = new Hono<AppEnv>()
     });
   })
 
-  .post("/", async (c) => {
+  // A new webhook sends CRM data to any URL, so a stolen session cookie alone must not be enough.
+  .post("/", requireRecentSignIn(), async (c) => {
     const body = await parseJson(c, WebhookBody);
     const url = checkedUrl(body.url, c.env.APP_ORIGIN);
     const actor = c.get("user");

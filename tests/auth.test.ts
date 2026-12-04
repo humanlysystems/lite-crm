@@ -102,7 +102,7 @@ describe("sessions", () => {
     const { email } = await seedUser(env);
     const a = await signIn(env, sent, email);
     const b = await signIn(env, sent, email);
-    expect((await call(env, "POST", "/api/auth/logout", { cookie: a })).status).toBe(200);
+    expect((await call(env, "POST", "/api/auth/logout", { cookie: a })).status).toBe(204);
     expect((await call(env, "GET", "/api/me", { cookie: a })).status).toBe(401);
     expect((await call(env, "GET", "/api/me", { cookie: b })).status).toBe(200);
   });

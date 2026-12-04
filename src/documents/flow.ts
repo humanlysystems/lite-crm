@@ -465,12 +465,25 @@ export async function remindDocument(env: Env, doc: DocumentRow, actorId: string
   }
   const open = openRows(await loadDocRoute(env.DB, doc.id));
   const at = nowIso();
+  // Unlock before the email goes out, so the signer can ask for a code as soon as it arrives.
+  if (actorId !== null) await unlockSignerCodes(env.DB, open);
   for (const row of open) await tell(env, doc, row, true);
   await env.DB.batch([
     env.DB.prepare("UPDATE documents SET last_reminded_at = ? WHERE id = ?").bind(at, doc.id),
     docEventStatement(env.DB, { documentId: doc.id, kind: "reminded", detail: { by: actorId ?? "schedule", recipients: open.length }, at }),
   ]);
   return open.length;
+}
+
+/**
+ * Clears the per-link wrong-code total (signer.ts MAX_FAILED_CODES_PER_LINK) of the open signers. Only a person
+ * sending the document again does this: the scheduled reminder must not, or the lock would lift on its own
+ * every few days and guessing could carry on.
+ */
+async function unlockSignerCodes(db: D1Database, openRecipients: DocRouteRow[]): Promise<void> {
+  const signerIds = openRecipients.filter((r) => r.role === "sign").map((r) => r.id);
+  if (signerIds.length === 0) return;
+  await db.batch(signerIds.map((id) => db.prepare("UPDATE signer_codes SET failed_total = 0 WHERE recipient_id = ?").bind(id)));
 }
 
 /**
