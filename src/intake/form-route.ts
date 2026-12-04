@@ -1,5 +1,6 @@
 import { type Context, Hono } from "hono";
 import { verifyTurnstile } from "../auth/turnstile";
+import { readBodyCapped } from "../lib/body";
 import { AppError } from "../lib/errors";
 import { clientIp, enforceLimit } from "../lib/rate-limit";
 import type { AppEnv } from "../types";
@@ -21,10 +22,11 @@ const originRefused = () => new AppError(403, "origin", "This form can't be sent
  * uploaded files are dropped (intake doesn't take attachments).
  */
 export async function readSubmission(request: Request): Promise<Record<string, unknown>> {
-  const declared = Number(request.headers.get("content-length") ?? "0");
-  if (declared > MAX_INTAKE_BYTES) throw tooLarge();
-  const bytes = await request.arrayBuffer();
-  if (bytes.byteLength > MAX_INTAKE_BYTES) throw tooLarge();
+  // Streamed with a running count: a chunked body has no Content-Length, and these routes are public (forms) or
+  // checked only after the body is read (hooks), so buffering first would let anyone fill the Worker's memory.
+  const bytes = await readBodyCapped(request, MAX_INTAKE_BYTES).catch((error: unknown) => {
+    throw error instanceof AppError && error.status === 413 ? tooLarge() : error;
+  });
   const type = (request.headers.get("content-type") ?? "").toLowerCase();
   const text = new TextDecoder().decode(bytes);
 

@@ -97,3 +97,26 @@ describe("own records only: side doors", () => {
     expect(converted.status).toBe(200);
   });
 });
+
+describe("own records only: a lead's related records", () => {
+  it("doesn't show another rep's matching contact or company on the rep's own lead", async () => {
+    const { env, admin, otherRep, rep } = await twoRepsWithOwnRecordsOnly();
+    const domain = `rel-${crypto.randomUUID().slice(0, 8)}.example`;
+    const email = `pat@${domain}`;
+    const company = (await json<{ company: { id: string } }>(env, admin.cookie, "POST", "/api/companies", { name: "Their Related Co", domain, ownerId: otherRep.id })).body.company;
+    const contact = await json<{ contact: { id: string } }>(env, admin.cookie, "POST", "/api/contacts", { firstName: "Pat", email, companyId: company.id, ownerId: otherRep.id });
+    expect(contact.status).toBe(201);
+
+    const lead = await json<{ lead: { id: string } }>(env, rep.cookie, "POST", "/api/leads", { name: "Pat", email });
+    expect(lead.status).toBe(201);
+    const asRep = await json<{ lead: { matchedContactId: string | null }; matchedContact: unknown; suggestedCompany: unknown }>(env, rep.cookie, "GET", `/api/leads/${lead.body.lead.id}`);
+    expect(asRep.body.matchedContact).toBeNull();
+    expect(asRep.body.lead.matchedContactId).toBeNull();
+    expect(asRep.body.suggestedCompany).toBeNull();
+
+    // An Admin sees the same lead with its match and suggestion.
+    const asAdmin = await json<{ matchedContact: { id: string } | null; suggestedCompany: { id: string } | null }>(env, admin.cookie, "GET", `/api/leads/${lead.body.lead.id}`);
+    expect(asAdmin.body.matchedContact?.id).toBe(contact.body.contact.id);
+    expect(asAdmin.body.suggestedCompany?.id).toBe(company.id);
+  });
+});

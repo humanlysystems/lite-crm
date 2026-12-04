@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type EmailReceivedJob, MAX_EMAIL_BYTES, dmarcPassedFor, forwardedSender, processEmail, receiveEmail } from "../src/intake/email-intake";
+import { type EmailReceivedJob, InboundLimitReached, MAX_EMAIL_BYTES, dmarcPassedFor, forwardedSender, processEmail, receiveEmail } from "../src/intake/email-intake";
 import { handleJobs } from "../src/jobs/queue";
 import { bccByUser, forwardedByUser, htmlOnly, plainFromStranger } from "./fixtures/emails";
 import { json, seedUser, sessionAs, testEnv } from "./helpers";
@@ -58,7 +58,7 @@ describe("email() handler", () => {
     expect(await (await env.FILES.get(jobs[0]!.key))!.text()).toContain("Pricing for 40 seats");
   });
 
-  it("rejects unknown recipients, oversize messages and a sender over the limit", async () => {
+  it("rejects unknown recipients and oversize messages, and defers a sender over the limit", async () => {
     const { env, jobs } = await emailEnv();
     const unknown = fakeMessage(plainFromStranger, { to: "ceo@acme.example" });
     await receiveEmail(unknown.message, env);
@@ -69,8 +69,9 @@ describe("email() handler", () => {
     expect(big.rejected).toEqual(["Message too large"]);
 
     const limited = fakeMessage(plainFromStranger);
-    await receiveEmail(limited.message, { ...env, INTAKE_LIMITER: { limit: async () => ({ success: false }) } });
-    expect(limited.rejected[0]).toMatch(/Too many messages/);
+    // Thrown, so Cloudflare answers with a temporary 4xx and the sender retries; setReject would be a permanent bounce.
+    await expect(receiveEmail(limited.message, { ...env, INTAKE_LIMITER: { limit: async () => ({ success: false }) } })).rejects.toThrow(InboundLimitReached);
+    expect(limited.rejected).toEqual([]);
     expect(jobs).toHaveLength(0);
   });
 
@@ -91,8 +92,7 @@ describe("email() handler", () => {
     // A spammer rotating mailboxes on one domain is caught by the domain key; a flood from many domains by the global one.
     for (const refusedKey of ["mail-domain:haddad-group.example", "email:all"]) {
       const limited = fakeMessage(plainFromStranger, { from: `x${crypto.randomUUID().slice(0, 6)}@haddad-group.example` });
-      await receiveEmail(limited.message, { ...env, INTAKE_LIMITER: limiterRefusing(refusedKey) });
-      expect(limited.rejected[0]).toMatch(/Too many messages/);
+      await expect(receiveEmail(limited.message, { ...env, INTAKE_LIMITER: limiterRefusing(refusedKey) })).rejects.toThrow(InboundLimitReached);
     }
     expect(jobs).toHaveLength(1);
   });
@@ -196,7 +196,10 @@ describe("queue: parsing stored email", () => {
     await receiveEmail(mismatched.message, env);
     expect((await processEmail(env, jobs.at(-1)!)).kind).toBe("lead");
     // A job queued before this change carries neither field: never trusted.
-    const legacyJob: EmailReceivedJob = { type: "email.received", key: jobs.at(-1)!.key, to: LEADS };
+    // Stored under a key of its own: each stored message becomes a lead only once.
+    const legacyKey = `${jobs.at(-1)!.key}.legacy`;
+    await env.FILES.put(legacyKey, await (await env.FILES.get(jobs.at(-1)!.key))!.arrayBuffer());
+    const legacyJob: EmailReceivedJob = { type: "email.received", key: legacyKey, to: LEADS };
     expect((await processEmail(env, legacyJob)).kind).toBe("lead");
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM activities WHERE owner_id = ?").bind(sam.id).first<{ n: number }>()).toEqual({ n: 0 });
   });
@@ -258,5 +261,20 @@ describe("forwardedSender", () => {
     expect(forwardedSender(text, new Set(["me@acme.example"]))).toBeNull();
     expect(forwardedSender("From: Grace Liu <grace@meridian.example>", new Set())).toEqual({ address: "grace@meridian.example", name: "Grace Liu" });
     expect(forwardedSender("**From:** Grace Liu [mailto:grace@meridian.example]", new Set())).toEqual({ address: "grace@meridian.example", name: "Grace Liu" });
+  });
+});
+
+describe("redelivered jobs", () => {
+  it("turns a stranger's email into a lead once, however often the queue delivers it", async () => {
+    const { env, jobs } = await emailEnv();
+    const first = await deliver(env, jobs, plainFromStranger);
+    expect(first.kind).toBe("lead");
+    if (first.kind !== "lead") return;
+    // The same sender may already have a lead from earlier tests in this file, so count rather than expect zero.
+    const countNotes = async () =>
+      (await env.DB.prepare("SELECT COUNT(*) AS n FROM activities WHERE lead_id = ?").bind(first.leadId).first<{ n: number }>())!.n;
+    const before = await countNotes();
+    expect(await processEmail(env, jobs.at(-1)!)).toEqual({ kind: "ignored", reason: "already processed" });
+    expect(await countNotes()).toBe(before);
   });
 });

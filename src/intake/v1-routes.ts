@@ -9,6 +9,7 @@ import { CHANNELS } from "./channel";
 import { type MappedSubmission, flatValue, mapFields } from "./fields";
 import { intakeLead } from "./pipeline";
 import { parseMapping } from "./repo";
+import { readBodyCapped } from "../lib/body";
 import { MAX_INTAKE_BYTES, readSubmission } from "./form-route";
 
 const invalidKey = () => new AppError(401, "invalid_key", "Send a valid API key as `Authorization: Bearer <key>`.");
@@ -91,8 +92,10 @@ async function claimIdempotencyKey(db: D1Database, apiKeyId: string, key: string
 async function postLead(c: Context<AppEnv>): Promise<Response> {
   const apiKey = await authenticateKey(c);
   await enforceLimit(c.env.API_LIMITER, `key:${apiKey.id}`);
-  const raw = await c.req.raw.clone().arrayBuffer();
-  if (raw.byteLength > MAX_INTAKE_BYTES) throw new AppError(413, "too_large", "The request body is too large.");
+  // Streamed with a running count, so an oversized or chunked body is refused before it is all in memory.
+  const raw = await readBodyCapped(c.req.raw, MAX_INTAKE_BYTES).catch((error: unknown) => {
+    throw error instanceof AppError && error.status === 413 ? new AppError(413, "too_large", "The request body is too large.") : error;
+  });
   let body: Record<string, unknown>;
   try {
     const value: unknown = JSON.parse(new TextDecoder().decode(raw) || "null");

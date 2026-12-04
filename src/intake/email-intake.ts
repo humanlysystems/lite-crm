@@ -4,7 +4,16 @@ import { nowIso } from "../lib/time";
 import { CHANNELS } from "./channel";
 import { getEmailIntake } from "./email-settings";
 import { mapFields } from "./fields";
+import type { CreateLeadResult } from "../crm/leads";
 import { intakeLead } from "./pipeline";
+
+/** Thrown when an inbound limit is reached; Cloudflare answers the sender with a temporary 4xx so it retries later. */
+export class InboundLimitReached extends Error {
+  constructor() {
+    super("Too many messages from this sender. Try again later.");
+    this.name = "InboundLimitReached";
+  }
+}
 
 /** Bigger messages are refused while the sender's server is still connected, so they get a bounce. */
 export const MAX_EMAIL_BYTES = 10 * 1024 * 1024;
@@ -89,7 +98,9 @@ export async function receiveEmail(message: ForwardableEmailMessage, env: Env): 
   if (message.rawSize > MAX_EMAIL_BYTES) return message.setReject("Message too large");
   const envelopeFrom = message.from.trim().toLowerCase();
   if (!(await withinInboundLimits(env.INTAKE_LIMITER, envelopeFrom))) {
-    return message.setReject("Too many messages from this sender. Try again later.");
+    // Thrown, not setReject(): setReject is a permanent 5xx and the sender would never retry. An uncaught error
+    // gives a temporary 4xx, so mail delayed by a flood (ours to a stranger's limit, or the global one) still arrives.
+    throw new InboundLimitReached();
   }
   // Recorded now because only the email() event sees Cloudflare's verdict; processEmail decides with it.
   const senderDomain = envelopeFrom.split("@").at(-1) ?? "";
@@ -182,6 +193,26 @@ function emailSourceRef(job: EmailReceivedJob): string {
   return `email:${job.key}`;
 }
 
+/**
+ * Claims one stored message for lead intake; false when an earlier delivery of the same job already did.
+ * If intake then fails, the claim is released so the queue's retry can try again. A Worker killed between
+ * claim and intake (CPU or memory limit) leaves the claim behind and that one email is skipped; that is
+ * preferred to a lead that collects a duplicate note on every redelivery.
+ */
+async function intakeOnce(env: Env, job: EmailReceivedJob, run: () => Promise<CreateLeadResult>): Promise<EmailOutcome> {
+  const sourceRef = emailSourceRef(job);
+  const claim = await env.DB.prepare("INSERT INTO email_receipts (source_ref, created_at) VALUES (?, ?) ON CONFLICT (source_ref) DO NOTHING")
+    .bind(sourceRef, nowIso())
+    .run();
+  if (claim.meta.changes === 0) return { kind: "ignored", reason: "already processed" };
+  try {
+    return { kind: "lead", ...(await run()) };
+  } catch (error) {
+    await env.DB.prepare("DELETE FROM email_receipts WHERE source_ref = ?").bind(sourceRef).run();
+    throw error;
+  }
+}
+
 export type EmailOutcome =
   | { kind: "lead"; leadId: string; deduped: boolean }
   | { kind: "activity"; on: "contact" | "lead"; recordId: string }
@@ -209,8 +240,7 @@ export async function processEmail(env: Env, job: EmailReceivedJob): Promise<Ema
 
   if (!user) {
     const mapped = mapFields({ name: from.name, email: from.address, message: [subject, text].filter(Boolean).join("\n\n") });
-    const result = await intakeLead(env, mapped, { site: "Email", form: job.to, defaultOwnerId: null, ref: `email:${job.to}`, channel: CHANNELS.email }, raw);
-    return { kind: "lead", ...result };
+    return intakeOnce(env, job, () => intakeLead(env, mapped, { site: "Email", form: job.to, defaultOwnerId: null, ref: `email:${job.to}`, channel: CHANNELS.email }, raw));
   }
 
   const { addresses: intake } = await getEmailIntake(env.DB);
@@ -246,6 +276,7 @@ export async function processEmail(env: Env, job: EmailReceivedJob): Promise<Ema
 
   // Added in Plan 5: forwarding a prospect's email to the leads address is the quickest way to log a new one.
   const mapped = mapFields({ name: other.name, email: other.address, message: [subject, text].filter(Boolean).join("\n\n") });
-  const result = await intakeLead(env, mapped, { site: "Email", form: "forwarded", defaultOwnerId: user.id, actorId: user.id, ref: `email:${job.to}`, channel: CHANNELS.email }, raw);
-  return { kind: "lead", ...result };
+  return intakeOnce(env, job, () =>
+    intakeLead(env, mapped, { site: "Email", form: "forwarded", defaultOwnerId: user.id, actorId: user.id, ref: `email:${job.to}`, channel: CHANNELS.email }, raw),
+  );
 }

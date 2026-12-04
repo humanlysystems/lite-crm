@@ -1,3 +1,4 @@
+import { MAX_INTAKE_BYTES, readSubmission } from "../src/intake/form-route";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/app";
@@ -78,6 +79,12 @@ function streamedRequest(totalBytes: number, chunkBytes = 4096): Request {
   });
   return new Request("https://crm.example/upload", { method: "POST", body });
 }
+
+describe("intake bodies", () => {
+  it("refuses a streamed form or hook body past 32 KB without reading it all", async () => {
+    await expect(readSubmission(streamedRequest(MAX_INTAKE_BYTES + 1))).rejects.toMatchObject({ status: 413, code: "too_large" });
+  });
+});
 
 describe("readBodyCapped", () => {
   it("returns the bytes of a body within the cap", async () => {

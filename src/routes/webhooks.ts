@@ -107,7 +107,9 @@ export const webhookRoutes = new Hono<AppEnv>()
     return c.json({ webhook: { id, url, events, secret } }, 201);
   })
 
-  .patch("/:id", async (c) => {
+  // Same guard as creating one: pointing an existing webhook at a new URL from a stolen session would leak
+  // every event just as well, and would survive "Sign out everywhere".
+  .patch("/:id", requireRecentSignIn(), async (c) => {
     const body = await parseJson(c, WebhookPatch);
     const current = await loadWebhook(c.env.DB, c.req.param("id"));
     const url = body.url === undefined ? current.url : checkedUrl(body.url, c.env.APP_ORIGIN);

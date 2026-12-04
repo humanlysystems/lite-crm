@@ -64,6 +64,24 @@ describe("sensitive actions need a fresh sign-in", () => {
     await admin.env.DB.prepare("UPDATE webhooks SET active = 0, archived_at = ? WHERE id = ?").bind(new Date().toISOString(), created.body.webhook.id).run();
   });
 
+  it("an old session can't repoint a webhook, invite someone or change a role", async () => {
+    const admin = await sessionAs("admin");
+    const fresh = await signIn(admin.env, admin.sent, admin.user.email);
+    const hook = (await json<{ webhook: { id: string } }>(admin.env, fresh, "POST", "/api/webhooks", { url: "https://hooks.acme.example/crm", events: ["lead.created"] })).body.webhook;
+    const sales = await seedUser(admin.env, { role: "sales" });
+    await ageSessions(admin.env, admin.user.id);
+
+    const repoint = await json<ErrorBody>(admin.env, fresh, "PATCH", `/api/webhooks/${hook.id}`, { url: "https://attacker.example/x" });
+    expect(repoint.status).toBe(403);
+    expect(repoint.body.error.code).toBe("reauth_required");
+    const invite = await json<ErrorBody>(admin.env, fresh, "POST", "/api/users", { email: `x-${crypto.randomUUID().slice(0, 6)}@attacker.example`, name: "X", role: "admin" });
+    expect(invite.status).toBe(403);
+    const promote = await json<ErrorBody>(admin.env, fresh, "PATCH", `/api/users/${sales.id}`, { role: "admin" });
+    expect(promote.status).toBe(403);
+
+    await admin.env.DB.prepare("UPDATE webhooks SET active = 0, archived_at = ? WHERE id = ?").bind(new Date().toISOString(), hook.id).run();
+  });
+
   it("everyday actions still work on an old session", async () => {
     const s = await sessionAs("sales");
     await ageSessions(s.env, s.user.id);

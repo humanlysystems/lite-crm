@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
 import { issueInviteToken } from "../auth/login-tokens";
+import { requireRecentSignIn } from "../auth/recent-sign-in";
 import { requireRole, requireUser } from "../auth/require-user";
 import { sendSignInEmail } from "../email/sign-in-email";
 import { AppError } from "../lib/errors";
@@ -101,7 +102,9 @@ export const userRoutes = new Hono<AppEnv>()
     return c.json({ users: results });
   })
 
-  .post("/", async (c) => {
+  // Inviting someone, or changing a role or permission, needs a fresh sign-in: from a stolen session an attacker
+  // could invite their own address as an Admin, and that account would outlive "Sign out everywhere".
+  .post("/", requireRecentSignIn(), async (c) => {
     const body = await parseJson(c, InviteBody);
     const actor = c.get("user");
     const email = body.email.trim();
@@ -121,7 +124,7 @@ export const userRoutes = new Hono<AppEnv>()
     return c.json({ user: { id, email, name: body.name.trim(), role: body.role, active: 1 } }, 201);
   })
 
-  .patch("/:id", async (c) => {
+  .patch("/:id", requireRecentSignIn(), async (c) => {
     const body = await parseJson(c, UpdateBody);
     const actor = c.get("user");
     const id = c.req.param("id");
