@@ -49,6 +49,14 @@ describe("sensitive actions need a fresh sign-in", () => {
     expect((await json(admin.env, fresh, "POST", "/api/intake/api-keys", { name: "Partner", defaultOwnerId: null })).status).toBe(201);
   });
 
+  it("an old session can't create an inbound hook", async () => {
+    const admin = await sessionAs("admin");
+    await ageSessions(admin.env, admin.user.id);
+    const stale = await json<ErrorBody>(admin.env, admin.cookie, "POST", "/api/intake/hooks", { name: "Zapier", preset: "generic", fieldMapping: {}, defaultOwnerId: null });
+    expect(stale.status).toBe(403);
+    expect(stale.body.error.code).toBe("reauth_required");
+  });
+
   it("an old session can't create a webhook; a fresh one can", async () => {
     const admin = await sessionAs("admin");
     await ageSessions(admin.env, admin.user.id);

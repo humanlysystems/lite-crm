@@ -327,7 +327,8 @@ export const intakeAdminRoutes = new Hono<AppEnv>()
     });
   })
 
-  .post("/hooks", async (c) => {
+  // A hook secret is a standing way to write leads, like an API key, so it needs the same fresh sign-in.
+  .post("/hooks", requireRecentSignIn(), async (c) => {
     const body = await parseJson(c, HookBody);
     await assertActiveOwner(c.env.DB, body.defaultOwnerId);
     const actor = c.get("user");
