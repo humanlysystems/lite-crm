@@ -3,7 +3,7 @@
 A small, self-hosted CRM that runs entirely on Cloudflare (Workers, D1, Email Service).
 One organisation per install. Sign-in by magic link or passkey, invited people only.
 
-Status: early. Sign-in (magic link, passkeys), sessions, roles, audit log and the web app shell are in place. CRM records come next.
+Status: early. Sign-in (magic link, passkeys), sessions, roles, audit log, the web app shell, and leads, contacts and companies (with activity timelines, duplicate checks and search) are in place. Deals and the pipeline come next.
 
 ## Run it locally
 
