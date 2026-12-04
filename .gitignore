@@ -18,3 +18,7 @@ wrangler.*.generated.jsonc
 # OS noise
 .DS_Store
 Thumbs.db
+/public/
+/web/public/fonts/
+/test-results/
+/playwright-report/

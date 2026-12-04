@@ -9,6 +9,14 @@
   // Off on purpose: every uploaded version would otherwise stay reachable on its own URL,
   // running old code against the same D1 and secrets.
   "preview_urls": false,
+  "assets": {
+    "directory": "./public",
+    // Unknown paths (e.g. /leads, /auth/link) get index.html; the React app routes them.
+    "not_found_handling": "single-page-application",
+    // The Worker answers only these. Everything else is a static file, so the app shell loads without a Worker call.
+    "run_worker_first": ["/api/*", "/privacy", "/terms"]
+  },
+  "build": { "command": "npm run build:web" },
   "vars": {
     "APP_NAME": "Lite CRM",
     "APP_ORIGIN": "http://localhost:8787",
