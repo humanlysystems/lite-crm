@@ -14,7 +14,7 @@
     // Unknown paths (e.g. /leads, /auth/link) get index.html; the React app routes them.
     "not_found_handling": "single-page-application",
     // The Worker answers only these. Everything else is a static file, so the app shell loads without a Worker call.
-    "run_worker_first": ["/api/*", "/privacy", "/terms"]
+    "run_worker_first": ["/api/*", "/privacy", "/terms", "/f/*", "/embed.js", "/v1/*"]
   },
   "build": { "command": "npm run build:web" },
   "vars": {
@@ -36,9 +36,20 @@
     }
   ],
   "send_email": [{ "name": "EMAIL" }],
+  // One private bucket: raw inbound email now; CSV uploads, attachments and PDFs later. Never served publicly.
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "lite-crm-files" }],
+  // Background work: parsing inbound email now; webhooks and notification email from Plan 6.
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "lite-crm-jobs" }],
+    "consumers": [{ "queue": "lite-crm-jobs", "max_batch_size": 10, "max_retries": 5 }]
+  },
   "ratelimits": [
     // Sign-in endpoints: 10 requests per minute per key (IP or email).
-    { "name": "AUTH_LIMITER", "namespace_id": "2001", "simple": { "limit": 10, "period": 60 } }
+    { "name": "AUTH_LIMITER", "namespace_id": "2001", "simple": { "limit": 10, "period": 60 } },
+    // Public forms and inbound hooks: per IP + form/hook, and per email sender.
+    { "name": "INTAKE_LIMITER", "namespace_id": "2002", "simple": { "limit": 20, "period": 60 } },
+    // /v1 API: per key.
+    { "name": "API_LIMITER", "namespace_id": "2003", "simple": { "limit": 120, "period": 60 } }
   ],
   "observability": { "enabled": true, "logs": { "enabled": true }, "traces": { "enabled": true } }
 }

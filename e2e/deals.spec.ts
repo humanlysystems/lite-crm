@@ -1,11 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
-import { seedUser, setCompanyName, signInLink, sql } from "./support";
+import { seedUser, setCompanyName, freshIpHeader, signInLink, sql } from "./support";
 
 async function signInAs(page: Page, role: "admin" | "manager" | "sales" | "viewer", name = "Test Person") {
   const user = seedUser(role, name);
+  await page.setExtraHTTPHeaders(freshIpHeader());
   await page.goto(signInLink(user.id));
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.getByRole("button", { name: "Not now" }).click();
+  await page.setExtraHTTPHeaders({});
   return user;
 }
 

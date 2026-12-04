@@ -20,8 +20,8 @@ export function testEnv(): { env: Env; sent: SentEmail[] } {
       return { messageId: `test-${sent.length}` };
     },
   };
-  const AUTH_LIMITER: RateLimit = { limit: async () => ({ success: true }) };
-  return { env: { ...env, EMAIL, AUTH_LIMITER }, sent };
+  const allow: RateLimit = { limit: async () => ({ success: true }) };
+  return { env: { ...env, EMAIL, AUTH_LIMITER: allow, INTAKE_LIMITER: allow, API_LIMITER: allow }, sent };
 }
 
 interface CallOptions {

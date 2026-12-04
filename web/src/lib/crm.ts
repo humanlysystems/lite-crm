@@ -44,6 +44,8 @@ export interface Lead {
   owner: Owner | null;
   source: LeadSource;
   consent: string;
+  /** Submitted fields no lead column took (forms, API, hooks). */
+  extra: Record<string, string>;
   matchedContactId: string | null;
   version: number;
   createdAt: string;

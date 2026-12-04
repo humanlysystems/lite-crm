@@ -177,6 +177,22 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
         </dl>
       </div>
 
+      {Object.keys(lead.extra ?? {}).length > 0 && (
+        <>
+          <p className="section-title">Other answers</p>
+          <div className="box">
+            <dl className="props extra-fields" style={{ margin: 0 }}>
+              {Object.entries(lead.extra).map(([k, v]) => (
+                <div key={k} style={{ display: "contents" }}>
+                  <dt>{k}</dt>
+                  <dd>{v}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        </>
+      )}
+
       <p className="section-title">Activity</p>
       {editable && <Composer kind="lead" id={lead.id} onSaved={() => void detail.reload()} />}
       <Timeline entries={timeline} canWrite={editable} onChanged={() => void detail.reload()} />

@@ -392,7 +392,7 @@ dl.cycle dd { margin: 0; font-weight: 600; letter-spacing: -.01em; }
   .tabbar svg.i { width: 22px; height: 22px; }
   .tabbar [aria-current="page"] { color: var(--accent); }
   .toolbar { padding: 0 14px; }
-  .settings { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .settings { grid-template-columns: 1fr; grid-template-rows: max-content 1fr; }
   .settings nav { display: flex; overflow: auto; gap: 4px; padding: 8px; border-right: 0; border-bottom: 1px solid var(--line); }
   .settings nav a { white-space: nowrap; }
   .pane { padding: 20px 16px 32px; }
@@ -405,3 +405,23 @@ dl.cycle dd { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 @media (prefers-reduced-transparency: reduce) {
   .sidebar, .toolbar, .tabbar, .menu { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--surface); }
 }
+
+/* lead capture settings (Plan 5): code snippets and inline tabs, as in the mock */
+pre.snippet { margin: 0; padding: 14px; border-radius: var(--r-m); background: var(--ink); color: #DCE3F0; font: .78rem/1.6 ui-monospace, "SF Mono", Menlo, monospace; overflow: auto; white-space: pre; }
+.tabs-inline { display: flex; gap: 18px; border-bottom: 1px solid var(--line); margin: 18px 0 14px; overflow-x: auto; }
+.tabs-inline button { border: 0; background: transparent; padding: 0 0 9px; color: var(--ink-2); font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
+.tabs-inline button[aria-pressed="true"] { color: var(--ink); border-color: var(--ink); }
+.secret { display: flex; gap: 8px; align-items: center; margin: 0 0 14px; }
+.secret code { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 8px 10px; border-radius: 8px; background: var(--hover); border: 1px solid var(--line); font: .78rem/1.4 ui-monospace, "SF Mono", Menlo, monospace; }
+.list .item.selected { background: var(--hover); }
+.list button.item { width: 100%; border: 0; border-bottom: 1px solid var(--line); background: transparent; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.list button.item:last-child { border-bottom: 0; }
+.extra-fields dd { overflow-wrap: anywhere; }
+.settings nav .group { font-size: .72rem; color: var(--ink-3); padding: 14px 10px 4px; }
+.settings nav .group:first-child { padding-top: 2px; }
+button.link { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left; }
+button.link:hover { text-decoration: underline; }
+@media (max-width: 760px) { .settings nav .group { display: none; } }
+/* A wide code block must scroll inside the pane, not widen the grid column past the screen. */
+.settings > div, .pane { min-width: 0; }
+.section-title:has(.row-actions) { flex-wrap: wrap; gap: 8px; }
