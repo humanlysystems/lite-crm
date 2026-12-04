@@ -27,6 +27,7 @@ export interface LeadRow extends OwnerColumns {
   referrer: string;
   landing_page: string;
   consent: string;
+  extra: string;
   matched_contact_id: string | null;
   version: number;
   created_at: string;
@@ -61,6 +62,8 @@ export function leadJson(row: LeadRow) {
       landingPage: row.landing_page,
     },
     consent: row.consent,
+    // Unmapped fields from intake (Plan 5). `raw` stays server-side: it can be large and is for support, not the UI.
+    extra: JSON.parse(row.extra || "{}") as Record<string, string>,
     matchedContactId: row.matched_contact_id,
     version: row.version,
     createdAt: row.created_at,
@@ -80,6 +83,12 @@ export interface NewLead {
   ownerId: string | null;
   source: Partial<Record<"site" | "form" | "channel" | "utmSource" | "utmMedium" | "utmCampaign" | "utmTerm" | "utmContent" | "referrer" | "landingPage", string>>;
   consent: string;
+  /** Submitted fields no lead column took (Plan 5 intake). */
+  extra?: Record<string, string>;
+  /** The original submission, kept as received so nothing a source sent is ever lost. */
+  raw?: unknown;
+  /** Id of the form, API key or hook it came through (Plan 5), for per-source counts. */
+  intakeRef?: string;
 }
 
 export type CreateLeadResult = { leadId: string; deduped: false } | { leadId: string; deduped: true };
@@ -124,8 +133,8 @@ export async function createLead(db: D1Database, input: NewLead, actorId: string
       .prepare(
         `INSERT INTO leads (id, name, email, phone, company_name, title, message, owner_id,
            source_site, source_form, source_channel, utm_source, utm_medium, utm_campaign, utm_term, utm_content,
-           referrer, landing_page, consent, matched_contact_id, created_at, updated_at, created_by, updated_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           referrer, landing_page, consent, extra, raw, intake_ref, matched_contact_id, created_at, updated_at, created_by, updated_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         id,
@@ -147,6 +156,9 @@ export async function createLead(db: D1Database, input: NewLead, actorId: string
         s.referrer ?? "",
         s.landingPage ?? "",
         input.consent,
+        JSON.stringify(input.extra ?? {}),
+        JSON.stringify(input.raw ?? {}),
+        input.intakeRef ?? null,
         matched?.id ?? null,
         at,
         at,

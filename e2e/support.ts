@@ -38,3 +38,14 @@ export function setCompanyName(name: string | null): void {
       `INSERT INTO settings (key, value, updated_at) VALUES ('company_name', ${q(name)}, ${q(new Date().toISOString())}) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
     );
 }
+
+/**
+ * A made-up client IP for one sign-in. The sign-in endpoints are rate limited per IP (10 a minute), and the
+ * whole suite signs in faster than that from one machine. wrangler dev keeps a CF-Connecting-IP header it is
+ * given, so each sign-in counts against its own IP. Set only around the sign-in steps: a custom header on
+ * every request would turn the embed test's cross-site fetch into a preflighted one.
+ */
+export function freshIpHeader(): Record<string, string> {
+  const octet = () => Math.floor(Math.random() * 254) + 1;
+  return { "cf-connecting-ip": `10.${octet()}.${octet()}.${octet()}` };
+}
