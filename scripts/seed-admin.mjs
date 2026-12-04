@@ -3,10 +3,11 @@
 // The email comes from ADMIN_EMAIL or the untracked .admin-email file, never from the repo.
 //   ADMIN_EMAIL=you@company.example npm run seed:admin            (local D1)
 //   npm run seed:admin -- --remote                                 (remote D1, uses .admin-email)
-// deploy.sh sets WRANGLER_CONFIG_FLAG=--config=<generated config> so the remote run reaches that target's database.
-import { execFileSync } from "node:child_process";
+// WRANGLER_CONFIG_FLAG=--config=<generated config> points a remote run at that target's database.
+// Deploys add the first Admin themselves (scripts/deploy.mjs); this is for local development and repairs.
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { wrangler } from "./deploy/run.mjs";
 
 const target = process.argv.includes("--remote") ? "--remote" : "--local";
 const fromFile = existsSync(".admin-email") ? readFileSync(".admin-email", "utf8") : "";
@@ -27,5 +28,5 @@ const sql =
   `WHERE NOT EXISTS (SELECT 1 FROM users);`;
 
 const configFlag = process.env.WRANGLER_CONFIG_FLAG ? [process.env.WRANGLER_CONFIG_FLAG] : [];
-execFileSync("npx", ["wrangler", "d1", "execute", "DB", target, ...configFlag, "--command", sql], { stdio: "inherit" });
+if (!wrangler(["d1", "execute", "DB", target, ...configFlag, "--command", sql]).ok) process.exit(1);
 console.log(`Seeded ${email} as Admin if no users existed (${target.slice(2)}).`);

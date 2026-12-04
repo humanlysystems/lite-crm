@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { deploySettings, generateConfig, parseEnvFile, resourceNames, stripJsonComments } from "../scripts/deploy-config.mjs";
+import {
+  deploySettings,
+  firstSignInEmail,
+  generateConfig,
+  isHostLabel,
+  parseEnvFile,
+  placementOrigin,
+  resourceNames,
+  stripJsonComments,
+  updateEnvFile,
+} from "../scripts/deploy-config.mjs";
 
 const BASE = `{
   "$schema": "./node_modules/wrangler/config-schema.json",
@@ -91,5 +101,35 @@ describe("deploy config", () => {
     const s = deploySettings("staging", settings);
     expect(() => generateConfig(BASE, "staging", "00000000-0000-0000-0000-000000000000", s)).toThrow(/Not a D1 database id/);
     expect(() => generateConfig(BASE, "staging", "abc", s)).toThrow(/Not a D1 database id/);
+  });
+
+  it("turns where-to-run answers into an address and a custom domain", () => {
+    expect(placementOrigin({ kind: "workers_dev", worker: "lite-crm", accountSubdomain: "acme" })).toEqual({ origin: "https://lite-crm.acme.workers.dev", route: null });
+    expect(placementOrigin({ kind: "subdomain", zone: "acme.example", label: "crm" })).toEqual({ origin: "https://crm.acme.example", route: "crm.acme.example" });
+    expect(placementOrigin({ kind: "apex", zone: "acme.example" })).toEqual({ origin: "https://acme.example", route: "acme.example" });
+    expect(() => placementOrigin({ kind: "subdomain", zone: "acme.example", label: "-bad" })).toThrow(/subdomain/);
+    expect(() => placementOrigin({ kind: "workers_dev", worker: "lite-crm", accountSubdomain: "" })).toThrow(/workers.dev/);
+  });
+
+  it("accepts only single DNS labels as a subdomain", () => {
+    for (const ok of ["crm", "lite-crm", "a1"]) expect(isHostLabel(ok)).toBe(true);
+    for (const bad of ["", "-crm", "crm-", "crm.sales", "CRM!", "a".repeat(64)]) expect(isHostLabel(bad)).toBe(false);
+  });
+
+  it("updates an env file in place, keeping comments and other keys", () => {
+    const before = "# where it lives\nAPP_ORIGIN=https://old.example\n\n# keep\nOTHER=1\n";
+    const after = updateEnvFile(before, { APP_ORIGIN: "https://crm.acme.example", ROUTE: "crm.acme.example", MAIL_FROM: undefined });
+    expect(after).toBe("# where it lives\nAPP_ORIGIN=https://crm.acme.example\n\n# keep\nOTHER=1\nROUTE=crm.acme.example\n");
+    expect(parseEnvFile(updateEnvFile("", { ROUTE: "" }))).toEqual({});
+    // A value never smuggles a second line into the file.
+    expect(() => updateEnvFile("", { MAIL_FROM: "a@b.example\nAPP_ORIGIN=x" })).toThrow(/one line/);
+  });
+
+  it("writes the first Admin's sign-in email", () => {
+    const email = firstSignInEmail({ appName: "Lite CRM", origin: "https://crm.acme.example", link: "https://crm.acme.example/auth/link#token=abc", hours: 72 });
+    expect(email.subject).toBe("Sign in to Lite CRM");
+    expect(email.text).toContain("https://crm.acme.example/auth/link#token=abc");
+    expect(email.text).toContain("72 hours");
+    expect(email.text).toContain("https://crm.acme.example");
   });
 });

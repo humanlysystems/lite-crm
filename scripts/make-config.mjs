@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Writes the untracked wrangler.<target>.generated.jsonc that deploy.sh deploys with.
+// Writes the untracked wrangler.<target>.generated.jsonc that scripts/deploy.mjs deploys with.
+// scripts/deploy.mjs writes it itself; this is for deploying by hand.
 //   node scripts/make-config.mjs <staging|production> <d1-database-id>
 // Settings come from deploy.<target>.env (untracked; see deploy.env.example), and variables already set in
 // the environment win over the file. The tracked wrangler.jsonc is never edited.
