@@ -89,11 +89,18 @@ export const meRoutes = new Hono<AppEnv>()
     const [name, currencies, own] = await Promise.all([
       getSetting(c.env.DB, COMPANY_NAME_KEY),
       getCurrencies(c.env.DB),
-      c.env.DB.prepare("SELECT view_currency, notify_email FROM users WHERE id = ?").bind(user.id).first<{ view_currency: string | null; notify_email: number }>(),
+      c.env.DB.prepare("SELECT view_currency, notify_email, can_approve_invoices, can_approve_documents, can_apply_seal FROM users WHERE id = ?")
+        .bind(user.id)
+        .first<{ view_currency: string | null; notify_email: number; can_approve_invoices: number; can_approve_documents: number; can_apply_seal: number }>(),
     ]);
     // A view currency the Admin has since turned off falls back to the organisation default.
     const viewCurrency = own?.view_currency && currencies.enabled.includes(own.view_currency) ? own.view_currency : currencies.default;
-    return c.json({ user, company: { name }, currencies, viewCurrency, ownViewCurrency: own?.view_currency ?? null, notifyEmail: own?.notify_email !== 0 });
+    const permissions = {
+      approveInvoices: own?.can_approve_invoices === 1,
+      approveDocuments: own?.can_approve_documents === 1,
+      applySeal: own?.can_apply_seal === 1,
+    };
+    return c.json({ user, company: { name }, currencies, viewCurrency, ownViewCurrency: own?.view_currency ?? null, notifyEmail: own?.notify_email !== 0, permissions });
   })
 
   // null = follow the organisation default.

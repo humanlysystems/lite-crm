@@ -434,3 +434,45 @@ button.link:hover { text-decoration: underline; }
 .report-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); }
 .report-table .num { text-align: right; }
 @media (max-width: 760px) { .report-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* invoices (Plan 9) */
+.status.inv-draft, .status.inv-awaiting_approval { --c: var(--warn); }
+.status.inv-sent { --c: var(--accent); }
+.status.inv-overdue { --c: var(--bad); }
+.status.inv-paid { --c: var(--ok); }
+.status.inv-void { --c: var(--ink-3); }
+.status.inv-void::before { border-radius: 1px; }
+.invoice-page { max-width: 980px; margin: 0 auto; padding: 18px 20px 40px; }
+.invoice-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.invoice-head h1 { margin: 0; font-size: 1.375rem; letter-spacing: -.018em; font-weight: 600; }
+.invoice-frame { width: 100%; height: 1100px; border: 1px solid var(--line); border-radius: var(--r, 10px); background: #fff; }
+.line-editor { width: 100%; border-collapse: collapse; font-size: .8125rem; }
+.line-editor th { text-align: left; color: var(--ink-2); font-weight: 550; padding: 6px 6px 6px 0; border-bottom: 1px solid var(--line); }
+.line-editor td { padding: 6px 6px 6px 0; vertical-align: top; border-bottom: 1px solid var(--line); }
+.line-editor input, .line-editor textarea { width: 100%; min-height: 30px; border: 1px solid var(--line-strong); border-radius: 6px; padding: 4px 8px; font: inherit; }
+.line-editor .num input { text-align: right; }
+.line-editor .taxes { display: grid; gap: 4px; }
+.editor-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; }
+
+.totals-box { margin-left: auto; width: min(100%, 300px); margin-top: 12px; font-size: .875rem; }
+.totals-box div { display: flex; justify-content: space-between; padding: 3px 0; }
+.totals-box .grand { border-top: 1px solid var(--ink); margin-top: 6px; padding-top: 8px; font-weight: 600; }
+@media (max-width: 760px) { .editor-grid { grid-template-columns: 1fr; } .invoice-frame { height: 900px; } }
+.check-row { display: flex; align-items: center; gap: 8px; font-size: .8125rem; padding: 3px 0; }
+.check-row input { width: 15px; height: 15px; accent-color: var(--accent); }
+.invoice-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+.copy-field { display: flex; gap: 8px; }
+.copy-field input { flex: 1; min-width: 0; height: 34px; border: 1px solid var(--line-strong); border-radius: 8px; padding: 0 10px; font-size: .8125rem; }
+.inline-input { height: 30px; border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 10px; }
+/* On a phone each invoice line is a small card: description across, then qty, price and amount, then taxes. */
+@media (max-width: 760px) {
+  .line-editor thead { display: none; }
+  .line-editor tr { display: grid; grid-template-columns: 1fr 1.4fr auto; grid-template-areas: "desc desc desc" "qty price amount" "taxes taxes remove"; gap: 6px 8px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .line-editor td { border: 0; padding: 0 !important; }
+  .line-editor .line-desc { grid-area: desc; }
+  .line-editor .line-qty { grid-area: qty; }
+  .line-editor .line-price { grid-area: price; }
+  .line-editor .line-amount { grid-area: amount; }
+  .line-editor .line-taxes { grid-area: taxes; }
+  .line-editor .line-remove { grid-area: remove; }
+}

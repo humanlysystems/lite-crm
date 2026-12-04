@@ -9,11 +9,12 @@ import { personLabel } from "../../lib/directory";
 import { errorMessage } from "../../lib/errors";
 import { formatMoney } from "../../lib/money";
 import { Link } from "../../lib/router";
-import type { Me } from "../../lib/types";
+import { canWriteCrm, canWriteInvoices, type Me } from "../../lib/types";
 import { useLoad } from "../../lib/use-load";
 import { CloseDialog } from "./CloseDialog";
 import { CostsBox, NextStepBox, PeopleBox } from "./DealBoxes";
 import { DealForm } from "./DealForm";
+import { DealInvoicesBox } from "../invoices/DealInvoicesBox";
 import { PocCard } from "./PocCard";
 
 export function DealPage({ me, id }: { me: Me; id: string }) {
@@ -23,7 +24,7 @@ export function DealPage({ me, id }: { me: Me; id: string }) {
   const [reopening, setReopening] = useState(false);
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
-  const canWrite = me.user.role !== "viewer";
+  const canWrite = canWriteCrm(me.user.role);
 
   useEffect(() => {
     void loadStages().then(setStages, () => undefined);
@@ -189,6 +190,7 @@ export function DealPage({ me, id }: { me: Me; id: string }) {
 
           <div>
             <NextStepBox timeline={detail.data.timeline} nextStep={deal.nextStep} canWrite={canWrite} onChanged={reload} />
+            {deal.outcome === "won" && <DealInvoicesBox dealId={deal.id} canCreate={canWriteInvoices(me.user.role) && !deal.archivedAt} />}
             <CostsBox dealId={deal.id} costs={costs} canWrite={canWrite && !deal.archivedAt} onChanged={reload} />
             <PeopleBox dealId={deal.id} people={detail.data.contacts} canWrite={canWrite && !deal.archivedAt} onChanged={reload} />
             <p className="section-title">Details</p>

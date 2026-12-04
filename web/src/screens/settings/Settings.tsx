@@ -2,6 +2,11 @@ import { Fragment, useEffect } from "react";
 import { Link, navigate } from "../../lib/router";
 import type { Me, Role } from "../../lib/types";
 import { ApiKeysPane } from "./ApiKeysPane";
+import { BusinessPane } from "./BusinessPane";
+import { InvoiceTemplatesPane } from "./InvoiceTemplatesPane";
+import { NumberingPane } from "./NumberingPane";
+import { PaymentDetailsPane } from "./PaymentDetailsPane";
+import { TaxPane } from "./TaxPane";
 import { AuditPane } from "./AuditPane";
 import { CloseReasonsPane } from "./CloseReasonsPane";
 import { DataPane } from "./DataPane";
@@ -21,13 +26,14 @@ interface PaneLink {
   /** Who sees the pane (design §4). The server checks the same roles on every call the pane makes. */
   roles: Role[] | "all";
   /** Heading the link sits under in the nav, as in the mock. */
-  group: "Workspace" | "Lead capture" | "Data";
+  group: "Workspace" | "Lead capture" | "Billing" | "Data";
 }
 
 const ADMIN: Role[] = ["admin"];
 const WRITERS: Role[] = ["admin", "manager", "sales"];
+const BILLING: Role[] = ["admin", "accounts"];
 
-// Billing and documents panes arrive with Plans 9 and 10.
+// Plan 10: the documents panes join here.
 const PANES: PaneLink[] = [
   { path: "/settings/profile", label: "Your profile", roles: "all", group: "Workspace" },
   { path: "/settings/general", label: "General", roles: ADMIN, group: "Workspace" },
@@ -40,6 +46,11 @@ const PANES: PaneLink[] = [
   { path: "/settings/api-keys", label: "API keys", roles: ADMIN, group: "Lead capture" },
   { path: "/settings/webhooks", label: "Webhooks", roles: ADMIN, group: "Lead capture" },
   { path: "/settings/email", label: "Email to lead", roles: ADMIN, group: "Lead capture" },
+  { path: "/settings/business", label: "Business details", roles: ADMIN, group: "Billing" },
+  { path: "/settings/tax", label: "Tax", roles: BILLING, group: "Billing" },
+  { path: "/settings/payment-details", label: "Payment details", roles: BILLING, group: "Billing" },
+  { path: "/settings/invoice-templates", label: "Invoice templates", roles: BILLING, group: "Billing" },
+  { path: "/settings/numbering", label: "Invoice numbering", roles: BILLING, group: "Billing" },
   { path: "/settings/data", label: "Import and export", roles: WRITERS, group: "Data" },
   { path: "/settings/audit", label: "Audit log", roles: ADMIN, group: "Data" },
 ];
@@ -78,6 +89,11 @@ export function Settings({ me, path, onCompanySaved }: { me: Me; path: string; o
             {pane?.path === "/settings/currencies" && <CurrenciesPane />}
             {pane?.path === "/settings/close-reasons" && <CloseReasonsPane />}
             {pane?.path === "/settings/legal" && <LegalPane />}
+            {pane?.path === "/settings/business" && <BusinessPane />}
+            {pane?.path === "/settings/tax" && <TaxPane />}
+            {pane?.path === "/settings/payment-details" && <PaymentDetailsPane />}
+            {pane?.path === "/settings/invoice-templates" && <InvoiceTemplatesPane />}
+            {pane?.path === "/settings/numbering" && <NumberingPane />}
             {pane?.path === "/settings/data" && <DataPane />}
             {pane?.path === "/settings/audit" && <AuditPane />}
             {pane?.path === "/settings/stages" && <StagesPane />}

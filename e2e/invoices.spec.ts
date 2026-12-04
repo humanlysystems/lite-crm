@@ -1,0 +1,114 @@
+import { expect, type Page, test } from "@playwright/test";
+import { freshIpHeader, seedUser, setCompanyName, signInLink, sql } from "./support";
+
+async function signInAs(page: Page, role: "admin" | "sales" | "accounts", name: string) {
+  const user = seedUser(role, name);
+  await page.setExtraHTTPHeaders(freshIpHeader());
+  await page.goto(signInLink(user.id));
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "Not now" }).click();
+  await page.setExtraHTTPHeaders({});
+  return user;
+}
+
+const tag = () => Math.random().toString(36).slice(2, 8);
+
+test.beforeEach(() => {
+  setCompanyName("Acme Labs");
+  sql("DELETE FROM settings WHERE key = 'currencies'");
+});
+
+test("Accounts sets up a tax rate and payment link; Business details stays Admin-only", async ({ page }) => {
+  await signInAs(page, "accounts", "Avery Accounts");
+  // Accounts reads the CRM but doesn't edit it, and has the billing panes.
+  await page.goto("/settings/tax");
+  const rate = `Tax ${tag()}`;
+  await page.getByLabel("Rate name").fill(rate);
+  await page.getByLabel("Percent").fill("5");
+  await page.getByRole("button", { name: "Add rate" }).click();
+  await expect(page.getByLabel("Tax rates")).toContainText(`${rate} 5%`);
+
+  await page.goto("/settings/payment-details");
+  const link = `Card ${tag()}`;
+  await page.getByLabel("Link name").fill(link);
+  await page.getByLabel("Link address").fill("https://pay.example/acme");
+  await page.getByRole("button", { name: "Add link" }).click();
+  await expect(page.getByLabel("Payment links")).toContainText(link);
+
+  await page.goto("/settings/numbering");
+  await expect(page.getByLabel("Invoice prefix")).toHaveValue(/.*/);
+  await expect(page.getByText(/The next invoice will be /)).toBeVisible();
+  // Business details are Admin only: the pane isn't offered.
+  await expect(page.getByRole("link", { name: "Business details" })).toHaveCount(0);
+});
+
+test("a won deal becomes an invoice: edit the draft, send it, share the link, mark it paid", async ({ page, context }) => {
+  await signInAs(page, "sales", "Sam Sales");
+  const name = `Invoice deal ${tag()}`;
+  await page.goto("/pipeline");
+  await page.getByRole("button", { name: "New deal" }).click();
+  const sheet = page.getByRole("dialog", { name: "New deal" });
+  await sheet.getByLabel("Name").fill(name);
+  await sheet.getByLabel("Amount").fill("12000");
+  await sheet.getByRole("button", { name: "Create deal" }).click();
+  await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible();
+  // Only won deals offer invoices.
+  await expect(page.getByRole("button", { name: "Create invoice" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Mark won" }).click();
+  await page.getByRole("dialog", { name: "Mark as won" }).getByRole("button", { name: "Mark won" }).click();
+  await expect(page.getByRole("status").getByText(/^Won on/)).toBeVisible();
+
+  await page.getByRole("button", { name: "Create invoice" }).click();
+  await expect(page.getByRole("heading", { name: "Draft invoice", level: 1 })).toBeVisible();
+  const editor = page.getByRole("form", { name: "Edit draft" });
+  await editor.getByLabel("Company or person").fill("Globex Corporation");
+  await editor.getByLabel("Email it goes to").fill("ap@globex.example");
+  await editor.getByLabel("Line 1 description").fill("Annual licence");
+  await editor.getByLabel("Line 1 quantity").fill("2");
+  await editor.getByLabel("Line 1 unit price").fill("6000");
+  // Clear every tax box so the total is exactly the lines (other tests may have added default rates).
+  for (const box of await editor.getByRole("checkbox", { name: /^Line 1 / }).all()) await box.uncheck();
+  await expect(editor.getByLabel("Totals")).toContainText("USD 12,000");
+  await editor.getByRole("button", { name: "Save draft" }).click();
+  await expect(page.getByText("USD 12,000").first()).toBeVisible();
+
+  await page.getByRole("button", { name: "Preview" }).click();
+  await expect(page.frameLocator("iframe.invoice-frame").getByText("Globex Corporation")).toBeVisible();
+
+  await page.getByRole("button", { name: "Send invoice" }).click();
+  const send = page.getByRole("dialog", { name: "Send this invoice?" });
+  await expect(send).toContainText("ap@globex.example");
+  await send.getByRole("button", { name: "Send" }).click();
+  const heading = page.getByRole("heading", { level: 1 });
+  await expect(heading).toHaveText(/^INV-\d{4,}$/);
+  const number = (await heading.textContent())!;
+  await expect(page.locator(".invoice-head .status")).toHaveText("Sent");
+  await expect(page.getByRole("button", { name: "Delete draft" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Copy link" }).click();
+  const linkSheet = page.getByRole("dialog", { name: "Link to this invoice" });
+  const url = await linkSheet.getByLabel("Link").inputValue();
+  expect(url).toMatch(/\/i\/[A-Za-z0-9_-]{43}$/);
+  await linkSheet.getByRole("button", { name: "Done" }).click();
+
+  // Anyone with the link sees the invoice without signing in.
+  const visitor = await context.browser()!.newContext();
+  const publicPage = await visitor.newPage();
+  // Same path on the server under test: APP_ORIGIN in local dev may differ from the address Playwright uses.
+  await publicPage.goto(new URL(new URL(url).pathname, page.url()).toString());
+  await expect(publicPage.getByText(number)).toBeVisible();
+  await expect(publicPage.getByText("Globex Corporation")).toBeVisible();
+  await visitor.close();
+
+  await page.getByRole("button", { name: "Mark paid" }).click();
+  const paid = page.getByRole("dialog", { name: `Mark ${number} paid` });
+  await paid.getByLabel("Note").fill("Wire ref 4471");
+  await paid.getByRole("button", { name: "Mark paid" }).click();
+  await expect(page.locator(".invoice-head .status")).toHaveText("Paid");
+  await expect(page.getByText(/Paid .*Wire ref 4471/)).toBeVisible();
+
+  await page.goto("/invoices");
+  await page.getByRole("button", { name: "Paid" }).click();
+  await expect(page.getByLabel("Invoices").getByText(number)).toBeVisible();
+});

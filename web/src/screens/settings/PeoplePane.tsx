@@ -13,15 +13,31 @@ interface Person {
   role: Role;
   active: number;
   passkeys: number;
+  canApproveInvoices: number;
+  canApproveDocuments: number;
+  canApplySeal: number;
 }
 
-const ROLES: Role[] = ["admin", "manager", "sales", "viewer"];
+const ROLES: Role[] = ["admin", "manager", "sales", "accounts", "viewer"];
 const ROLE_HELP: Record<Role, string> = {
   admin: "Everything, including people, settings and the audit log.",
   manager: "Everything Sales can do, plus gives records to anyone.",
-  sales: "Works leads and deals.",
+  sales: "Works leads and deals, and invoices them.",
+  accounts: "Invoices, payments, tax rates and bank accounts. Reads leads, contacts and deals.",
   viewer: "Reads everything, changes nothing.",
 };
+
+/** Granted on top of any role. Approvals show only to people who hold one. */
+const PERMISSIONS: { key: "canApproveInvoices" | "canApproveDocuments" | "canApplySeal"; label: string; help: string }[] = [
+  { key: "canApproveInvoices", label: "Can approve invoices", help: "Approves invoices before they're sent, when approval is on." },
+  { key: "canApproveDocuments", label: "Can approve documents", help: "Approves documents in a signing route." },
+  { key: "canApplySeal", label: "Can apply company seal", help: "Puts the company seal on invoices and countersigned documents. Every use is in the audit log." },
+];
+
+function permissionNote(p: Person): string {
+  const held = PERMISSIONS.filter((perm) => p[perm.key] === 1).length;
+  return held === 0 ? "Permissions" : held === 1 ? "1 permission" : `${held} permissions`;
+}
 
 function signInNote(p: Person): string {
   if (!p.active) return "Deactivated";
@@ -35,6 +51,7 @@ export function PeoplePane({ me }: { me: Me }) {
   const [inviting, setInviting] = useState(false);
   const [invite, setInvite] = useState({ email: "", name: "", role: "sales" as Role });
   const [deactivating, setDeactivating] = useState<Person | null>(null);
+  const [granting, setGranting] = useState<Person | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -109,6 +126,9 @@ export function PeoplePane({ me }: { me: Me }) {
                 </option>
               ))}
             </select>
+            <button className="btn quiet" type="button" aria-label={`Permissions for ${label(p)}`} onClick={() => setGranting(p)}>
+              {permissionNote(p)}
+            </button>
             {p.active ? (
               <button className="btn quiet" type="button" onClick={() => setDeactivating(p)}>
                 Deactivate
@@ -164,6 +184,30 @@ export function PeoplePane({ me }: { me: Me }) {
             </button>
           </div>
         </form>
+      </Sheet>
+
+      <Sheet open={granting !== null} title={granting ? label(granting) : ""} sub="Permissions on top of their role." onClose={() => setGranting(null)}>
+        <div className="list">
+          {granting &&
+            PERMISSIONS.map((perm) => {
+              const current = people?.find((x) => x.id === granting.id) ?? granting;
+              return (
+                <div className="item" key={perm.key}>
+                  <span className="grow">
+                    <b>{perm.label}</b>
+                    <span>{perm.help}</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="switch"
+                    aria-label={perm.label}
+                    checked={current[perm.key] === 1}
+                    onChange={(e) => void run(() => api("PATCH", `/api/users/${granting.id}`, { [perm.key]: e.target.checked }))}
+                  />
+                </div>
+              );
+            })}
+        </div>
       </Sheet>
 
       <Sheet

@@ -15,7 +15,7 @@ export async function dealEventData(db: D1Database, dealId: string) {
 }
 
 /** Events a webhook can subscribe to (design §5). `webhook.test` is sent only on request, to one webhook. */
-export const EVENT_TYPES = ["lead.created", "lead.converted", "deal.created", "deal.stage_changed", "deal.won", "deal.lost"] as const;
+export const EVENT_TYPES = ["lead.created", "lead.converted", "deal.created", "deal.stage_changed", "deal.won", "deal.lost", "invoice.sent", "invoice.paid"] as const;
 export type SubscribableEvent = (typeof EVENT_TYPES)[number];
 export type EventType = SubscribableEvent | "webhook.test";
 
