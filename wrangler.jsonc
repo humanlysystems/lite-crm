@@ -14,7 +14,7 @@
     // Unknown paths (e.g. /leads, /auth/link) get index.html; the React app routes them.
     "not_found_handling": "single-page-application",
     // The Worker answers only these. Everything else is a static file, so the app shell loads without a Worker call.
-    "run_worker_first": ["/api/*", "/privacy", "/terms", "/f/*", "/embed.js", "/v1/*"]
+    "run_worker_first": ["/api/*", "/privacy", "/terms", "/f/*", "/embed.js", "/v1/*", "/i/*"]
   },
   "build": { "command": "npm run build:web" },
   "vars": {

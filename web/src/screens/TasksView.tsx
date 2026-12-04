@@ -3,7 +3,7 @@ import { api } from "../lib/api";
 import { errorMessage } from "../lib/errors";
 import { longWhen } from "../lib/format";
 import { Link } from "../lib/router";
-import type { SessionUser } from "../lib/types";
+import { canWriteCrm, type SessionUser } from "../lib/types";
 
 type View = "open" | "overdue" | "done";
 const VIEWS: { view: View; label: string }[] = [
@@ -30,7 +30,7 @@ export function TasksView({ me }: { me: SessionUser }) {
   const [tasks, setTasks] = useState<Task[] | null>(null);
   const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [error, setError] = useState("");
-  const canWrite = me.role !== "viewer";
+  const canWrite = canWriteCrm(me.role);
 
   const load = useCallback(
     async (offset: number) => {

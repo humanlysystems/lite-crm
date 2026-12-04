@@ -4,7 +4,7 @@ import { type Column, RecordList } from "../../components/RecordList";
 import type { Company } from "../../lib/crm";
 import { personLabel } from "../../lib/directory";
 import { navigate } from "../../lib/router";
-import type { SessionUser } from "../../lib/types";
+import { canWriteCrm, type SessionUser } from "../../lib/types";
 import { usePaged } from "../../lib/use-paged";
 import { CompanyForm } from "./CompanyForm";
 import { CompanyPanel } from "./CompanyPanel";
@@ -35,7 +35,7 @@ export function CompaniesView({ me, selectedId }: { me: SessionUser; selectedId:
   const [creating, setCreating] = useState(false);
   const list = usePaged<Company>("/api/companies", "companies");
   const close = useCallback(() => navigate("/companies"), []);
-  const canWrite = me.role !== "viewer";
+  const canWrite = canWriteCrm(me.role);
 
   return (
     <>

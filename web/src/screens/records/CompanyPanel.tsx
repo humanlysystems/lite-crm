@@ -8,7 +8,7 @@ import { api } from "../../lib/api";
 import { type Company, type TimelineEntry, contactName } from "../../lib/crm";
 import { initials } from "../../lib/initials";
 import { Link } from "../../lib/router";
-import type { SessionUser } from "../../lib/types";
+import { canWriteCrm, type SessionUser } from "../../lib/types";
 import { useLoad } from "../../lib/use-load";
 import { CompanyForm } from "./CompanyForm";
 import { ContactForm } from "./ContactForm";
@@ -29,7 +29,7 @@ export function CompanyPanel({ id, me, onClose, onChanged }: { id: string; me: S
   if (detail.error) return <p className="err">{detail.error}</p>;
   if (!detail.data) return null;
   const { company, contacts, timeline } = detail.data;
-  const canWrite = me.role !== "viewer";
+  const canWrite = canWriteCrm(me.role);
   const editable = canWrite && company.archivedAt === null;
   const facts: [string, string][] = (
     [

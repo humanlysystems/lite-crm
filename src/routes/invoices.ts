@@ -1,0 +1,384 @@
+import type { Context } from "hono";
+import { Hono } from "hono";
+import { z } from "zod";
+import { auditStatement } from "../audit";
+import { requireRole, requireUser } from "../auth/require-user";
+import { assertEnabledCurrency } from "../crm/currencies";
+import { canSee, ownerScope } from "../crm/visibility";
+import { emitSafely } from "../events";
+import { getInvoiceSettings } from "../invoices/billing-settings";
+import { renderInvoiceHtml } from "../invoices/render";
+import { toCsv } from "../io/csv";
+import { MAX_EXPORT_ROWS, majorAmount } from "../io/export";
+import {
+  type BillTo,
+  type InvoiceRow,
+  type PaymentMethodChoice,
+  addDays,
+  invoiceJson,
+  invoiceView,
+  isOverdue,
+  loadInvoice,
+  loadLines,
+  notFound,
+  replaceLinesStatements,
+  todayIso,
+} from "../invoices/repo";
+import { type InvoiceDeliverJob, afterSend, sendInvoice, viewPath } from "../invoices/send";
+import { randomToken, sha256Hex } from "../lib/crypto";
+import { AppError } from "../lib/errors";
+import { newId } from "../lib/ids";
+import { nowIso } from "../lib/time";
+import { parseJson } from "../lib/validate";
+import type { AppEnv } from "../types";
+
+// Invoices (design §7). Admin, Manager, Sales and Accounts create, send, mark paid and credit; Viewer reads.
+// With "Sales see only own records" on, a Sales rep sees the invoices of deals they own.
+const INVOICE_WRITERS = requireRole("admin", "manager", "sales", "accounts");
+
+const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const LineBody = z.object({
+  description: z.string().trim().max(2000),
+  quantityMilli: z.number().int().min(0).max(1_000_000_000),
+  unitPriceMinor: z.number().int().min(0).max(1e13),
+  taxRateIds: z.array(z.string().max(40)).max(4),
+});
+const DraftBody = z.object({
+  version: z.number().int(),
+  templateId: z.string().max(40),
+  dueDate: isoDay,
+  billTo: z.object({
+    name: z.string().trim().max(200),
+    contactName: z.string().trim().max(200),
+    email: z.union([z.literal(""), z.email().max(254)]),
+    address: z.string().trim().max(1000),
+    taxIds: z.array(z.object({ label: z.string().trim().min(1).max(60), value: z.string().trim().min(1).max(80) })).max(10),
+  }),
+  paymentMethods: z.object({ bankAccountIds: z.array(z.string().max(40)).max(10), paymentLinkIds: z.array(z.string().max(40)).max(10) }),
+  notes: z.string().max(4000),
+  lines: z.array(LineBody).min(1).max(100),
+});
+const PaidBody = z.object({ paidOn: isoDay, note: z.string().trim().max(500).default("") });
+const STATUS_FILTERS = ["draft", "sent", "overdue", "paid", "void", "all"] as const;
+const PAGE = 50;
+
+/** The owner a Sales rep's invoices must belong to (through the deal), or null for everyone else. */
+async function assertInvoiceVisible(c: Context<AppEnv>, invoice: InvoiceRow): Promise<void> {
+  const scope = await ownerScope(c);
+  if (!scope) return;
+  const deal = invoice.deal_id ? await c.env.DB.prepare("SELECT owner_id FROM deals WHERE id = ?").bind(invoice.deal_id).first<{ owner_id: string | null }>() : null;
+  if (!deal || !canSee(scope, deal.owner_id)) throw notFound();
+}
+
+async function visibleInvoice(c: Context<AppEnv>): Promise<InvoiceRow> {
+  const invoice = await loadInvoice(c.env.DB, c.req.param("id")!);
+  await assertInvoiceVisible(c, invoice);
+  return invoice;
+}
+
+async function fullJson(db: D1Database, invoice: InvoiceRow) {
+  const [lines, deal, credits, creditedBy] = await Promise.all([
+    loadLines(db, invoice.id),
+    invoice.deal_id ? db.prepare("SELECT name FROM deals WHERE id = ?").bind(invoice.deal_id).first<{ name: string }>() : null,
+    invoice.credits_invoice_id ? db.prepare("SELECT number FROM invoices WHERE id = ?").bind(invoice.credits_invoice_id).first<{ number: string | null }>() : null,
+    db.prepare("SELECT id, number FROM invoices WHERE credits_invoice_id = ? ORDER BY created_at DESC LIMIT 1").bind(invoice.id).first<{ id: string; number: string | null }>(),
+  ]);
+  return invoiceJson(invoice, lines, { dealName: deal?.name ?? null, creditsNumber: credits?.number ?? null, creditedBy });
+}
+
+/** The draft filled from a won deal (design §7 flow step 2). */
+async function draftFromDeal(c: Context<AppEnv>, dealId: string) {
+  const db = c.env.DB;
+  const deal = await db
+    .prepare("SELECT id, name, amount, currency, outcome, owner_id, company_id, primary_contact_id FROM deals WHERE id = ? AND archived_at IS NULL")
+    .bind(dealId)
+    .first<{ id: string; name: string; amount: number; currency: string; outcome: string; owner_id: string | null; company_id: string | null; primary_contact_id: string | null }>();
+  const scope = await ownerScope(c);
+  if (!deal || !canSee(scope, deal.owner_id)) throw notFound();
+  if (deal.outcome !== "won") throw new AppError(409, "deal_not_won", "Invoices are created from won deals. Mark the deal won first.");
+
+  const [company, contact, companyTaxIds, settings, template, defaultRate, bank, links] = await Promise.all([
+    deal.company_id ? db.prepare("SELECT name, address, country FROM companies WHERE id = ?").bind(deal.company_id).first<{ name: string; address: string; country: string }>() : null,
+    deal.primary_contact_id ? db.prepare("SELECT first_name, last_name, email FROM contacts WHERE id = ?").bind(deal.primary_contact_id).first<{ first_name: string; last_name: string; email: string | null }>() : null,
+    deal.company_id
+      ? db.prepare("SELECT label, value FROM tax_ids WHERE owner_type = 'company' AND owner_id = ? AND show_on_invoice = 1 ORDER BY position").bind(deal.company_id).all<{ label: string; value: string }>()
+      : null,
+    getInvoiceSettings(db),
+    db.prepare("SELECT id FROM invoice_templates WHERE is_default = 1 AND archived_at IS NULL").first<{ id: string }>(),
+    db.prepare("SELECT id FROM tax_rates WHERE is_default = 1 AND archived_at IS NULL").first<{ id: string }>(),
+    db.prepare("SELECT id FROM bank_accounts WHERE currency = ? AND is_default = 1 AND enabled = 1 AND archived_at IS NULL").bind(deal.currency).first<{ id: string }>(),
+    db.prepare("SELECT id FROM payment_links WHERE enabled = 1 AND archived_at IS NULL ORDER BY name").all<{ id: string }>(),
+  ]);
+  const billTo: BillTo = {
+    name: company?.name ?? [contact?.first_name, contact?.last_name].filter(Boolean).join(" "),
+    contactName: [contact?.first_name, contact?.last_name].filter(Boolean).join(" "),
+    email: contact?.email ?? "",
+    address: [company?.address, company?.country].filter(Boolean).join("\n"),
+    taxIds: companyTaxIds?.results ?? [],
+  };
+  const payment: PaymentMethodChoice = { bankAccountIds: bank ? [bank.id] : [], paymentLinkIds: links.results.map((l) => l.id) };
+  const today = todayIso();
+  return {
+    deal,
+    templateId: template?.id ?? "template-standard",
+    billTo,
+    payment,
+    issueDate: today,
+    dueDate: addDays(today, settings.termsDays),
+    line: { description: deal.name, quantityMilli: 1000, unitPriceMinor: deal.amount, taxRateIds: defaultRate ? [defaultRate.id] : [] },
+  };
+}
+
+/** Strict CSP for invoice HTML: no script at all, images only from data: URLs, fonts from our own origin. */
+export const INVOICE_HTML_HEADERS = {
+  "Content-Type": "text/html; charset=utf-8",
+  "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "Cache-Control": "no-store",
+  "X-Robots-Tag": "noindex",
+};
+
+export const invoiceRoutes = new Hono<AppEnv>()
+  .use("*", requireUser)
+
+  .get("/", async (c) => {
+    const status = (STATUS_FILTERS as readonly string[]).includes(c.req.query("status") ?? "") ? (c.req.query("status") as (typeof STATUS_FILTERS)[number]) : "all";
+    const offset = Math.max(0, Number.parseInt(c.req.query("offset") ?? "0", 10) || 0);
+    const dealId = c.req.query("deal");
+    const scope = await ownerScope(c);
+    const where: string[] = [];
+    const binds: (string | number)[] = [];
+    const today = todayIso();
+    if (status === "overdue") {
+      where.push("i.kind = 'invoice' AND i.status = 'sent' AND i.due_date < ?");
+      binds.push(today);
+    } else if (status !== "all") {
+      where.push("i.status = ?");
+      binds.push(status);
+    }
+    if (dealId) {
+      where.push("i.deal_id = ?");
+      binds.push(dealId);
+    }
+    if (scope) {
+      where.push("d.owner_id = ?");
+      binds.push(scope);
+    }
+    const { results } = await c.env.DB.prepare(
+      `SELECT i.*, d.name AS deal_name FROM invoices i LEFT JOIN deals d ON d.id = i.deal_id
+        ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+        ORDER BY CASE WHEN i.number IS NULL THEN 0 ELSE 1 END, i.created_at DESC LIMIT ? OFFSET ?`,
+    )
+      .bind(...binds, PAGE + 1, offset)
+      .all<InvoiceRow & { deal_name: string | null }>();
+    return c.json({
+      invoices: results.slice(0, PAGE).map((r) => invoiceJson(r, null, { dealName: r.deal_name })),
+      nextOffset: results.length > PAGE ? offset + PAGE : null,
+    });
+  })
+
+  // Issued invoices and credit notes for the books (design §7): Admin, Manager and Accounts, plus Sales within
+  // their own deals when own-records is on. Drafts are left out: they have no number and aren't records yet.
+  .get("/export.csv", requireRole("admin", "manager", "sales", "accounts"), async (c) => {
+    const scope = await ownerScope(c);
+    const { results } = await c.env.DB.prepare(
+      `SELECT i.*, d.name AS deal_name, cr.number AS credits_number FROM invoices i
+         LEFT JOIN deals d ON d.id = i.deal_id
+         LEFT JOIN invoices cr ON cr.id = i.credits_invoice_id
+        WHERE i.number IS NOT NULL ${scope ? "AND d.owner_id = ?" : ""}
+        ORDER BY i.kind, i.number LIMIT ${MAX_EXPORT_ROWS}`,
+    )
+      .bind(...(scope ? [scope] : []))
+      .all<InvoiceRow & { deal_name: string | null; credits_number: string | null }>();
+    const header = ["Number", "Kind", "Status", "Issue date", "Due date", "Customer", "Customer email", "Deal", "Currency", "Subtotal", "Tax", "Total", "Paid on", "Credits"];
+    const rows = results.map((r) => {
+      const billTo = JSON.parse(r.bill_to) as BillTo;
+      return [
+        r.number,
+        r.kind === "credit_note" ? "Credit note" : "Invoice",
+        r.status === "sent" && isOverdue(r) ? "overdue" : r.status,
+        r.issue_date,
+        r.due_date,
+        billTo.name,
+        billTo.email,
+        r.deal_name ?? "",
+        r.currency,
+        majorAmount(r.subtotal_minor, r.currency),
+        majorAmount(r.tax_minor, r.currency),
+        majorAmount(r.total_minor, r.currency),
+        r.paid_at?.slice(0, 10) ?? "",
+        r.credits_number ?? "",
+      ];
+    });
+    const actor = c.get("user");
+    // Who took the books out and how many rows; never the data itself.
+    await auditStatement(c.env.DB, { actorId: actor.id, action: "export.downloaded", objectType: "invoices", detail: { rows: rows.length } }).run();
+    return c.body(toCsv(header, rows), 200, {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="invoices-${todayIso()}.csv"`,
+      "Cache-Control": "no-store",
+    });
+  })
+
+  .post("/", INVOICE_WRITERS, async (c) => {
+    const { dealId } = await parseJson(c, z.object({ dealId: z.string().max(40) }));
+    const draft = await draftFromDeal(c, dealId);
+    await assertEnabledCurrency(c.env.DB, draft.deal.currency);
+    const actor = c.get("user");
+    const id = newId();
+    const now = nowIso();
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO invoices (id, kind, status, template_id, deal_id, company_id, contact_id, currency, issue_date, due_date, bill_to, payment_methods, created_at, updated_at, created_by, updated_by)
+         VALUES (?, 'invoice', 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(id, draft.templateId, draft.deal.id, draft.deal.company_id, draft.deal.primary_contact_id, draft.deal.currency, draft.issueDate, draft.dueDate, JSON.stringify(draft.billTo), JSON.stringify(draft.payment), now, now, actor.id, actor.id),
+      ...(await replaceLinesStatements(c.env.DB, id, [draft.line])),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "invoice.created", objectType: "invoice", objectId: id, detail: { dealId } }),
+    ]);
+    return c.json({ invoice: await fullJson(c.env.DB, await loadInvoice(c.env.DB, id)) }, 201);
+  })
+
+  .get("/:id", async (c) => c.json({ invoice: await fullJson(c.env.DB, await visibleInvoice(c)) }))
+
+  .get("/:id/preview", async (c) => {
+    const invoice = await visibleInvoice(c);
+    // The app shows this page in a sandboxed iframe, so only our own origin may frame it. The public /i view
+    // keeps frame-ancestors 'none'.
+    const headers = { ...INVOICE_HTML_HEADERS, "Content-Security-Policy": INVOICE_HTML_HEADERS["Content-Security-Policy"].replace("frame-ancestors 'none'", "frame-ancestors 'self'") };
+    return new Response(renderInvoiceHtml(await invoiceView(c.env, invoice, await loadLines(c.env.DB, invoice.id))), { headers });
+  })
+
+  .put("/:id", INVOICE_WRITERS, async (c) => {
+    const body = await parseJson(c, DraftBody);
+    const invoice = await visibleInvoice(c);
+    if (invoice.status !== "draft") throw new AppError(409, "not_draft", "A sent invoice can't be changed. Issue a credit note and a new invoice instead.");
+    if (invoice.version !== body.version) throw new AppError(409, "stale", "This invoice changed since you opened it. Reload and try again.");
+    if (body.dueDate < invoice.issue_date) throw new AppError(400, "due_before_issue", "The due date can't be before the issue date.");
+    const template = await c.env.DB.prepare("SELECT 1 AS yes FROM invoice_templates WHERE id = ? AND archived_at IS NULL").bind(body.templateId).first();
+    if (!template) throw new AppError(400, "unknown_template", "That template no longer exists. Pick another.");
+    const actor = c.get("user");
+    const now = nowIso();
+    const [update] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE invoices SET template_id = ?, due_date = ?, bill_to = ?, payment_methods = ?, notes = ?, version = version + 1, updated_at = ?, updated_by = ?
+          WHERE id = ? AND status = 'draft' AND version = ?`,
+      ).bind(body.templateId, body.dueDate, JSON.stringify(body.billTo), JSON.stringify(body.paymentMethods), body.notes, now, actor.id, invoice.id, body.version),
+      // Applied only if the guarded update above did: it stamped this exact updated_at and updated_by.
+      ...(await replaceLinesStatements(c.env.DB, invoice.id, body.lines, {
+        sql: "EXISTS (SELECT 1 FROM invoices WHERE id = ? AND updated_at = ? AND updated_by = ?)",
+        binds: [invoice.id, now, actor.id],
+      })),
+    ]);
+    if (update!.meta.changes === 0) throw new AppError(409, "stale", "This invoice changed since you opened it. Reload and try again.");
+    return c.json({ invoice: await fullJson(c.env.DB, await loadInvoice(c.env.DB, invoice.id)) });
+  })
+
+  // Drafts have no number, so deleting one leaves no gap.
+  .delete("/:id", INVOICE_WRITERS, async (c) => {
+    const invoice = await visibleInvoice(c);
+    if (invoice.status !== "draft") throw new AppError(409, "not_draft", "Only drafts can be deleted. Issue a credit note instead.");
+    const actor = c.get("user");
+    await c.env.DB.batch([
+      c.env.DB.prepare("DELETE FROM invoice_lines WHERE invoice_id = ?").bind(invoice.id),
+      c.env.DB.prepare("DELETE FROM invoices WHERE id = ? AND status = 'draft'").bind(invoice.id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "invoice.draft_deleted", objectType: "invoice", objectId: invoice.id }),
+    ]);
+    return c.json({ ok: true });
+  })
+
+  .post("/:id/send", INVOICE_WRITERS, async (c) => {
+    const { version } = await parseJson(c, z.object({ version: z.number().int() }));
+    const invoice = await visibleInvoice(c);
+    // Plan 9b: when the approval rule applies, this moves the draft to awaiting_approval instead.
+    const { invoice: sent, viewToken } = await sendInvoice(c.env, invoice.id, version, c.get("user").id);
+    await afterSend(c.env, sent, viewToken);
+    return c.json({ invoice: await fullJson(c.env.DB, sent) });
+  })
+
+  // Email it again (after "Email not delivered", or on request). The view link is replaced: the old one stops working.
+  .post("/:id/resend", INVOICE_WRITERS, async (c) => {
+    const invoice = await visibleInvoice(c);
+    if (!invoice.number) throw new AppError(409, "not_sent", "Send the invoice first.");
+    const viewToken = randomToken();
+    await c.env.DB.prepare("UPDATE invoices SET view_token_hash = ?, delivery_status = 'pending', delivery_error = '' WHERE id = ?").bind(await sha256Hex(viewToken), invoice.id).run();
+    const job: InvoiceDeliverJob = { type: "invoice.deliver", invoiceId: invoice.id, viewToken };
+    await c.env.JOBS.send(job);
+    return c.json({ invoice: await fullJson(c.env.DB, await loadInvoice(c.env.DB, invoice.id)) });
+  })
+
+  // A new public link (shown once, to copy); the previous one stops working.
+  .post("/:id/view-link", INVOICE_WRITERS, async (c) => {
+    const invoice = await visibleInvoice(c);
+    if (!invoice.number) throw new AppError(409, "not_sent", "Send the invoice first.");
+    const viewToken = randomToken();
+    const actor = c.get("user");
+    await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE invoices SET view_token_hash = ? WHERE id = ?").bind(await sha256Hex(viewToken), invoice.id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "invoice.view_link_created", objectType: "invoice", objectId: invoice.id }),
+    ]);
+    return c.json({ url: `${c.env.APP_ORIGIN}${viewPath(viewToken)}` });
+  })
+  .delete("/:id/view-link", INVOICE_WRITERS, async (c) => {
+    const invoice = await visibleInvoice(c);
+    const actor = c.get("user");
+    await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE invoices SET view_token_hash = NULL WHERE id = ?").bind(invoice.id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "invoice.view_link_revoked", objectType: "invoice", objectId: invoice.id }),
+    ]);
+    return c.json({ ok: true });
+  })
+
+  .post("/:id/paid", INVOICE_WRITERS, async (c) => {
+    const body = await parseJson(c, PaidBody);
+    const invoice = await visibleInvoice(c);
+    if (invoice.kind !== "invoice" || invoice.status !== "sent") throw new AppError(409, "not_payable", "Only a sent invoice can be marked paid.");
+    if (body.paidOn > todayIso()) throw new AppError(400, "future_date", "The payment date can't be in the future.");
+    const actor = c.get("user");
+    const now = nowIso();
+    const [update] = await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE invoices SET status = 'paid', paid_at = ?, paid_note = ?, version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'sent'").bind(
+        body.paidOn,
+        body.note,
+        now,
+        actor.id,
+        invoice.id,
+      ),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "invoice.paid", objectType: "invoice", objectId: invoice.id, detail: { paidOn: body.paidOn } }),
+    ]);
+    if (update!.meta.changes === 0) throw new AppError(409, "not_payable", "Only a sent invoice can be marked paid.");
+    const paid = await loadInvoice(c.env.DB, invoice.id);
+    await emitSafely(c.env, "invoice.paid", async () => ({ invoice: invoiceJson(paid, await loadLines(c.env.DB, paid.id)) }));
+    return c.json({ invoice: await fullJson(c.env.DB, paid) });
+  })
+
+  // A draft credit note for the full amount (design §7). Sending it voids the invoice.
+  .post("/:id/credit-note", INVOICE_WRITERS, async (c) => {
+    const invoice = await visibleInvoice(c);
+    if (invoice.kind !== "invoice" || (invoice.status !== "sent" && invoice.status !== "paid")) {
+      throw new AppError(409, "not_creditable", "Only a sent or paid invoice can be credited.");
+    }
+    const existing = await c.env.DB.prepare("SELECT id FROM invoices WHERE credits_invoice_id = ? AND status != 'void'").bind(invoice.id).first<{ id: string }>();
+    if (existing) return c.json({ invoice: await fullJson(c.env.DB, await loadInvoice(c.env.DB, existing.id)) });
+    const lines = await loadLines(c.env.DB, invoice.id);
+    const actor = c.get("user");
+    const id = newId();
+    const now = nowIso();
+    const today = todayIso();
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO invoices (id, kind, status, template_id, deal_id, company_id, contact_id, credits_invoice_id, currency, issue_date, due_date, bill_to, payment_methods, notes, created_at, updated_at, created_by, updated_by)
+         VALUES (?, 'credit_note', 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, '{"bankAccountIds":[],"paymentLinkIds":[]}', ?, ?, ?, ?, ?)`,
+      ).bind(id, invoice.template_id, invoice.deal_id, invoice.company_id, invoice.contact_id, invoice.id, invoice.currency, today, today, invoice.bill_to, `Credit for invoice ${invoice.number}.`, now, now, actor.id, actor.id),
+      // Same lines with the tax rates they were sent with: the credit mirrors the invoice exactly.
+      ...lines.map((l) =>
+        c.env.DB.prepare(
+          `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, subtotal_minor, tax_minor, total_minor)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(`${id}-${l.position}`, id, l.position, l.description, l.quantity_milli, l.unit_price_minor, l.tax_rate_ids, l.taxes, l.subtotal_minor, l.tax_minor, l.total_minor),
+      ),
+      c.env.DB.prepare("UPDATE invoices SET subtotal_minor = ?, tax_minor = ?, total_minor = ?, taxes = ? WHERE id = ?").bind(invoice.subtotal_minor, invoice.tax_minor, invoice.total_minor, invoice.taxes, id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "credit_note.created", objectType: "invoice", objectId: id, detail: { credits: invoice.number } }),
+    ]);
+    return c.json({ invoice: await fullJson(c.env.DB, await loadInvoice(c.env.DB, id)) }, 201);
+  });

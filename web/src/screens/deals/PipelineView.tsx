@@ -9,7 +9,7 @@ import { shortWhen } from "../../lib/format";
 import { initials } from "../../lib/initials";
 import { formatMoney, totalsByCurrency } from "../../lib/money";
 import { navigate } from "../../lib/router";
-import type { Me } from "../../lib/types";
+import { canWriteCrm, type Me } from "../../lib/types";
 import { useLoad } from "../../lib/use-load";
 import { CloseDialog } from "./CloseDialog";
 import { DealForm } from "./DealForm";
@@ -91,7 +91,7 @@ export function PipelineView({ me }: { me: Me }) {
   const [error, setError] = useState("");
   const drag = useRef<DragState | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const canWrite = me.user.role !== "viewer";
+  const canWrite = canWriteCrm(me.user.role);
 
   const stages = board.data?.stages ?? [];
   const deals = board.data?.deals ?? [];

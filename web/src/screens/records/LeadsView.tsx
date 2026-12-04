@@ -6,7 +6,7 @@ import { personLabel } from "../../lib/directory";
 import { shortWhen } from "../../lib/format";
 import { initials } from "../../lib/initials";
 import { Link, navigate } from "../../lib/router";
-import type { SessionUser } from "../../lib/types";
+import { canWriteCrm, type SessionUser } from "../../lib/types";
 import { usePaged } from "../../lib/use-paged";
 import { LeadForm } from "./LeadForm";
 import { LeadPanel } from "./LeadPanel";
@@ -64,7 +64,7 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
   const list = usePaged<Lead>(`/api/leads?view=${view}`, "leads");
   const counts = useLeadCounts();
   const close = useCallback(() => navigate("/leads"), []);
-  const canWrite = me.role !== "viewer";
+  const canWrite = canWriteCrm(me.role);
 
   return (
     <>

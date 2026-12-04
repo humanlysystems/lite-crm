@@ -9,7 +9,7 @@ import { EDITABLE_STATUSES, LEAD_STATUS_LABEL, type Lead, type LeadStatus, type 
 import { errorMessage } from "../../lib/errors";
 import { initials } from "../../lib/initials";
 import { Link } from "../../lib/router";
-import type { SessionUser } from "../../lib/types";
+import { canWriteCrm, type SessionUser } from "../../lib/types";
 import { useLoad } from "../../lib/use-load";
 import { ConvertSheet } from "./ConvertSheet";
 import { LeadForm } from "./LeadForm";
@@ -53,7 +53,7 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
   if (detail.error) return <p className="err">{detail.error}</p>;
   if (!detail.data) return null;
   const { lead, matchedContact, suggestedCompany, timeline } = detail.data;
-  const canWrite = me.role !== "viewer";
+  const canWrite = canWriteCrm(me.role);
   const editable = canWrite && lead.status !== "converted" && lead.archivedAt === null;
 
   async function afterWrite(write: () => Promise<{ lead?: Lead } | unknown>) {

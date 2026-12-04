@@ -1,0 +1,531 @@
+import { Hono } from "hono";
+import { z } from "zod";
+import { auditStatement } from "../audit";
+import { requireRole, requireUser } from "../auth/require-user";
+import { assertEnabledCurrency } from "../crm/currencies";
+import { isCurrencyCode } from "../crm/money";
+import {
+  BUSINESS_PROFILE_KEY,
+  COUNTER_KEYS,
+  INVOICE_SETTINGS_KEY,
+  getBusinessProfile,
+  getCounter,
+  getInvoiceSettings,
+} from "../invoices/billing-settings";
+import { type BusinessImage, imageProblem, readImageInfo } from "../invoices/images";
+import { TemplateOptionsSchema, parseTemplateOptions } from "../invoices/templates";
+import { AppError } from "../lib/errors";
+import { newId } from "../lib/ids";
+import { nowIso } from "../lib/time";
+import { parseJson } from "../lib/validate";
+import { putSettingStatement } from "../settings-repo";
+import type { AppEnv } from "../types";
+
+// Settings → Billing (design §7). Who may change what follows the §4 matrix:
+//   business identity (names, address, logo, icon, seal): Admin
+//   tax rates, tax IDs, bank accounts, payment links, templates, numbering: Admin and Accounts
+//   customer companies' tax IDs: anyone who writes invoices (they're bill-to data)
+const ADMIN_ONLY = requireRole("admin");
+const BILLING_MANAGERS = requireRole("admin", "accounts");
+const INVOICE_WRITERS = requireRole("admin", "manager", "sales", "accounts");
+
+const text = (max: number) => z.string().trim().max(max);
+const notFound = () => new AppError(404, "not_found", "Not found.");
+
+const ProfileBody = z.object({
+  legalName: text(200),
+  tradingName: text(200),
+  address: text(1000),
+  country: text(80),
+  billingEmail: z.union([z.literal(""), z.email().max(254)]),
+  phone: text(60),
+  website: z.union([z.literal(""), z.url({ protocol: /^https$/ }).max(300)]),
+});
+
+const NumberingBody = z.object({
+  prefix: text(20),
+  creditPrefix: text(20),
+  termsDays: z.number().int().min(0).max(365),
+  nextNumber: z.number().int().min(1).max(99_999_999),
+  nextCreditNumber: z.number().int().min(1).max(99_999_999),
+});
+
+const TaxRateBody = z.object({ name: text(40).min(1), ratePercent: z.number().min(0).max(100), isDefault: z.boolean().optional() });
+const TaxIdBody = z.object({ label: text(60).min(1), value: text(80).min(1), showOnInvoice: z.boolean().default(true) });
+const BankAccountBody = z.object({
+  currency: z.string().regex(/^[A-Z]{3}$/).refine(isCurrencyCode),
+  label: text(80).min(1),
+  holder: text(200),
+  bankName: text(200),
+  bankAddress: text(500),
+  iban: text(60),
+  swift: text(20),
+  accountNumber: text(60),
+  routingCode: text(40),
+  isDefault: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+});
+const PaymentLinkBody = z.object({ name: text(80).min(1), url: z.url({ protocol: /^https$/ }).max(500), enabled: z.boolean().optional() });
+const TemplateBody = z.object({
+  name: text(80).min(1),
+  layout: z.enum(["standard", "modern", "compact"]),
+  title: text(60).min(1),
+  options: TemplateOptionsSchema,
+  isDefault: z.boolean().optional(),
+});
+
+/** Percent with up to two decimals → basis points: 5 → 500, 7.25 → 725. */
+const toBasisPoints = (percent: number) => Math.round(percent * 100);
+
+interface TaxRateRow {
+  id: string;
+  name: string;
+  rate_bp: number;
+  is_default: number;
+}
+const taxRateOut = (r: TaxRateRow) => ({ id: r.id, name: r.name, rateBp: r.rate_bp, isDefault: r.is_default === 1 });
+
+interface BankRow {
+  id: string;
+  currency: string;
+  label: string;
+  holder: string;
+  bank_name: string;
+  bank_address: string;
+  iban: string;
+  swift: string;
+  account_number: string;
+  routing_code: string;
+  is_default: number;
+  enabled: number;
+}
+export const bankAccountOut = (r: BankRow) => ({
+  id: r.id,
+  currency: r.currency,
+  label: r.label,
+  holder: r.holder,
+  bankName: r.bank_name,
+  bankAddress: r.bank_address,
+  iban: r.iban,
+  swift: r.swift,
+  accountNumber: r.account_number,
+  routingCode: r.routing_code,
+  isDefault: r.is_default === 1,
+  enabled: r.enabled === 1,
+});
+
+interface LinkRow {
+  id: string;
+  name: string;
+  url: string;
+  enabled: number;
+}
+const linkOut = (r: LinkRow) => ({ id: r.id, name: r.name, url: r.url, enabled: r.enabled === 1 });
+
+interface TemplateRow {
+  id: string;
+  name: string;
+  layout: string;
+  title: string;
+  options: string;
+  is_default: number;
+}
+const templateOut = (r: TemplateRow) => ({
+  id: r.id,
+  name: r.name,
+  layout: r.layout,
+  title: r.title,
+  options: parseTemplateOptions(r.options),
+  isDefault: r.is_default === 1,
+});
+
+interface TaxIdRow {
+  id: string;
+  label: string;
+  value: string;
+  show_on_invoice: number;
+}
+const taxIdOut = (r: TaxIdRow) => ({ id: r.id, label: r.label, value: r.value, showOnInvoice: r.show_on_invoice === 1 });
+
+/** Clearing every other default in the same batch as setting this one keeps the partial unique index happy. */
+function clearDefault(db: D1Database, table: "tax_rates" | "invoice_templates") {
+  return db.prepare(`UPDATE ${table} SET is_default = 0 WHERE is_default = 1 AND archived_at IS NULL`);
+}
+
+/** Tax IDs belong to us (no company) or to one customer company. */
+function taxIdOwner(company: string | undefined): { type: "business" | "company"; id: string | null } {
+  return company ? { type: "company", id: company } : { type: "business", id: null };
+}
+
+const IMAGE_SLOTS: BusinessImage[] = ["logo", "icon", "seal"];
+const IMAGE_KEY_FIELD = { logo: "logoKey", icon: "iconKey", seal: "sealKey" } as const;
+
+export const billingRoutes = new Hono<AppEnv>()
+  .use("*", requireUser)
+
+  // --- Business profile -------------------------------------------------------------------------
+  .get("/profile", async (c) => {
+    const profile = await getBusinessProfile(c.env.DB);
+    const { logoKey, iconKey, sealKey, ...fields } = profile;
+    return c.json({ ...fields, hasLogo: logoKey !== null, hasIcon: iconKey !== null, hasSeal: sealKey !== null });
+  })
+  .put("/profile", ADMIN_ONLY, async (c) => {
+    const body = await parseJson(c, ProfileBody);
+    const actor = c.get("user");
+    const current = await getBusinessProfile(c.env.DB);
+    const next = { ...current, ...body };
+    await c.env.DB.batch([
+      putSettingStatement(c.env.DB, BUSINESS_PROFILE_KEY, JSON.stringify(next), actor.id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.profile_updated", objectType: "settings", detail: { fields: Object.keys(body) } }),
+    ]);
+    return c.json({ ok: true });
+  })
+
+  // Raw image body; the type comes from its bytes (src/invoices/images.ts).
+  .put("/profile/:slot{logo|icon|seal}", ADMIN_ONLY, async (c) => {
+    const slot = c.req.param("slot") as BusinessImage;
+    const length = Number(c.req.header("Content-Length") ?? "0");
+    if (length > 600 * 1024) throw new AppError(413, "too_large", "The file is over 512 KB. Save a smaller copy and try again.");
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    const problem = imageProblem(slot, bytes);
+    if (problem) throw new AppError(400, "bad_image", problem);
+    const info = readImageInfo(bytes)!;
+    const actor = c.get("user");
+    const key = `business/${slot}-${newId()}`;
+    await c.env.FILES.put(key, bytes, { httpMetadata: { contentType: info.type } });
+    const profile = await getBusinessProfile(c.env.DB);
+    await c.env.DB.batch([
+      putSettingStatement(c.env.DB, BUSINESS_PROFILE_KEY, JSON.stringify({ ...profile, [IMAGE_KEY_FIELD[slot]]: key }), actor.id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: `billing.${slot}_uploaded`, objectType: "settings", detail: { key, type: info.type } }),
+    ]);
+    return c.json({ ok: true, width: info.width, height: info.height });
+  })
+  .delete("/profile/:slot{logo|icon|seal}", ADMIN_ONLY, async (c) => {
+    const slot = c.req.param("slot") as BusinessImage;
+    const actor = c.get("user");
+    const profile = await getBusinessProfile(c.env.DB);
+    // The file stays in R2: invoices already sent embedded it, and the audit log points at it.
+    await c.env.DB.batch([
+      putSettingStatement(c.env.DB, BUSINESS_PROFILE_KEY, JSON.stringify({ ...profile, [IMAGE_KEY_FIELD[slot]]: null }), actor.id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: `billing.${slot}_removed`, objectType: "settings" }),
+    ]);
+    return c.json({ ok: true });
+  })
+  // Logo and icon are shown in the app. The seal is never served: it is only drawn into a PDF (Plan 9b).
+  .get("/profile/:slot{logo|icon}", async (c) => {
+    const slot = c.req.param("slot") as "logo" | "icon";
+    const key = (await getBusinessProfile(c.env.DB))[IMAGE_KEY_FIELD[slot]];
+    const object = key ? await c.env.FILES.get(key) : null;
+    if (!object) throw notFound();
+    return new Response(object.body, {
+      headers: { "Content-Type": object.httpMetadata?.contentType ?? "application/octet-stream", "Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff" },
+    });
+  })
+
+  // --- Numbering and terms ----------------------------------------------------------------------
+  .get("/numbering", async (c) => {
+    const [settings, nextNumber, nextCreditNumber] = await Promise.all([
+      getInvoiceSettings(c.env.DB),
+      getCounter(c.env.DB, "invoice"),
+      getCounter(c.env.DB, "credit_note"),
+    ]);
+    return c.json({ ...settings, nextNumber, nextCreditNumber });
+  })
+  .put("/numbering", BILLING_MANAGERS, async (c) => {
+    const body = await parseJson(c, NumberingBody);
+    const actor = c.get("user");
+    // Numbers only move forward: going back would hand out a number that is already printed on an invoice.
+    const [nextNumber, nextCreditNumber] = await Promise.all([getCounter(c.env.DB, "invoice"), getCounter(c.env.DB, "credit_note")]);
+    if (body.nextNumber < nextNumber || body.nextCreditNumber < nextCreditNumber) {
+      throw new AppError(409, "number_backwards", "The next number can only go up, so no number is given twice.");
+    }
+    const { nextNumber: n, nextCreditNumber: cn, ...settings } = body;
+    await c.env.DB.batch([
+      putSettingStatement(c.env.DB, INVOICE_SETTINGS_KEY, JSON.stringify(settings), actor.id),
+      putSettingStatement(c.env.DB, COUNTER_KEYS.invoice, String(n), actor.id),
+      putSettingStatement(c.env.DB, COUNTER_KEYS.credit_note, String(cn), actor.id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.numbering_updated", objectType: "settings", detail: body }),
+    ]);
+    return c.json(body);
+  })
+
+  // --- Tax rates --------------------------------------------------------------------------------
+  .get("/tax-rates", async (c) => {
+    const { results } = await c.env.DB.prepare("SELECT id, name, rate_bp, is_default FROM tax_rates WHERE archived_at IS NULL ORDER BY name, rate_bp").all<TaxRateRow>();
+    return c.json({ taxRates: results.map(taxRateOut) });
+  })
+  .post("/tax-rates", BILLING_MANAGERS, async (c) => {
+    const body = await parseJson(c, TaxRateBody);
+    const actor = c.get("user");
+    const id = newId();
+    const now = nowIso();
+    const statements = body.isDefault ? [clearDefault(c.env.DB, "tax_rates")] : [];
+    statements.push(
+      c.env.DB.prepare("INSERT INTO tax_rates (id, name, rate_bp, is_default, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").bind(
+        id,
+        body.name,
+        toBasisPoints(body.ratePercent),
+        body.isDefault ? 1 : 0,
+        now,
+        now,
+      ),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.tax_rate_added", objectType: "tax_rate", objectId: id, detail: body }),
+    );
+    await c.env.DB.batch(statements);
+    return c.json({ id }, 201);
+  })
+  .patch("/tax-rates/:id", BILLING_MANAGERS, async (c) => {
+    const body = await parseJson(c, TaxRateBody.partial());
+    const id = c.req.param("id");
+    const actor = c.get("user");
+    const row = await c.env.DB.prepare("SELECT id, name, rate_bp, is_default FROM tax_rates WHERE id = ? AND archived_at IS NULL").bind(id).first<TaxRateRow>();
+    if (!row) throw notFound();
+    const statements = body.isDefault ? [clearDefault(c.env.DB, "tax_rates")] : [];
+    statements.push(
+      c.env.DB.prepare("UPDATE tax_rates SET name = ?, rate_bp = ?, is_default = ?, updated_at = ? WHERE id = ?").bind(
+        body.name ?? row.name,
+        body.ratePercent === undefined ? row.rate_bp : toBasisPoints(body.ratePercent),
+        body.isDefault === undefined ? row.is_default : body.isDefault ? 1 : 0,
+        nowIso(),
+        id,
+      ),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.tax_rate_updated", objectType: "tax_rate", objectId: id, detail: body }),
+    );
+    await c.env.DB.batch(statements);
+    return c.json({ ok: true });
+  })
+  // Archived, not deleted: draft lines and sent snapshots may still name it.
+  .delete("/tax-rates/:id", BILLING_MANAGERS, async (c) => {
+    const id = c.req.param("id");
+    const actor = c.get("user");
+    const [result] = await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE tax_rates SET archived_at = ?, is_default = 0 WHERE id = ? AND archived_at IS NULL").bind(nowIso(), id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.tax_rate_removed", objectType: "tax_rate", objectId: id }),
+    ]);
+    if (result!.meta.changes === 0) throw notFound();
+    return c.json({ ok: true });
+  })
+
+  // --- Tax IDs: ours (?company omitted) or a customer company's (?company=<id>) ---------------
+  .get("/tax-ids", async (c) => {
+    const owner = taxIdOwner(c.req.query("company"));
+    const { results } = await c.env.DB.prepare(
+      "SELECT id, label, value, show_on_invoice FROM tax_ids WHERE owner_type = ? AND owner_id IS ? ORDER BY position, created_at",
+    )
+      .bind(owner.type, owner.id)
+      .all<TaxIdRow>();
+    return c.json({ taxIds: results.map(taxIdOut) });
+  })
+  .post("/tax-ids", INVOICE_WRITERS, async (c) => {
+    const body = await parseJson(c, TaxIdBody);
+    const owner = taxIdOwner(c.req.query("company"));
+    const actor = c.get("user");
+    if (owner.type === "business" && actor.role !== "admin" && actor.role !== "accounts") throw new AppError(403, "forbidden", "You don't have access to this.");
+    if (owner.id) {
+      const company = await c.env.DB.prepare("SELECT 1 AS yes FROM companies WHERE id = ? AND archived_at IS NULL").bind(owner.id).first();
+      if (!company) throw notFound();
+    }
+    const id = newId();
+    const now = nowIso();
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO tax_ids (id, owner_type, owner_id, label, value, show_on_invoice, position, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM tax_ids WHERE owner_type = ? AND owner_id IS ?), ?, ?)`,
+      ).bind(id, owner.type, owner.id, body.label, body.value, body.showOnInvoice ? 1 : 0, owner.type, owner.id, now, now),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.tax_id_added", objectType: owner.type === "business" ? "settings" : "company", objectId: owner.id ?? undefined, detail: { label: body.label } }),
+    ]);
+    return c.json({ id }, 201);
+  })
+  .patch("/tax-ids/:id", INVOICE_WRITERS, async (c) => {
+    const body = await parseJson(c, TaxIdBody.partial());
+    const id = c.req.param("id");
+    const actor = c.get("user");
+    const row = await c.env.DB.prepare("SELECT id, owner_type, label, value, show_on_invoice FROM tax_ids WHERE id = ?")
+      .bind(id)
+      .first<TaxIdRow & { owner_type: string }>();
+    if (!row) throw notFound();
+    if (row.owner_type === "business" && actor.role !== "admin" && actor.role !== "accounts") throw new AppError(403, "forbidden", "You don't have access to this.");
+    await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE tax_ids SET label = ?, value = ?, show_on_invoice = ?, updated_at = ? WHERE id = ?").bind(
+        body.label ?? row.label,
+        body.value ?? row.value,
+        body.showOnInvoice === undefined ? row.show_on_invoice : body.showOnInvoice ? 1 : 0,
+        nowIso(),
+        id,
+      ),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.tax_id_updated", objectType: "tax_id", objectId: id, detail: body }),
+    ]);
+    return c.json({ ok: true });
+  })
+  // Removing one never changes invoices already sent: they keep their snapshot.
+  .delete("/tax-ids/:id", INVOICE_WRITERS, async (c) => {
+    const id = c.req.param("id");
+    const actor = c.get("user");
+    const row = await c.env.DB.prepare("SELECT owner_type FROM tax_ids WHERE id = ?").bind(id).first<{ owner_type: string }>();
+    if (!row) throw notFound();
+    if (row.owner_type === "business" && actor.role !== "admin" && actor.role !== "accounts") throw new AppError(403, "forbidden", "You don't have access to this.");
+    await c.env.DB.batch([
+      c.env.DB.prepare("DELETE FROM tax_ids WHERE id = ?").bind(id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.tax_id_removed", objectType: "tax_id", objectId: id }),
+    ]);
+    return c.json({ ok: true });
+  })
+
+  // --- Bank accounts ----------------------------------------------------------------------------
+  .get("/bank-accounts", async (c) => {
+    const { results } = await c.env.DB.prepare("SELECT * FROM bank_accounts WHERE archived_at IS NULL ORDER BY currency, label").all<BankRow>();
+    return c.json({ bankAccounts: results.map(bankAccountOut) });
+  })
+  .post("/bank-accounts", BILLING_MANAGERS, async (c) => {
+    const body = await parseJson(c, BankAccountBody);
+    await assertEnabledCurrency(c.env.DB, body.currency);
+    const actor = c.get("user");
+    const id = newId();
+    const now = nowIso();
+    // The first account in a currency becomes its default, so a draft always has one to show.
+    const hasDefault = await c.env.DB.prepare("SELECT 1 AS yes FROM bank_accounts WHERE currency = ? AND is_default = 1 AND archived_at IS NULL").bind(body.currency).first();
+    const isDefault = body.isDefault ?? !hasDefault;
+    const statements = isDefault ? [c.env.DB.prepare("UPDATE bank_accounts SET is_default = 0 WHERE currency = ? AND is_default = 1").bind(body.currency)] : [];
+    statements.push(
+      c.env.DB.prepare(
+        `INSERT INTO bank_accounts (id, currency, label, holder, bank_name, bank_address, iban, swift, account_number, routing_code, is_default, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(id, body.currency, body.label, body.holder, body.bankName, body.bankAddress, body.iban, body.swift, body.accountNumber, body.routingCode, isDefault ? 1 : 0, body.enabled === false ? 0 : 1, now, now),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.bank_account_added", objectType: "bank_account", objectId: id, detail: { currency: body.currency, label: body.label } }),
+    );
+    await c.env.DB.batch(statements);
+    return c.json({ id }, 201);
+  })
+  .patch("/bank-accounts/:id", BILLING_MANAGERS, async (c) => {
+    const body = await parseJson(c, BankAccountBody.omit({ currency: true }).partial());
+    const id = c.req.param("id");
+    const actor = c.get("user");
+    const row = await c.env.DB.prepare("SELECT * FROM bank_accounts WHERE id = ? AND archived_at IS NULL").bind(id).first<BankRow>();
+    if (!row) throw notFound();
+    const next = { ...bankAccountOut(row), ...body };
+    const statements = body.isDefault ? [c.env.DB.prepare("UPDATE bank_accounts SET is_default = 0 WHERE currency = ? AND is_default = 1").bind(row.currency)] : [];
+    statements.push(
+      c.env.DB.prepare(
+        `UPDATE bank_accounts SET label = ?, holder = ?, bank_name = ?, bank_address = ?, iban = ?, swift = ?, account_number = ?, routing_code = ?,
+                is_default = ?, enabled = ?, updated_at = ? WHERE id = ?`,
+      ).bind(next.label, next.holder, next.bankName, next.bankAddress, next.iban, next.swift, next.accountNumber, next.routingCode, next.isDefault ? 1 : 0, next.enabled ? 1 : 0, nowIso(), id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.bank_account_updated", objectType: "bank_account", objectId: id, detail: { fields: Object.keys(body) } }),
+    );
+    await c.env.DB.batch(statements);
+    return c.json({ ok: true });
+  })
+  .delete("/bank-accounts/:id", BILLING_MANAGERS, async (c) => {
+    const id = c.req.param("id");
+    const actor = c.get("user");
+    const [result] = await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE bank_accounts SET archived_at = ?, is_default = 0 WHERE id = ? AND archived_at IS NULL").bind(nowIso(), id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.bank_account_removed", objectType: "bank_account", objectId: id }),
+    ]);
+    if (result!.meta.changes === 0) throw notFound();
+    return c.json({ ok: true });
+  })
+
+  // --- Payment links ----------------------------------------------------------------------------
+  .get("/payment-links", async (c) => {
+    const { results } = await c.env.DB.prepare("SELECT id, name, url, enabled FROM payment_links WHERE archived_at IS NULL ORDER BY name").all<LinkRow>();
+    return c.json({ paymentLinks: results.map(linkOut) });
+  })
+  .post("/payment-links", BILLING_MANAGERS, async (c) => {
+    const body = await parseJson(c, PaymentLinkBody);
+    const actor = c.get("user");
+    const id = newId();
+    const now = nowIso();
+    await c.env.DB.batch([
+      c.env.DB.prepare("INSERT INTO payment_links (id, name, url, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").bind(id, body.name, body.url, body.enabled === false ? 0 : 1, now, now),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.payment_link_added", objectType: "payment_link", objectId: id, detail: { name: body.name, url: body.url } }),
+    ]);
+    return c.json({ id }, 201);
+  })
+  .patch("/payment-links/:id", BILLING_MANAGERS, async (c) => {
+    const body = await parseJson(c, PaymentLinkBody.partial());
+    const id = c.req.param("id");
+    const actor = c.get("user");
+    const row = await c.env.DB.prepare("SELECT id, name, url, enabled FROM payment_links WHERE id = ? AND archived_at IS NULL").bind(id).first<LinkRow>();
+    if (!row) throw notFound();
+    const next = { ...linkOut(row), ...body };
+    await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE payment_links SET name = ?, url = ?, enabled = ?, updated_at = ? WHERE id = ?").bind(next.name, next.url, next.enabled ? 1 : 0, nowIso(), id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.payment_link_updated", objectType: "payment_link", objectId: id, detail: body }),
+    ]);
+    return c.json({ ok: true });
+  })
+  .delete("/payment-links/:id", BILLING_MANAGERS, async (c) => {
+    const id = c.req.param("id");
+    const actor = c.get("user");
+    const [result] = await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE payment_links SET archived_at = ? WHERE id = ? AND archived_at IS NULL").bind(nowIso(), id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.payment_link_removed", objectType: "payment_link", objectId: id }),
+    ]);
+    if (result!.meta.changes === 0) throw notFound();
+    return c.json({ ok: true });
+  })
+
+  // --- Invoice templates ------------------------------------------------------------------------
+  .get("/templates", async (c) => {
+    const { results } = await c.env.DB.prepare("SELECT id, name, layout, title, options, is_default FROM invoice_templates WHERE archived_at IS NULL ORDER BY name").all<TemplateRow>();
+    return c.json({ templates: results.map(templateOut) });
+  })
+  .post("/templates", BILLING_MANAGERS, async (c) => {
+    const body = await parseJson(c, TemplateBody);
+    const actor = c.get("user");
+    const id = newId();
+    const now = nowIso();
+    const statements = body.isDefault ? [clearDefault(c.env.DB, "invoice_templates")] : [];
+    statements.push(
+      c.env.DB.prepare("INSERT INTO invoice_templates (id, name, layout, title, options, is_default, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").bind(
+        id,
+        body.name,
+        body.layout,
+        body.title,
+        JSON.stringify(body.options),
+        body.isDefault ? 1 : 0,
+        now,
+        now,
+      ),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.template_added", objectType: "invoice_template", objectId: id, detail: { name: body.name } }),
+    );
+    await c.env.DB.batch(statements);
+    return c.json({ id }, 201);
+  })
+  .patch("/templates/:id", BILLING_MANAGERS, async (c) => {
+    const body = await parseJson(c, TemplateBody.partial());
+    const id = c.req.param("id");
+    const actor = c.get("user");
+    const row = await c.env.DB.prepare("SELECT id, name, layout, title, options, is_default FROM invoice_templates WHERE id = ? AND archived_at IS NULL").bind(id).first<TemplateRow>();
+    if (!row) throw notFound();
+    const next = { ...templateOut(row), ...body };
+    const statements = body.isDefault ? [clearDefault(c.env.DB, "invoice_templates")] : [];
+    statements.push(
+      c.env.DB.prepare("UPDATE invoice_templates SET name = ?, layout = ?, title = ?, options = ?, is_default = ?, updated_at = ? WHERE id = ?").bind(
+        next.name,
+        next.layout,
+        next.title,
+        JSON.stringify(next.options),
+        next.isDefault ? 1 : 0,
+        nowIso(),
+        id,
+      ),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.template_updated", objectType: "invoice_template", objectId: id, detail: { fields: Object.keys(body) } }),
+    );
+    await c.env.DB.batch(statements);
+    return c.json({ ok: true });
+  })
+  .delete("/templates/:id", BILLING_MANAGERS, async (c) => {
+    const id = c.req.param("id");
+    const actor = c.get("user");
+    const row = await c.env.DB.prepare("SELECT is_default FROM invoice_templates WHERE id = ? AND archived_at IS NULL").bind(id).first<{ is_default: number }>();
+    if (!row) throw notFound();
+    if (row.is_default === 1) throw new AppError(409, "default_template", "Make another template the default first.");
+    await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE invoice_templates SET archived_at = ? WHERE id = ?").bind(nowIso(), id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.template_removed", objectType: "invoice_template", objectId: id }),
+    ]);
+    return c.json({ ok: true });
+  });
+
+export { IMAGE_SLOTS };

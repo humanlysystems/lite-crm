@@ -4,7 +4,7 @@ import { type Column, RecordList } from "../../components/RecordList";
 import { type Contact, contactName } from "../../lib/crm";
 import { personLabel } from "../../lib/directory";
 import { navigate } from "../../lib/router";
-import type { SessionUser } from "../../lib/types";
+import { canWriteCrm, type SessionUser } from "../../lib/types";
 import { usePaged } from "../../lib/use-paged";
 import { ContactForm } from "./ContactForm";
 import { ContactPanel } from "./ContactPanel";
@@ -29,7 +29,7 @@ export function ContactsView({ me, selectedId }: { me: SessionUser; selectedId: 
   const [creating, setCreating] = useState(false);
   const list = usePaged<Contact>("/api/contacts", "contacts");
   const close = useCallback(() => navigate("/contacts"), []);
-  const canWrite = me.role !== "viewer";
+  const canWrite = canWriteCrm(me.role);
 
   return (
     <>

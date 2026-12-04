@@ -6,6 +6,8 @@ import { initials } from "../lib/initials";
 import { ROLE_LABEL, type Me } from "../lib/types";
 import { CompanyNameDialog } from "./CompanyNameDialog";
 import { ReportsView } from "./ReportsView";
+import { InvoicePage } from "./invoices/InvoicePage";
+import { InvoicesView } from "./invoices/InvoicesView";
 import { TasksView } from "./TasksView";
 import { DealPage } from "./deals/DealPage";
 import { PipelineView } from "./deals/PipelineView";
@@ -24,7 +26,7 @@ interface NavItem {
   empty: string;
 }
 
-// Groups separated by a gap, as in the mock. Approvals arrives with invoices (Plan 9) and only for approvers.
+// Groups separated by a gap, as in the mock. Plan 9b: Approvals joins the money group, for approvers only.
 const NAV_GROUPS: NavItem[][] = [
   [
     { path: "/leads", label: "Leads", icon: "inbox", empty: "Leads from your website forms, API and email will show here." },
@@ -35,7 +37,10 @@ const NAV_GROUPS: NavItem[][] = [
     { path: "/contacts", label: "Contacts", icon: "person", empty: "People at the companies you work with will show here." },
     { path: "/companies", label: "Companies", icon: "building", empty: "The companies you sell to will show here." },
   ],
-  [{ path: "/reports", label: "Reports", icon: "chart", empty: "" }],
+  [
+    { path: "/invoices", label: "Invoices", icon: "receipt", empty: "" },
+    { path: "/reports", label: "Reports", icon: "chart", empty: "" },
+  ],
 ];
 const ALL_ITEMS = NAV_GROUPS.flat();
 const TAB_PATHS = ["/leads", "/pipeline", "/tasks", "/contacts"];
@@ -71,6 +76,8 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
   if (current(path, "/settings")) view = <Settings me={me} path={path} onCompanySaved={onCompanySaved} />;
   else if (current(path, "/tasks")) view = <TasksView me={user} />;
   else if (current(path, "/reports")) view = <ReportsView />;
+  else if (under(path, "/invoices") && recordId(path)) view = <InvoicePage key={recordId(path)} me={me} id={recordId(path)!} />;
+  else if (current(path, "/invoices")) view = <InvoicesView canExport={user.role !== "viewer"} />;
   else if (current(path, "/leads")) view = <LeadsView me={user} selectedId={recordId(path)} />;
   else if (current(path, "/contacts")) view = <ContactsView me={user} selectedId={recordId(path)} />;
   else if (current(path, "/companies")) view = <CompaniesView me={user} selectedId={recordId(path)} />;
@@ -150,7 +157,7 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
             </Link>
           );
         })}
-        <button type="button" onClick={() => setMoreOpen(true)} aria-current={current(path, "/companies") ?? current(path, "/reports") ?? current(path, "/settings")}>
+        <button type="button" onClick={() => setMoreOpen(true)} aria-current={current(path, "/companies") ?? current(path, "/invoices") ?? current(path, "/reports") ?? current(path, "/settings")}>
           <Icon name="dots" />
           More
         </button>
@@ -172,6 +179,10 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
           <Link to="/companies" onClick={() => setMoreOpen(false)}>
             <Icon name="building" />
             Companies
+          </Link>
+          <Link to="/invoices" onClick={() => setMoreOpen(false)}>
+            <Icon name="receipt" />
+            Invoices
           </Link>
           <Link to="/reports" onClick={() => setMoreOpen(false)}>
             <Icon name="chart" />

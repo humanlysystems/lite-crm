@@ -10,11 +10,26 @@ import { nowIso } from "../lib/time";
 import { parseJson } from "../lib/validate";
 import type { AppEnv } from "../types";
 
-const RoleSchema = z.enum(["admin", "manager", "sales", "viewer"]);
+const RoleSchema = z.enum(["admin", "manager", "sales", "accounts", "viewer"]);
 const InviteBody = z.object({ email: z.email().max(254), name: z.string().max(120), role: RoleSchema });
+// Permissions an Admin grants on top of any role (design §4). Approvals and the company seal are not tied to a
+// role: an accountant may hold Viewer or Accounts and still approve invoices.
+const PERMISSION_COLUMNS = {
+  canApproveInvoices: "can_approve_invoices",
+  canApproveDocuments: "can_approve_documents",
+  canApplySeal: "can_apply_seal",
+} as const;
+type PermissionKey = keyof typeof PERMISSION_COLUMNS;
+
 const UpdateBody = z
-  .object({ role: RoleSchema.optional(), active: z.boolean().optional() })
-  .refine((b) => b.role !== undefined || b.active !== undefined);
+  .object({
+    role: RoleSchema.optional(),
+    active: z.boolean().optional(),
+    canApproveInvoices: z.boolean().optional(),
+    canApproveDocuments: z.boolean().optional(),
+    canApplySeal: z.boolean().optional(),
+  })
+  .refine((b) => Object.values(b).some((v) => v !== undefined));
 
 interface UserRow {
   id: string;
@@ -22,6 +37,9 @@ interface UserRow {
   name: string;
   role: string;
   active: number;
+  can_approve_invoices: number;
+  can_approve_documents: number;
+  can_apply_seal: number;
 }
 
 const lastAdminError = () => new AppError(409, "last_admin", "Keep at least one active Admin. Make someone else Admin first.");
@@ -31,11 +49,23 @@ const lastAdminError = () => new AppError(409, "last_admin", "Keep at least one 
  * itself re-checks that another active admin exists, so two admins demoting each other at the same
  * moment cannot leave zero admins (a separate read-then-write check would race).
  */
-function updateUserStatement(db: D1Database, id: string, role: string, active: number, at: string, actorId: string, removesAdmin: boolean) {
+function updateUserStatement(
+  db: D1Database,
+  id: string,
+  change: { role: string; active: number; permissions: Record<PermissionKey, number> },
+  at: string,
+  actorId: string,
+  removesAdmin: boolean,
+) {
   const guard = removesAdmin ? " AND EXISTS (SELECT 1 FROM users other WHERE other.role = 'admin' AND other.active = 1 AND other.id != ?5)" : "";
+  const p = change.permissions;
   return db
-    .prepare(`UPDATE users SET role = ?1, active = ?2, updated_at = ?3, updated_by = ?4 WHERE id = ?5${guard}`)
-    .bind(role, active, at, actorId, id);
+    .prepare(
+      `UPDATE users SET role = ?1, active = ?2, updated_at = ?3, updated_by = ?4,
+              can_approve_invoices = ?6, can_approve_documents = ?7, can_apply_seal = ?8
+        WHERE id = ?5${guard}`,
+    )
+    .bind(change.role, change.active, at, actorId, id, p.canApproveInvoices, p.canApproveDocuments, p.canApplySeal);
 }
 
 // The follow-up writes below run in the same batch as the guarded UPDATE, but must only take effect if
@@ -63,7 +93,8 @@ export const userRoutes = new Hono<AppEnv>()
 
   .get("/", async (c) => {
     const { results } = await c.env.DB.prepare(
-      `SELECT u.id, u.email, u.name, u.role, u.active, COUNT(p.id) AS passkeys
+      `SELECT u.id, u.email, u.name, u.role, u.active, COUNT(p.id) AS passkeys,
+              u.can_approve_invoices AS canApproveInvoices, u.can_approve_documents AS canApproveDocuments, u.can_apply_seal AS canApplySeal
          FROM users u LEFT JOIN passkeys p ON p.user_id = u.id
         GROUP BY u.id ORDER BY u.created_at`,
     ).all();
@@ -94,7 +125,11 @@ export const userRoutes = new Hono<AppEnv>()
     const body = await parseJson(c, UpdateBody);
     const actor = c.get("user");
     const id = c.req.param("id");
-    const target = await c.env.DB.prepare("SELECT id, email, name, role, active FROM users WHERE id = ?").bind(id).first<UserRow>();
+    const target = await c.env.DB.prepare(
+      "SELECT id, email, name, role, active, can_approve_invoices, can_approve_documents, can_apply_seal FROM users WHERE id = ?",
+    )
+      .bind(id)
+      .first<UserRow>();
     if (!target) throw new AppError(404, "not_found", "Not found.");
 
     const role = body.role ?? target.role;
@@ -102,12 +137,34 @@ export const userRoutes = new Hono<AppEnv>()
     const removesAdmin = target.role === "admin" && target.active === 1 && (role !== "admin" || active === 0);
     const at = nowIso();
 
+    const permissions = Object.fromEntries(
+      (Object.keys(PERMISSION_COLUMNS) as PermissionKey[]).map((key) => {
+        const requested = body[key];
+        return [key, requested === undefined ? target[PERMISSION_COLUMNS[key]] : requested ? 1 : 0];
+      }),
+    ) as Record<PermissionKey, number>;
+
     const statements = [
-      updateUserStatement(c.env.DB, id, role, active, at, actor.id, removesAdmin),
-      auditIfApplied(c.env.DB, id, at, actor.id, { role, active: active === 1 }),
+      updateUserStatement(c.env.DB, id, { role, active, permissions }, at, actor.id, removesAdmin),
+      auditIfApplied(c.env.DB, id, at, actor.id, {
+        role,
+        active: active === 1,
+        ...Object.fromEntries(Object.entries(permissions).map(([k, v]) => [k, v === 1])),
+      }),
     ];
     if (active === 0) statements.push(revokeSessionsIfApplied(c.env.DB, id, at, actor.id));
     const [update] = await c.env.DB.batch(statements);
     if (update!.meta.changes === 0) throw removesAdmin ? lastAdminError() : new AppError(404, "not_found", "Not found.");
-    return c.json({ user: { ...target, role, active } });
+    return c.json({
+      user: {
+        id: target.id,
+        email: target.email,
+        name: target.name,
+        role,
+        active,
+        canApproveInvoices: permissions.canApproveInvoices,
+        canApproveDocuments: permissions.canApproveDocuments,
+        canApplySeal: permissions.canApplySeal,
+      },
+    });
   });

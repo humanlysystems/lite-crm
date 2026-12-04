@@ -1,6 +1,15 @@
-export type Role = "admin" | "manager" | "sales" | "viewer";
+export type Role = "admin" | "manager" | "sales" | "accounts" | "viewer";
 
-export const ROLE_LABEL: Record<Role, string> = { admin: "Admin", manager: "Manager", sales: "Sales", viewer: "Viewer" };
+export const ROLE_LABEL: Record<Role, string> = { admin: "Admin", manager: "Manager", sales: "Sales", accounts: "Accounts", viewer: "Viewer" };
+
+/** Who may create and change leads, contacts, companies, deals and tasks. Accounts and Viewers read them. */
+export const canWriteCrm = (role: Role) => role === "admin" || role === "manager" || role === "sales";
+
+/** Who may create, send and mark invoices paid (design §4). */
+export const canWriteInvoices = (role: Role) => role !== "viewer";
+
+/** Who manages tax rates, bank accounts, payment links, invoice templates and numbering. */
+export const canManageBilling = (role: Role) => role === "admin" || role === "accounts";
 
 export interface SessionUser {
   id: string;
@@ -17,4 +26,6 @@ export interface Me {
   viewCurrency: string;
   ownViewCurrency: string | null;
   notifyEmail: boolean;
+  /** Granted by an Admin on top of the role (design §4). */
+  permissions: { approveInvoices: boolean; approveDocuments: boolean; applySeal: boolean };
 }

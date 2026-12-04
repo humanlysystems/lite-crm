@@ -10,7 +10,7 @@ export function sql(statement: string): void {
 
 const q = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
-export function seedUser(role: "admin" | "manager" | "sales" | "viewer", name = "Test Person"): { id: string; email: string } {
+export function seedUser(role: "admin" | "manager" | "sales" | "viewer" | "accounts", name = "Test Person"): { id: string; email: string } {
   const id = randomUUID();
   const email = `e2e-${id.slice(0, 8)}@acme.example`;
   const now = new Date().toISOString();

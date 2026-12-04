@@ -1,0 +1,317 @@
+import { AppError } from "../lib/errors";
+import { COMPANY_NAME_KEY, getSetting } from "../settings-repo";
+import { type BusinessProfile, getBusinessProfile, sellerName } from "./billing-settings";
+import { dataUrl } from "./images";
+import type { BankAccountBlock, InvoiceView, PartyBlock } from "./render";
+import { type TemplateLayout, type TemplateOptions, parseTemplateOptions } from "./templates";
+import { type LineAmounts, type TaxAmount, type TaxRateRef, invoiceTotals, lineAmounts } from "./totals";
+
+export type InvoiceStatus = "draft" | "awaiting_approval" | "sent" | "paid" | "void";
+
+export interface InvoiceRow {
+  id: string;
+  kind: "invoice" | "credit_note";
+  number: string | null;
+  status: InvoiceStatus;
+  template_id: string;
+  deal_id: string | null;
+  company_id: string | null;
+  contact_id: string | null;
+  credits_invoice_id: string | null;
+  currency: string;
+  issue_date: string;
+  due_date: string;
+  bill_to: string;
+  payment_methods: string;
+  notes: string;
+  snapshot: string | null;
+  subtotal_minor: number;
+  tax_minor: number;
+  total_minor: number;
+  taxes: string;
+  delivery_status: "pending" | "sent" | "failed" | null;
+  delivery_error: string;
+  view_token_hash: string | null;
+  sent_at: string | null;
+  paid_at: string | null;
+  paid_note: string;
+  voided_at: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  created_by: string | null;
+}
+
+export interface LineRow {
+  id: string;
+  position: number;
+  description: string;
+  quantity_milli: number;
+  unit_price_minor: number;
+  tax_rate_ids: string;
+  taxes: string;
+  subtotal_minor: number;
+  tax_minor: number;
+  total_minor: number;
+}
+
+export interface BillTo {
+  name: string;
+  contactName: string;
+  email: string;
+  address: string;
+  taxIds: { label: string; value: string }[];
+}
+
+export interface PaymentMethodChoice {
+  bankAccountIds: string[];
+  paymentLinkIds: string[];
+}
+
+/** What Send freezes. A sent invoice is drawn from this alone, never from live settings. */
+export interface InvoiceSnapshot {
+  seller: InvoiceView["seller"];
+  billTo: PartyBlock;
+  paymentMethods: InvoiceView["paymentMethods"];
+  template: { name: string; layout: TemplateLayout; title: string; options: TemplateOptions };
+  creditsNumber: string | null;
+}
+
+export const notFound = () => new AppError(404, "not_found", "Not found.");
+
+/** "Today" for issue and due dates, in UTC. Plan 9b may use the workspace time zone; UTC is unambiguous. */
+export const todayIso = (now = new Date()) => now.toISOString().slice(0, 10);
+export function addDays(isoDay: string, days: number): string {
+  const d = new Date(`${isoDay}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+export async function loadInvoice(db: D1Database, id: string): Promise<InvoiceRow> {
+  const row = await db.prepare("SELECT * FROM invoices WHERE id = ?").bind(id).first<InvoiceRow>();
+  if (!row) throw notFound();
+  return row;
+}
+
+export async function loadLines(db: D1Database, invoiceId: string): Promise<LineRow[]> {
+  const { results } = await db.prepare("SELECT * FROM invoice_lines WHERE invoice_id = ? ORDER BY position").bind(invoiceId).all<LineRow>();
+  return results;
+}
+
+/** Live tax rates by id, archived ones included: a draft may still carry a rate archived since. */
+export async function taxRatesById(db: D1Database, ids: string[]): Promise<Map<string, TaxRateRef>> {
+  if (ids.length === 0) return new Map();
+  const unique = [...new Set(ids)];
+  const { results } = await db
+    .prepare(`SELECT id, name, rate_bp FROM tax_rates WHERE id IN (${unique.map(() => "?").join(", ")})`)
+    .bind(...unique)
+    .all<{ id: string; name: string; rate_bp: number }>();
+  return new Map(results.map((r) => [r.id, { id: r.id, name: r.name, rateBp: r.rate_bp }]));
+}
+
+export interface LineInput {
+  description: string;
+  quantityMilli: number;
+  unitPriceMinor: number;
+  taxRateIds: string[];
+}
+
+/**
+ * Statements that replace a draft's lines and its totals with amounts worked out from current tax rates.
+ * `onlyIf` (SQL plus binds) makes every statement conditional, so they apply only when the batch's guarded
+ * draft update did (D1 has no IF inside a batch).
+ */
+export async function replaceLinesStatements(
+  db: D1Database,
+  invoiceId: string,
+  input: LineInput[],
+  onlyIf: { sql: string; binds: unknown[] } = { sql: "1 = 1", binds: [] },
+): Promise<D1PreparedStatement[]> {
+  const rates = await taxRatesById(db, input.flatMap((l) => l.taxRateIds));
+  for (const id of input.flatMap((l) => l.taxRateIds)) {
+    if (!rates.has(id)) throw new AppError(400, "unknown_tax_rate", "One of the tax rates no longer exists. Pick another.");
+  }
+  const amounts: LineAmounts[] = input.map((l) => lineAmounts({ ...l, rates: l.taxRateIds.map((id) => rates.get(id)!) }));
+  const totals = invoiceTotals(amounts);
+  const statements = [db.prepare(`DELETE FROM invoice_lines WHERE invoice_id = ? AND ${onlyIf.sql}`).bind(invoiceId, ...onlyIf.binds)];
+  input.forEach((l, i) => {
+    const a = amounts[i]!;
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, subtotal_minor, tax_minor, total_minor)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${onlyIf.sql}`,
+        )
+        .bind(
+          `${invoiceId}-${i + 1}`,
+          invoiceId,
+          i + 1,
+          l.description,
+          l.quantityMilli,
+          l.unitPriceMinor,
+          JSON.stringify(l.taxRateIds),
+          JSON.stringify(a.taxes),
+          a.subtotalMinor,
+          a.taxMinor,
+          a.totalMinor,
+          ...onlyIf.binds,
+        ),
+    );
+  });
+  statements.push(
+    db
+      .prepare(`UPDATE invoices SET subtotal_minor = ?, tax_minor = ?, total_minor = ?, taxes = ? WHERE id = ? AND ${onlyIf.sql}`)
+      .bind(totals.subtotalMinor, totals.taxMinor, totals.totalMinor, JSON.stringify(totals.taxes), invoiceId, ...onlyIf.binds),
+  );
+  return statements;
+}
+
+async function imageDataUrl(files: R2Bucket, key: string | null): Promise<string | null> {
+  if (!key) return null;
+  const object = await files.get(key);
+  return object ? dataUrl(object.httpMetadata?.contentType ?? "image/png", await object.arrayBuffer()) : null;
+}
+
+async function sellerBlock(env: Env, profile: BusinessProfile): Promise<InvoiceSnapshot["seller"]> {
+  const [companyName, taxIds, logo, icon] = await Promise.all([
+    getSetting(env.DB, COMPANY_NAME_KEY),
+    env.DB.prepare("SELECT label, value FROM tax_ids WHERE owner_type = 'business' AND show_on_invoice = 1 ORDER BY position").all<{ label: string; value: string }>(),
+    imageDataUrl(env.FILES, profile.logoKey),
+    imageDataUrl(env.FILES, profile.iconKey),
+  ]);
+  return {
+    name: sellerName(profile, companyName),
+    legalName: profile.legalName,
+    email: profile.billingEmail,
+    phone: profile.phone,
+    website: profile.website,
+    address: profile.address,
+    country: profile.country,
+    taxIds: taxIds.results,
+    logo,
+    icon,
+  };
+}
+
+async function paymentBlock(db: D1Database, choice: PaymentMethodChoice): Promise<InvoiceSnapshot["paymentMethods"]> {
+  const pick = async <T>(table: string, ids: string[], columns: string): Promise<T[]> => {
+    if (ids.length === 0) return [];
+    const { results } = await db
+      .prepare(`SELECT ${columns} FROM ${table} WHERE id IN (${ids.map(() => "?").join(", ")}) AND archived_at IS NULL`)
+      .bind(...ids)
+      .all<T>();
+    return results;
+  };
+  const bankAccounts = await pick<BankAccountBlock>(
+    "bank_accounts",
+    choice.bankAccountIds,
+    "label, holder, bank_name AS bankName, bank_address AS bankAddress, iban, swift, account_number AS accountNumber, routing_code AS routingCode",
+  );
+  const paymentLinks = await pick<{ name: string; url: string }>("payment_links", choice.paymentLinkIds, "name, url");
+  return { bankAccounts, paymentLinks };
+}
+
+export async function templateFor(db: D1Database, id: string): Promise<InvoiceSnapshot["template"]> {
+  const row = await db.prepare("SELECT name, layout, title, options FROM invoice_templates WHERE id = ?").bind(id).first<{ name: string; layout: TemplateLayout; title: string; options: string }>();
+  if (!row) throw new AppError(400, "unknown_template", "That template no longer exists. Pick another.");
+  return { name: row.name, layout: row.layout, title: row.title, options: parseTemplateOptions(row.options) };
+}
+
+/** Everything Send freezes, built from today's settings. Also what a draft preview shows. */
+export async function buildSnapshot(env: Env, invoice: InvoiceRow): Promise<InvoiceSnapshot> {
+  const billTo = JSON.parse(invoice.bill_to) as BillTo;
+  const [seller, paymentMethods, template, credited] = await Promise.all([
+    getBusinessProfile(env.DB).then((p) => sellerBlock(env, p)),
+    paymentBlock(env.DB, JSON.parse(invoice.payment_methods) as PaymentMethodChoice),
+    templateFor(env.DB, invoice.template_id),
+    invoice.credits_invoice_id ? env.DB.prepare("SELECT number FROM invoices WHERE id = ?").bind(invoice.credits_invoice_id).first<{ number: string | null }>() : null,
+  ]);
+  return {
+    seller,
+    billTo: { name: billTo.name, contactName: billTo.contactName, email: billTo.email, address: billTo.address, taxIds: billTo.taxIds },
+    paymentMethods,
+    template,
+    creditsNumber: credited?.number ?? null,
+  };
+}
+
+/** The HTML view of an invoice: from its frozen snapshot once sent, from live settings while a draft. */
+export async function invoiceView(env: Env, invoice: InvoiceRow, lineRows: LineRow[]): Promise<InvoiceView> {
+  const snapshot = invoice.snapshot ? (JSON.parse(invoice.snapshot) as InvoiceSnapshot) : await buildSnapshot(env, invoice);
+  return {
+    kind: invoice.kind,
+    number: invoice.number,
+    status: invoice.status,
+    issueDate: invoice.issue_date,
+    dueDate: invoice.due_date,
+    currency: invoice.currency,
+    seller: snapshot.seller,
+    billTo: snapshot.billTo,
+    lines: lineRows.map((l) => ({
+      description: l.description,
+      quantityMilli: l.quantity_milli,
+      unitPriceMinor: l.unit_price_minor,
+      taxes: JSON.parse(l.taxes) as TaxAmount[],
+      subtotalMinor: l.subtotal_minor,
+    })),
+    subtotalMinor: invoice.subtotal_minor,
+    taxes: JSON.parse(invoice.taxes) as TaxAmount[],
+    totalMinor: invoice.total_minor,
+    notes: invoice.notes,
+    paymentMethods: snapshot.paymentMethods,
+    template: snapshot.template,
+    creditsNumber: snapshot.creditsNumber,
+    paidAt: invoice.paid_at,
+  };
+}
+
+/** Overdue is derived, never stored (design §7). */
+export const isOverdue = (row: Pick<InvoiceRow, "kind" | "status" | "due_date">, today = todayIso()) =>
+  row.kind === "invoice" && row.status === "sent" && row.due_date < today;
+
+export function invoiceJson(row: InvoiceRow, lineRows: LineRow[] | null, related: { dealName?: string | null; creditsNumber?: string | null; creditedBy?: { id: string; number: string | null } | null } = {}) {
+  return {
+    id: row.id,
+    kind: row.kind,
+    number: row.number,
+    status: row.status,
+    overdue: isOverdue(row),
+    templateId: row.template_id,
+    deal: row.deal_id ? { id: row.deal_id, name: related.dealName ?? "" } : null,
+    companyId: row.company_id,
+    contactId: row.contact_id,
+    credits: row.credits_invoice_id ? { id: row.credits_invoice_id, number: related.creditsNumber ?? null } : null,
+    creditedBy: related.creditedBy ?? null,
+    currency: row.currency,
+    issueDate: row.issue_date,
+    dueDate: row.due_date,
+    billTo: JSON.parse(row.bill_to) as BillTo,
+    paymentMethods: JSON.parse(row.payment_methods) as PaymentMethodChoice,
+    notes: row.notes,
+    lines:
+      lineRows?.map((l) => ({
+        id: l.id,
+        description: l.description,
+        quantityMilli: l.quantity_milli,
+        unitPriceMinor: l.unit_price_minor,
+        taxRateIds: JSON.parse(l.tax_rate_ids) as string[],
+        taxes: JSON.parse(l.taxes) as TaxAmount[],
+        subtotalMinor: l.subtotal_minor,
+        taxMinor: l.tax_minor,
+        totalMinor: l.total_minor,
+      })) ?? undefined,
+    subtotalMinor: row.subtotal_minor,
+    taxMinor: row.tax_minor,
+    totalMinor: row.total_minor,
+    taxes: JSON.parse(row.taxes) as TaxAmount[],
+    deliveryStatus: row.delivery_status,
+    deliveryError: row.delivery_error,
+    hasViewLink: row.view_token_hash !== null,
+    sentAt: row.sent_at,
+    paidAt: row.paid_at,
+    paidNote: row.paid_note,
+    voidedAt: row.voided_at,
+    version: row.version,
+    createdAt: row.created_at,
+  };
+}

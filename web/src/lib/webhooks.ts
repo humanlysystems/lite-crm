@@ -1,6 +1,6 @@
 // Shapes the Worker's outgoing webhook routes return (src/routes/webhooks.ts). Kept by hand.
 
-export type WebhookEvent = "lead.created" | "lead.converted" | "deal.created" | "deal.stage_changed" | "deal.won" | "deal.lost";
+export type WebhookEvent = "lead.created" | "lead.converted" | "deal.created" | "deal.stage_changed" | "deal.won" | "deal.lost" | "invoice.sent" | "invoice.paid";
 
 /** What each event means to the person choosing it. Order is the order shown. */
 export const EVENT_LABEL: Record<WebhookEvent, string> = {
@@ -10,6 +10,8 @@ export const EVENT_LABEL: Record<WebhookEvent, string> = {
   "deal.stage_changed": "A deal moves stage",
   "deal.won": "A deal is won",
   "deal.lost": "A deal is lost",
+  "invoice.sent": "An invoice is sent",
+  "invoice.paid": "An invoice is paid",
 };
 export const WEBHOOK_EVENTS = Object.keys(EVENT_LABEL) as WebhookEvent[];
 
