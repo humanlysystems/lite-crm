@@ -1,0 +1,193 @@
+import { type CSSProperties, type FormEvent, useCallback, useEffect, useState } from "react";
+import { Icon } from "../../components/Icon";
+import { Sheet } from "../../components/Sheet";
+import { api } from "../../lib/api";
+import { errorMessage } from "../../lib/errors";
+import { ROLE_LABEL, type Me, type Role } from "../../lib/types";
+import { initials } from "../../lib/initials";
+
+interface Person {
+  id: string;
+  email: string;
+  name: string;
+  role: Role;
+  active: number;
+  passkeys: number;
+}
+
+const ROLES: Role[] = ["admin", "sales", "viewer"];
+const ROLE_HELP: Record<Role, string> = {
+  admin: "Everything, including people, settings and the audit log.",
+  sales: "Works leads and deals.",
+  viewer: "Reads everything, changes nothing.",
+};
+
+function signInNote(p: Person): string {
+  if (!p.active) return "Deactivated";
+  if (p.passkeys === 0) return "Email link only";
+  return p.passkeys === 1 ? "1 passkey" : `${p.passkeys} passkeys`;
+}
+
+export function PeoplePane({ me }: { me: Me }) {
+  const [people, setPeople] = useState<Person[] | null>(null);
+  const [error, setError] = useState("");
+  const [inviting, setInviting] = useState(false);
+  const [invite, setInvite] = useState({ email: "", name: "", role: "sales" as Role });
+  const [deactivating, setDeactivating] = useState<Person | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setPeople((await api<{ users: Person[] }>("GET", "/api/users")).users);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function run(action: () => Promise<unknown>) {
+    setError("");
+    try {
+      await action();
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+    // Reload either way, so a refused change (e.g. the last Admin) snaps back to what the server holds.
+    await load();
+  }
+
+  function sendInvite(event: FormEvent) {
+    event.preventDefault();
+    setInviting(false);
+    void run(() => api("POST", "/api/users", invite));
+    setInvite({ email: "", name: "", role: "sales" });
+  }
+
+  const label = (p: Person) => p.name || p.email;
+
+  return (
+    <div className="pane">
+      <div className="pane-head">
+        <h3>People</h3>
+        <button className="btn primary" type="button" onClick={() => setInviting(true)}>
+          <Icon name="plus" />
+          Invite person
+        </button>
+      </div>
+      <p>Only people on this list can sign in. An invite emails a link that works once, for 3 days.</p>
+      {error && (
+        <p className="err" role="alert" style={{ marginTop: -12, marginBottom: 12 }}>
+          {error}
+        </p>
+      )}
+      <div className="list">
+        {people?.map((p) => (
+          <div className="item" key={p.id}>
+            <span className="avatar lg" style={{ "--bgc": p.active ? "#2F86FF" : "#8A93A3" } as CSSProperties}>
+              {initials(p.name, p.email)}
+            </span>
+            <span className="grow">
+              <b>
+                {label(p)}
+                {p.id === me.user.id ? " (you)" : ""}
+              </b>
+              <span>{p.email}</span>
+            </span>
+            <span className="pill">{signInNote(p)}</span>
+            <select
+              className="inline"
+              aria-label={`Role for ${label(p)}`}
+              value={p.role}
+              onChange={(e) => void run(() => api("PATCH", `/api/users/${p.id}`, { role: e.target.value }))}
+            >
+              {ROLES.map((r) => (
+                <option key={r} value={r}>
+                  {ROLE_LABEL[r]}
+                </option>
+              ))}
+            </select>
+            {p.active ? (
+              <button className="btn quiet" type="button" onClick={() => setDeactivating(p)}>
+                Deactivate
+              </button>
+            ) : (
+              <button className="btn quiet" type="button" onClick={() => void run(() => api("PATCH", `/api/users/${p.id}`, { active: true }))}>
+                Reactivate
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <p className="section-title">What each role can do</p>
+      <div className="list">
+        {ROLES.map((r) => (
+          <div className="item" key={r}>
+            <span className="grow">
+              <b>{ROLE_LABEL[r]}</b>
+              <span>{ROLE_HELP[r]}</span>
+            </span>
+          </div>
+        ))}
+      </div>
+
+      <Sheet open={inviting} title="Invite person" sub="They get an email with a sign-in link." onClose={() => setInviting(false)}>
+        <form onSubmit={sendInvite}>
+          <label className="dlg-field">
+            Email
+            <input type="email" value={invite.email} onChange={(e) => setInvite({ ...invite, email: e.target.value })} required maxLength={254} autoFocus />
+          </label>
+          <label className="dlg-field">
+            Name
+            <input value={invite.name} onChange={(e) => setInvite({ ...invite, name: e.target.value })} maxLength={120} />
+          </label>
+          <div className="dlg-field">
+            {/* Label by id, not by wrapping: a wrapped <select> gets its option texts added to its accessible name. */}
+            <label htmlFor="invite-role">Role</label>
+            <select id="invite-role" value={invite.role} onChange={(e) => setInvite({ ...invite, role: e.target.value as Role })}>
+              {ROLES.map((r) => (
+                <option key={r} value={r}>
+                  {ROLE_LABEL[r]}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="dlg-actions">
+            <button className="btn" type="button" onClick={() => setInviting(false)}>
+              Cancel
+            </button>
+            <button className="btn primary" type="submit">
+              Send invite
+            </button>
+          </div>
+        </form>
+      </Sheet>
+
+      <Sheet
+        open={deactivating !== null}
+        title={`Deactivate ${deactivating ? label(deactivating) : ""}?`}
+        sub="They're signed out everywhere and can't sign in until you reactivate them. Their records stay."
+        onClose={() => setDeactivating(null)}
+      >
+        <div className="dlg-actions">
+          <button className="btn" type="button" onClick={() => setDeactivating(null)}>
+            Cancel
+          </button>
+          <button
+            className="btn danger"
+            type="button"
+            onClick={() => {
+              const target = deactivating!;
+              setDeactivating(null);
+              void run(() => api("PATCH", `/api/users/${target.id}`, { active: false }));
+            }}
+          >
+            Deactivate {deactivating ? label(deactivating) : ""}
+          </button>
+        </div>
+      </Sheet>
+    </div>
+  );
+}
