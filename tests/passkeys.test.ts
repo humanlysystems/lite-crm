@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { call, seedUser, signIn, testEnv } from "./helpers";
+import { BOT_OK, call, seedUser, signIn, testEnv } from "./helpers";
 
 interface OptionsBody {
   challengeId: string;
@@ -11,15 +11,15 @@ describe("passkey sign-in options", () => {
     const { env } = testEnv();
     const u = await seedUser(env);
     await env.DB.prepare("INSERT INTO passkeys (id, user_id, public_key, created_at) VALUES ('cred-real', ?, x'00', 'now')").bind(u.id).run();
-    const body = await (await call(env, "POST", "/api/auth/passkey/options", { body: { email: u.email } })).json<OptionsBody>();
+    const body = await (await call(env, "POST", "/api/auth/passkey/options", { body: { email: u.email, ...BOT_OK } })).json<OptionsBody>();
     expect(body.challengeId).toBeTruthy();
     expect(body.options.allowCredentials?.map((c) => c.id)).toEqual(["cred-real"]);
   });
 
   it("gives an unknown email one stable fake credential, same shape as a real user", async () => {
     const { env } = testEnv();
-    const a = await (await call(env, "POST", "/api/auth/passkey/options", { body: { email: "ghost@acme.example" } })).json<OptionsBody>();
-    const b = await (await call(env, "POST", "/api/auth/passkey/options", { body: { email: "ghost@acme.example" } })).json<OptionsBody>();
+    const a = await (await call(env, "POST", "/api/auth/passkey/options", { body: { email: "ghost@acme.example", ...BOT_OK } })).json<OptionsBody>();
+    const b = await (await call(env, "POST", "/api/auth/passkey/options", { body: { email: "ghost@acme.example", ...BOT_OK } })).json<OptionsBody>();
     expect(a.options.allowCredentials).toHaveLength(1);
     expect(a.options.allowCredentials?.[0]?.id).toBe(b.options.allowCredentials?.[0]?.id);
   });
@@ -33,7 +33,7 @@ describe("passkey sign-in options", () => {
   it("a challenge can be used only once", async () => {
     const { env } = testEnv();
     const u = await seedUser(env);
-    const { challengeId } = await (await call(env, "POST", "/api/auth/passkey/options", { body: { email: u.email } })).json<OptionsBody>();
+    const { challengeId } = await (await call(env, "POST", "/api/auth/passkey/options", { body: { email: u.email, ...BOT_OK } })).json<OptionsBody>();
     await call(env, "POST", "/api/auth/passkey/verify", { body: { challengeId, response: { id: "x" } } });
     const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM webauthn_challenges WHERE id = ?").bind(challengeId).first<{ n: number }>();
     expect(left!.n).toBe(0);

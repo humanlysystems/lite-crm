@@ -11,28 +11,32 @@ import {
   setSessionCookie,
 } from "../auth/sessions";
 import { passkeyHint } from "../auth/sign-in-hint";
+import { BotCheckedEmailBody, verifyTurnstile } from "../auth/turnstile";
 import { findActiveUserByEmail, findActiveUserById } from "../auth/users-repo";
 import { sendSignInEmail } from "../email/sign-in-email";
 import { AppError } from "../lib/errors";
 import { clientIp, enforceLimit } from "../lib/rate-limit";
 import { parseJson } from "../lib/validate";
+import { COMPANY_NAME_KEY, getSetting } from "../settings-repo";
 import type { AppEnv } from "../types";
 
-const EmailBody = z.object({ email: z.email().max(254) });
 const TokenBody = z.object({ token: z.string().min(20).max(100) });
 
 export const authRoutes = new Hono<AppEnv>()
   .post("/start", async (c) => {
-    const { email } = await parseJson(c, EmailBody);
+    const { email, turnstileToken } = await parseJson(c, BotCheckedEmailBody);
     await enforceLimit(c.env.AUTH_LIMITER, `start:ip:${clientIp(c)}`);
     await enforceLimit(c.env.AUTH_LIMITER, `start:email:${email.toLowerCase()}`);
+    // After the limits: they are cheaper and stop floods before any outbound call.
+    await verifyTurnstile(c.env.TURNSTILE_SECRET, turnstileToken, clientIp(c));
     return c.json({ passkey: await passkeyHint(c.env.DB, c.env.AUTH_SECRET, email) });
   })
 
   .post("/link", async (c) => {
-    const { email } = await parseJson(c, EmailBody);
+    const { email, turnstileToken } = await parseJson(c, BotCheckedEmailBody);
     await enforceLimit(c.env.AUTH_LIMITER, `link:ip:${clientIp(c)}`);
     await enforceLimit(c.env.AUTH_LIMITER, `link:email:${email.toLowerCase()}`);
+    await verifyTurnstile(c.env.TURNSTILE_SECRET, turnstileToken, clientIp(c));
     const user = await findActiveUserByEmail(c.env.DB, email);
     if (user) {
       const rawToken = await issueLoginToken(c.env.DB, user.id, SIGN_IN_LINK_MINUTES);
@@ -76,4 +80,6 @@ export const authRoutes = new Hono<AppEnv>()
     return c.json({ ok: true });
   });
 
-export const meRoutes = new Hono<AppEnv>().get("/", requireUser, (c) => c.json({ user: c.get("user") }));
+export const meRoutes = new Hono<AppEnv>().get("/", requireUser, async (c) =>
+  c.json({ user: c.get("user"), company: { name: await getSetting(c.env.DB, COMPANY_NAME_KEY) } }),
+);

@@ -1,0 +1,139 @@
+import { browserSupportsWebAuthn } from "@simplewebauthn/browser";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import { Icon } from "../components/Icon";
+import { SignInLayout } from "../components/SignInLayout";
+import { api } from "../lib/api";
+import { errorMessage } from "../lib/errors";
+import { signInWithPasskey } from "../lib/passkey";
+import { BotCheck } from "../lib/turnstile";
+
+type Step = { kind: "email" } | { kind: "choose"; passkey: boolean } | { kind: "sent" };
+
+export function SignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
+  const [email, setEmail] = useState("");
+  const [step, setStep] = useState<Step>({ kind: "email" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const botContainer = useRef<HTMLDivElement>(null);
+  const botCheck = useRef<BotCheck | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api<{ turnstileSiteKey: string }>("GET", "/api/public-config")
+      .then(({ turnstileSiteKey }) => {
+        if (!cancelled && botContainer.current) botCheck.current = new BotCheck(botContainer.current, turnstileSiteKey);
+      })
+      .catch((e: unknown) => setError(errorMessage(e)));
+    return () => {
+      cancelled = true;
+      botCheck.current?.dispose();
+    };
+  }, []);
+
+  /** Runs one bot-checked request; every request needs its own Turnstile token. */
+  async function withToken(run: (token: string) => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try {
+      if (!botCheck.current) throw new Error("bot_check");
+      await run(await botCheck.current.token());
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function submitEmail(event: FormEvent) {
+    event.preventDefault();
+    void withToken(async (turnstileToken) => {
+      const { passkey } = await api<{ passkey: boolean }>("POST", "/api/auth/start", { email, turnstileToken });
+      // Without WebAuthn in this browser the passkey button could never work, so it isn't offered.
+      setStep({ kind: "choose", passkey: passkey && browserSupportsWebAuthn() });
+    });
+  }
+
+  const sendLink = () =>
+    withToken(async (turnstileToken) => {
+      await api("POST", "/api/auth/link", { email, turnstileToken });
+      setStep({ kind: "sent" });
+    });
+
+  const usePasskey = () =>
+    withToken(async (turnstileToken) => {
+      await signInWithPasskey(email, turnstileToken);
+      await onSignedIn();
+    });
+
+  function startOver() {
+    setEmail("");
+    setError("");
+    setStep({ kind: "email" });
+  }
+
+  return (
+    <SignInLayout>
+      {step.kind === "sent" ? (
+        <div className="sent" aria-live="polite">
+          <div className="bubble">
+            <Icon name="mail" />
+          </div>
+          <h1>Check your email</h1>
+          <p className="lead" style={{ marginBottom: 20 }}>
+            We sent a sign-in link to <b style={{ color: "var(--ink)" }}>{email}</b>. Open it on this device.
+          </p>
+          <button className="btn quiet" type="button" onClick={startOver}>
+            Use a different email
+          </button>
+        </div>
+      ) : (
+        <div>
+          <h1>Sign in</h1>
+          <p className="lead">Use your work email.</p>
+          <form className="email-field" onSubmit={submitEmail}>
+            <label className="sr-only" htmlFor="email">
+              Work email
+            </label>
+            <input
+              id="email"
+              type="email"
+              inputMode="email"
+              autoComplete="username webauthn"
+              placeholder="name@company.com"
+              required
+              value={email}
+              onChange={(event) => {
+                setEmail(event.target.value);
+                // Options belong to the email they were fetched for; editing it asks again.
+                if (step.kind === "choose") setStep({ kind: "email" });
+              }}
+            />
+            <button className="go" type="submit" aria-label="Continue" disabled={busy}>
+              <Icon name="arrow" />
+            </button>
+          </form>
+          {step.kind === "choose" && (
+            <div className="choices">
+              {step.passkey && (
+                <button className="btn primary lg" type="button" onClick={() => void usePasskey()} disabled={busy}>
+                  <Icon name="key" />
+                  Sign in with passkey
+                </button>
+              )}
+              <button className={step.passkey ? "btn lg" : "btn primary lg"} type="button" onClick={() => void sendLink()} disabled={busy}>
+                Sign in
+              </button>
+              <p className="hint">Sign in emails you a link that works once, for 15 minutes.</p>
+            </div>
+          )}
+        </div>
+      )}
+      <div ref={botContainer} className="bot-check" />
+      {error && (
+        <p className="err" role="alert">
+          {error}
+        </p>
+      )}
+    </SignInLayout>
+  );
+}

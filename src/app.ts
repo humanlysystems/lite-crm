@@ -4,7 +4,10 @@ import { csrfGuard } from "./middleware/csrf";
 import { requestId } from "./middleware/request-id";
 import { authRoutes, meRoutes } from "./routes/auth";
 import { healthRoutes } from "./routes/health";
+import { legalRoutes } from "./routes/legal";
 import { passkeyManageRoutes, passkeySignInRoutes } from "./routes/passkeys";
+import { publicConfigRoutes } from "./routes/public-config";
+import { settingsRoutes } from "./routes/settings";
 import { userRoutes } from "./routes/users";
 import type { AppEnv } from "./types";
 
@@ -21,3 +24,6 @@ app.route("/api/auth", authRoutes);
 app.route("/api/me", meRoutes);
 app.route("/api/users", userRoutes);
 app.route("/api/passkeys", passkeyManageRoutes);
+app.route("/api/public-config", publicConfigRoutes);
+app.route("/api/settings", settingsRoutes);
+app.route("/", legalRoutes);

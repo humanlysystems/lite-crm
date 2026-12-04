@@ -1,4 +1,5 @@
 import { env } from "cloudflare:test";
+import { vi } from "vitest";
 import { app } from "../src/app";
 import type { Role } from "../src/types";
 
@@ -56,7 +57,7 @@ export async function seedUser(e: Env, opts: { email?: string; role?: Role; acti
 
 /** Signs a user in through the real magic-link endpoints and returns the session cookie. */
 export async function signIn(e: Env, sent: SentEmail[], email: string): Promise<string> {
-  await call(e, "POST", "/api/auth/link", { body: { email } });
+  await call(e, "POST", "/api/auth/link", { body: { email, ...BOT_OK } });
   const token = extractToken(sent.at(-1));
   const res = await call(e, "POST", "/api/auth/redeem", { body: { token } });
   return sessionCookie(res);
@@ -66,4 +67,21 @@ export function extractToken(mail: SentEmail | undefined): string {
   const match = (mail?.text ?? "").match(/#token=([A-Za-z0-9_-]+)/);
   if (!match?.[1]) throw new Error("no sign-in link in email");
   return match[1];
+}
+
+/** Body fields every bot-checked sign-in request carries. The value is Cloudflare's documented test token. */
+export const BOT_OK = { turnstileToken: "XXXX.DUMMY.TOKEN.XXXX" } as const;
+
+/**
+ * Replaces outbound fetch: siteverify answers `success`, anything else fails the test loudly.
+ * The Worker is called in-process (app.request), so the spy sees the Worker's own outbound calls.
+ */
+export function stubTurnstile(success: boolean) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.startsWith("https://challenges.cloudflare.com/")) {
+      return Response.json({ success, "error-codes": success ? [] : ["invalid-input-response"] });
+    }
+    throw new Error(`unexpected outbound fetch in a test: ${url}`);
+  });
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ORIGIN, call, seedUser, sessionCookie, signIn, testEnv } from "./helpers";
+import { BOT_OK, ORIGIN, call, seedUser, sessionCookie, signIn, testEnv } from "./helpers";
 import { createSoftAuthenticator } from "./support/soft-authenticator";
 
 interface ChallengeBody {
@@ -22,7 +22,7 @@ async function userWithPasskey() {
 }
 
 async function passkeyOptions(env: Env, email: string) {
-  return (await call(env, "POST", "/api/auth/passkey/options", { body: { email } })).json<ChallengeBody>();
+  return (await call(env, "POST", "/api/auth/passkey/options", { body: { email, ...BOT_OK } })).json<ChallengeBody>();
 }
 
 describe("full passkey ceremony (software authenticator)", () => {
@@ -35,7 +35,7 @@ describe("full passkey ceremony (software authenticator)", () => {
 
   it("after registering, the sign-in hint offers the passkey", async () => {
     const { env, user } = await userWithPasskey();
-    expect(await (await call(env, "POST", "/api/auth/start", { body: { email: user.email } })).json()).toEqual({ passkey: true });
+    expect(await (await call(env, "POST", "/api/auth/start", { body: { email: user.email, ...BOT_OK } })).json()).toEqual({ passkey: true });
   });
 
   it("signs in with the passkey, sets a session and updates the counter", async () => {

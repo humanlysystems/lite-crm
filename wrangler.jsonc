@@ -9,11 +9,22 @@
   // Off on purpose: every uploaded version would otherwise stay reachable on its own URL,
   // running old code against the same D1 and secrets.
   "preview_urls": false,
+  "assets": {
+    "directory": "./public",
+    // Unknown paths (e.g. /leads, /auth/link) get index.html; the React app routes them.
+    "not_found_handling": "single-page-application",
+    // The Worker answers only these. Everything else is a static file, so the app shell loads without a Worker call.
+    "run_worker_first": ["/api/*", "/privacy", "/terms"]
+  },
+  "build": { "command": "npm run build:web" },
   "vars": {
     "APP_NAME": "Lite CRM",
     "APP_ORIGIN": "http://localhost:8787",
     "RP_ID": "localhost",
-    "MAIL_FROM": "crm@example.com"
+    "MAIL_FROM": "crm@example.com",
+    // Public Turnstile site key. This default is Cloudflare's invisible always-pass test key, for local use.
+    // Production: set your own invisible widget's site key here (it is public) and its secret with `wrangler secret put TURNSTILE_SECRET`.
+    "TURNSTILE_SITE_KEY": "1x00000000000000000000BB"
   },
   "d1_databases": [
     {
