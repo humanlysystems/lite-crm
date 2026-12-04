@@ -10,7 +10,7 @@ import { nowIso } from "../lib/time";
 import { parseJson } from "../lib/validate";
 import type { AppEnv } from "../types";
 
-const RoleSchema = z.enum(["admin", "sales", "viewer"]);
+const RoleSchema = z.enum(["admin", "manager", "sales", "viewer"]);
 const InviteBody = z.object({ email: z.email().max(254), name: z.string().max(120), role: RoleSchema });
 const UpdateBody = z
   .object({ role: RoleSchema.optional(), active: z.boolean().optional() })

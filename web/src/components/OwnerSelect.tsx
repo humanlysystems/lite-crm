@@ -10,7 +10,7 @@ interface OwnerSelectProps {
 }
 
 /**
- * Mirrors the server's owner rule (src/crm/owners.ts): an Admin picks anyone; Sales can claim an
+ * Mirrors the server's owner rule (src/crm/owners.ts): an Admin or Manager picks anyone; Sales can claim an
  * unassigned record or hand their own back. Choices Sales can't make are shown disabled, not hidden,
  * so the current owner always reads correctly.
  */
@@ -18,7 +18,7 @@ export function OwnerSelect({ me, owner, disabled, onChange }: OwnerSelectProps)
   const people = usePeople();
   const current = owner?.id ?? "";
   const allowed = (target: string) => {
-    if (me.role === "admin" || target === current) return true;
+    if (me.role === "admin" || me.role === "manager" || target === current) return true;
     if (current === "" && target === me.id) return true;
     return current === me.id && target === "";
   };
