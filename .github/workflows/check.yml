@@ -40,7 +40,7 @@ jobs:
       - run: npm run e2e
 
       # The deploy script must at least parse, and the smoke test it ends with must pass against a fresh local Worker.
-      - run: bash -n deploy.sh
+      - run: bash -n deploy.sh install.sh && node --check scripts/deploy.mjs
       - name: Smoke test (local wrangler dev)
         run: |
           npx wrangler d1 migrations apply DB --local

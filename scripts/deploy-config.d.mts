@@ -25,3 +25,12 @@ export function stripJsonComments(text: string): string;
 export function parseEnvFile(text: string): Record<string, string>;
 export function deploySettings(target: string, env: Record<string, string | undefined>): DeploySettings;
 export function generateConfig(baseConfigText: string, target: string, databaseId: string, settings: DeploySettings): string;
+
+export type Placement =
+  | { kind: "workers_dev"; worker: string; accountSubdomain: string }
+  | { kind: "subdomain"; zone: string; label: string }
+  | { kind: "apex"; zone: string };
+export function isHostLabel(label: string): boolean;
+export function placementOrigin(placement: Placement): { origin: string; route: string | null };
+export function updateEnvFile(text: string, values: Record<string, string | undefined>): string;
+export function firstSignInEmail(input: { appName: string; origin: string; link: string; hours: number }): { subject: string; text: string };
