@@ -14,14 +14,15 @@ export function renderSecurityPage(companyName: string | null, securityEmail: st
 <h2>Hosting</h2>
 <p>The CRM runs in ${who}'s own Cloudflare account, on Cloudflare Workers, with no servers of its own. Records are in Cloudflare D1, files and PDFs in a private Cloudflare R2 bucket that is never public, background work on Cloudflare Queues, and email through Cloudflare Email Service. Traffic is HTTPS only, and Cloudflare's network filters attacks before they reach the app. D1 keeps point-in-time history, so the database can be restored to an earlier moment.</p>
 <h2>Signing in</h2>
-<p>There are no passwords. People sign in with a passkey or a single-use link emailed to them, valid for 15 minutes. Links are stored only as hashes. Only people an Admin invites can sign in. The sign-in page is guarded by invisible Cloudflare Turnstile, and sign-in attempts are rate limited.</p>
+<p>There are no passwords. People sign in with a passkey or a single-use link emailed to them, valid for 15 minutes. Links are stored only as hashes. Only people an Admin invites can sign in. Asking for a new link cancels any earlier unused one. The sign-in page is guarded by invisible Cloudflare Turnstile, and sign-in attempts are rate limited.</p>
+<p>Adding a passkey, an API key or a webhook needs a sign-in from the last 15 minutes, and the owner of an account is emailed whenever a passkey is added to it or removed.</p>
 <p>The session cookie is HttpOnly, Secure and SameSite, ends after 7 days without use and after 30 days in any case, and is revoked when someone signs out or is removed.</p>
 <h2>Inside the app</h2>
 <p>Each person has a role (Admin, Manager, Sales, Accounts or Viewer), and every request is checked against it on the server. Changes and sign-ins go into an audit log. The app sends a strict Content-Security-Policy, refuses to be framed, and loads no third-party scripts or fonts apart from Cloudflare Turnstile on the sign-in page.</p>
 <h2>Integrations</h2>
-<p>API keys are shown once and stored only as hashes. Outgoing webhooks are signed with HMAC-SHA256 over a timestamp and the body, and their secrets are kept encrypted with AES-GCM. Inbound webhooks and website forms are rate limited and checked before anything is written.</p>
+<p>API keys are shown once and stored only as hashes. Outgoing webhooks are signed with HMAC-SHA256 over a timestamp and the body, and their secrets are kept encrypted with AES-GCM. Inbound webhooks, website forms and email are rate limited, size limited and checked before anything is written. Email counts as coming from one of your people only when it passes DMARC for their address.</p>
 <h2>Documents and signatures</h2>
-<p>Signers open a private link and confirm a code emailed to them. Codes are stored as hashes, expire after 10 minutes and allow a few attempts. Each signed PDF carries an audit certificate, and its SHA-256 can be checked by anyone at <a href="/verify">/verify</a>.</p>
+<p>Signers open a private link and confirm a code emailed to them. Codes are stored as hashes and expire after 10 minutes. Each code allows five tries, and after fifteen wrong codes in total the link locks until the sender sends the document again. Each signed PDF carries an audit certificate, and its SHA-256 can be checked by anyone at <a href="/verify">/verify</a>.</p>
 <h2>The software</h2>
 <p>This CRM runs Lite CRM, which is open source, so its code can be read and checked by anyone. ${whoAtSentenceStart} keeps it up to date.</p>`;
   return renderTextPage("Security", `${whoAtSentenceStart} runs this CRM.`, body);
