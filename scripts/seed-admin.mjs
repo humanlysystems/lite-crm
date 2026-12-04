@@ -3,6 +3,7 @@
 // The email comes from ADMIN_EMAIL or the untracked .admin-email file, never from the repo.
 //   ADMIN_EMAIL=you@company.example npm run seed:admin            (local D1)
 //   npm run seed:admin -- --remote                                 (remote D1, uses .admin-email)
+// deploy.sh sets WRANGLER_CONFIG_FLAG=--config=<generated config> so the remote run reaches that target's database.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -25,5 +26,6 @@ const sql =
   `SELECT '${id}', '${email}', '', 'admin', 1, '${now}', '${now}' ` +
   `WHERE NOT EXISTS (SELECT 1 FROM users);`;
 
-execFileSync("npx", ["wrangler", "d1", "execute", "DB", target, "--command", sql], { stdio: "inherit" });
+const configFlag = process.env.WRANGLER_CONFIG_FLAG ? [process.env.WRANGLER_CONFIG_FLAG] : [];
+execFileSync("npx", ["wrangler", "d1", "execute", "DB", target, ...configFlag, "--command", sql], { stdio: "inherit" });
 console.log(`Seeded ${email} as Admin if no users existed (${target.slice(2)}).`);

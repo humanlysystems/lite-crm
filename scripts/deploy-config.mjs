@@ -1,0 +1,149 @@
+// Pure helpers behind deploy.sh and scripts/make-config.mjs. No file system, no network, no process access,
+// so the same code is unit tested in the Workers runtime (tests/deploy-config.test.ts).
+
+export const DEPLOY_TARGETS = ["staging", "production"];
+export const D1_PLACEHOLDER_ID = "00000000-0000-0000-0000-000000000000";
+
+/**
+ * Cloudflare resource names per target. Staging gets its own of everything, so a staging run can never read
+ * or write production data.
+ */
+export function resourceNames(target) {
+  assertTarget(target);
+  const base = target === "production" ? "lite-crm" : "lite-crm-staging";
+  return {
+    worker: base,
+    database: base,
+    bucket: `${base}-files`,
+    queue: `${base}-jobs`,
+    deadLetterQueue: `${base}-jobs-dlq`,
+  };
+}
+
+/**
+ * Removes // and /* *\/ comments and trailing commas from JSONC. Comment markers inside strings are kept:
+ * a URL value such as "https://crm.example" must survive.
+ */
+export function stripJsonComments(text) {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (inString) {
+      out += ch;
+      if (ch === "\\") {
+        out += next ?? "";
+        i++;
+      } else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+    } else if (ch === "/" && next === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      out += "\n";
+    } else if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i++;
+    } else out += ch;
+  }
+  // Trailing commas before } or ] (outside strings, which no longer hold comments at this point).
+  return out.replace(/,(\s*[}\]])/g, "$1");
+}
+
+/** KEY=value lines; # comments, blank lines and one pair of surrounding quotes ignored. The file is data, never sourced. */
+export function parseEnvFile(text) {
+  const values = {};
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    if (eq < 1) continue;
+    const key = line.slice(0, eq).trim();
+    let value = line.slice(eq + 1).trim();
+    const quoted = value.match(/^"(.*)"$/) ?? value.match(/^'(.*)'$/);
+    if (quoted) value = quoted[1];
+    values[key] = value;
+  }
+  return values;
+}
+
+/**
+ * The deploy settings a target needs, checked. APP_ORIGIN is the address people open; passkeys are bound to
+ * its host (RP_ID), so it must be exactly an origin, and https everywhere but localhost.
+ */
+export function deploySettings(target, env) {
+  assertTarget(target);
+  const problems = [];
+  let origin = null;
+  try {
+    const url = new URL(env.APP_ORIGIN ?? "");
+    if (url.protocol !== "https:") problems.push("APP_ORIGIN must start with https://.");
+    else if (url.origin !== String(env.APP_ORIGIN).replace(/\/$/, "")) problems.push("APP_ORIGIN must be an origin only, without a path, such as https://crm.acme.example.");
+    else origin = url;
+  } catch {
+    problems.push("APP_ORIGIN is missing or not a URL, such as https://crm.acme.example.");
+  }
+  const mailFrom = (env.MAIL_FROM ?? "").trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mailFrom)) problems.push("MAIL_FROM must be an address on a domain onboarded to Cloudflare Email Sending.");
+  const turnstileSiteKey = (env.TURNSTILE_SITE_KEY ?? "").trim();
+  if (!turnstileSiteKey) problems.push("TURNSTILE_SITE_KEY is missing: create an invisible Turnstile widget for your hostname.");
+  const route = (env.ROUTE ?? "").trim();
+  if (route && target !== "production") problems.push("ROUTE (a custom domain) is for production only; staging stays on workers.dev.");
+  if (route && origin && route !== origin.host) problems.push(`ROUTE must be the host of APP_ORIGIN (${origin.host}).`);
+  if (problems.length) throw new Error(problems.join("\n"));
+  return { origin: origin.origin, rpId: origin.hostname, mailFrom, turnstileSiteKey, route: route || null };
+}
+
+/**
+ * The deployable config: the tracked wrangler.jsonc with this target's names, its real D1 id and its vars.
+ * Everything else (bindings, limits, cron, observability, assets) is carried over unchanged.
+ */
+export function generateConfig(baseConfigText, target, databaseId, settings) {
+  assertTarget(target);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(databaseId) || databaseId === D1_PLACEHOLDER_ID) {
+    throw new Error(`Not a D1 database id: ${databaseId}`);
+  }
+  const config = JSON.parse(stripJsonComments(baseConfigText));
+  const names = resourceNames(target);
+  delete config.$schema;
+
+  config.name = names.worker;
+  config.vars = {
+    ...config.vars,
+    APP_ORIGIN: settings.origin,
+    RP_ID: settings.rpId,
+    MAIL_FROM: settings.mailFrom,
+    TURNSTILE_SITE_KEY: settings.turnstileSiteKey,
+  };
+  config.d1_databases = config.d1_databases.map((d) => (d.binding === "DB" ? { ...d, database_name: names.database, database_id: databaseId } : d));
+  config.r2_buckets = config.r2_buckets.map((b) => (b.binding === "FILES" ? { ...b, bucket_name: names.bucket } : b));
+
+  const queueRename = { "lite-crm-jobs": names.queue, "lite-crm-jobs-dlq": names.deadLetterQueue };
+  const renameQueue = (name) => queueRename[name] ?? name;
+  config.queues = {
+    producers: config.queues.producers.map((p) => ({ ...p, queue: renameQueue(p.queue) })),
+    consumers: config.queues.consumers.map((c) => ({
+      ...c,
+      queue: renameQueue(c.queue),
+      ...(c.dead_letter_queue ? { dead_letter_queue: renameQueue(c.dead_letter_queue) } : {}),
+    })),
+  };
+
+  if (settings.route) {
+    // A custom domain serves the CRM; workers.dev would be a second, unlisted address for the same data.
+    config.routes = [{ pattern: settings.route, custom_domain: true }];
+    config.workers_dev = false;
+  } else {
+    delete config.routes;
+    config.workers_dev = true;
+  }
+  return `// Generated by scripts/make-config.mjs for ${target}. Untracked: it holds real resource ids. Do not edit.\n${JSON.stringify(config, null, 2)}\n`;
+}
+
+function assertTarget(target) {
+  if (!DEPLOY_TARGETS.includes(target)) throw new Error(`Unknown target "${target}": use staging or production.`);
+}

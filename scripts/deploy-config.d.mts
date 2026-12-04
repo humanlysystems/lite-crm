@@ -1,0 +1,27 @@
+// Types for scripts/deploy-config.mjs, which stays plain JavaScript so Node runs it without a build step.
+
+export type DeployTarget = "staging" | "production";
+
+export interface ResourceNames {
+  worker: string;
+  database: string;
+  bucket: string;
+  queue: string;
+  deadLetterQueue: string;
+}
+
+export interface DeploySettings {
+  origin: string;
+  rpId: string;
+  mailFrom: string;
+  turnstileSiteKey: string;
+  route: string | null;
+}
+
+export const DEPLOY_TARGETS: DeployTarget[];
+export const D1_PLACEHOLDER_ID: string;
+export function resourceNames(target: string): ResourceNames;
+export function stripJsonComments(text: string): string;
+export function parseEnvFile(text: string): Record<string, string>;
+export function deploySettings(target: string, env: Record<string, string | undefined>): DeploySettings;
+export function generateConfig(baseConfigText: string, target: string, databaseId: string, settings: DeploySettings): string;
