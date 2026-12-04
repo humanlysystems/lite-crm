@@ -39,7 +39,7 @@ This downloads Lite CRM into `./lite-crm` and deploys it. Along the way it:
 3. Asks which address sign-in email comes from, and turns on Cloudflare Email Sending for that domain.
 4. Asks for the first Admin's email, and the address that takes security reports (shown on the install's `/security` page and `/.well-known/security.txt`).
 5. Creates an invisible Turnstile widget for the address, the D1 database, a private R2 bucket and the job queues; applies the migrations; deploys; sets the secrets.
-6. Emails the first Admin a sign-in link, prints the same link, and runs a smoke test.
+6. Emails the first Admin a sign-in link (and shows it in the terminal if the email can't be sent), and runs a smoke test.
 
 The answers are kept in `deploy.production.env` and `.admin-email` (both untracked), so running it again only updates and deploys.
 

@@ -46,15 +46,36 @@ function parseArgs(argv) {
 
 // --- Build and check ---------------------------------------------------------------------------------
 
+// Written after a successful install. npm ci empties node_modules first, so a stale marker never survives a reinstall.
+const INSTALLED_LOCK_HASH_FILE = join("node_modules", ".lite-crm-lock-hash");
+
+function packageLockHash() {
+  return createHash("sha256").update(readFileSync("package-lock.json")).digest("hex");
+}
+
+function installedLockHash() {
+  return existsSync(INSTALLED_LOCK_HASH_FILE) ? readFileSync(INSTALLED_LOCK_HASH_FILE, "utf8").trim() : "";
+}
+
+/**
+ * Installs dependencies when node_modules is missing or was installed from a different package-lock.json. Checking
+ * only for node_modules meant an update (git pull through install.sh or install.ps1) kept the old, possibly
+ * vulnerable, dependencies forever.
+ */
+function installDependenciesIfLockChanged() {
+  const wantedLockHash = packageLockHash();
+  if (existsSync("node_modules") && installedLockHash() === wantedLockHash) return;
+  info("Installing dependencies...");
+  // No install scripts from the dependency tree; only the two packages that need a native step get one.
+  npm(["ci", "--ignore-scripts"]);
+  npm(["rebuild", "workerd", "esbuild"]);
+  writeFileSync(INSTALLED_LOCK_HASH_FILE, `${wantedLockHash}\n`);
+}
+
 function buildAndCheck() {
   const major = Number(process.versions.node.split(".")[0]);
   if (major < 24) throw new Error(`Node 24 or later is needed; this is Node ${process.versions.node}.`);
-  if (!existsSync("node_modules")) {
-    info("Installing dependencies...");
-    // No install scripts from the dependency tree; only the two packages that need a native step get one.
-    npm(["ci", "--ignore-scripts"]);
-    npm(["rebuild", "workerd", "esbuild"]);
-  }
+  installDependenciesIfLockChanged();
   info("Building the web app, typechecking and running the tests...");
   npm(["run", "check"]);
   info("Bundling the Worker (no upload)...");
@@ -313,7 +334,7 @@ function d1(config, sql) {
 
 /**
  * Adds the first Admin to an empty users table, then, while that Admin has never signed in, emails them a
- * single-use sign-in link and prints it too, in case email is not working yet.
+ * single-use sign-in link. The link is printed only when the email could not be sent and a person is at the terminal.
  */
 function welcomeFirstAdmin(config, adminEmail, settings) {
   // EMAIL_PATTERN rejects quotes, backslashes and whitespace, so the address is safe inside the SQL literals below.
@@ -349,12 +370,32 @@ function welcomeFirstAdmin(config, adminEmail, settings) {
 
   const email = firstSignInEmail({ appName: "Lite CRM", origin: settings.origin, link, hours: FIRST_LINK_HOURS });
   // The link travels as a command-line argument to wrangler on this machine only; it works once and expires.
+  // `wrangler email sending send` takes the body only as --text (no stdin or file option as of this Wrangler).
   const sent = wrangler(["email", "sending", "send", "--from", settings.mailFrom, "--from-name", "Lite CRM", "--to", adminEmail, "--subject", email.subject, "--text", email.text], {
     capture: true,
   });
-  if (sent.ok) ok(`Emailed a sign-in link to ${adminEmail}.`);
-  else warn(`Could not email ${adminEmail} (${(sent.stderr || sent.stdout).trim().split("\n")[0]}).`);
-  console.log(`\n    Sign-in link for ${adminEmail} (works once, for ${FIRST_LINK_HOURS} hours):\n    ${link}\n`);
+  if (sent.ok) {
+    ok(`Emailed a sign-in link to ${adminEmail}.`);
+    return;
+  }
+  warn(`Could not email ${adminEmail} (${(sent.stderr || sent.stdout).trim().split("\n")[0]}).`);
+  showUnsentSignInLink(adminEmail, link, settings);
+}
+
+/**
+ * The link signs in as the first Admin for FIRST_LINK_HOURS, so it is shown only to a person at a terminal. Under
+ * --yes or CI, stdout is usually a log file or a build log that others can read, so the link stays out of it.
+ */
+function showUnsentSignInLink(adminEmail, link, settings) {
+  if (process.stdout.isTTY) {
+    console.log(`\n    Sign-in link for ${adminEmail} (works once, for ${FIRST_LINK_HOURS} hours):\n    ${link}\n`);
+    return;
+  }
+  warn(
+    `The sign-in link is not printed here, because this output is not a terminal and may be kept in logs.\n` +
+      `    Either run the deploy again from a terminal (it makes a new link while ${adminEmail} has never signed in),\n` +
+      `    or, once Email Sending works for ${settings.mailFrom}, sign in at ${settings.origin} with ${adminEmail}.`,
+  );
 }
 
 // --- Main ---------------------------------------------------------------------------------------------
