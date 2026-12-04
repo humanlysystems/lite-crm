@@ -5,6 +5,8 @@ import { Link, usePath } from "../lib/router";
 import { initials } from "../lib/initials";
 import { ROLE_LABEL, type Me } from "../lib/types";
 import { CompanyNameDialog } from "./CompanyNameDialog";
+import { DealPage } from "./deals/DealPage";
+import { PipelineView } from "./deals/PipelineView";
 import { EmptyView } from "./EmptyView";
 import { CompaniesView } from "./records/CompaniesView";
 import { ContactsView } from "./records/ContactsView";
@@ -38,7 +40,9 @@ const TAB_PATHS = ["/leads", "/pipeline", "/tasks", "/contacts"];
 /** "/leads/01J…" → "01J…": the record open in a list's side panel. */
 const recordId = (path: string) => path.split("/")[2] || null;
 
-const current = (path: string, prefix: string) => (path === prefix || path.startsWith(`${prefix}/`) ? "page" : undefined);
+const under = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`);
+// A deal page belongs to the pipeline, so Pipeline stays lit in the sidebar and tab bar.
+const current = (path: string, prefix: string) => (under(path, prefix) || (prefix === "/pipeline" && under(path, "/deals")) ? "page" : undefined);
 
 export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: string) => void }) {
   const path = usePath();
@@ -65,6 +69,8 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
   else if (current(path, "/leads")) view = <LeadsView me={user} selectedId={recordId(path)} />;
   else if (current(path, "/contacts")) view = <ContactsView me={user} selectedId={recordId(path)} />;
   else if (current(path, "/companies")) view = <CompaniesView me={user} selectedId={recordId(path)} />;
+  else if (under(path, "/deals") && recordId(path)) view = <DealPage key={recordId(path)} me={me} id={recordId(path)!} />;
+  else if (under(path, "/pipeline")) view = <PipelineView me={me} />;
   else if (item) view = <EmptyView title={item.label}>{item.empty}</EmptyView>;
   else
     view = (

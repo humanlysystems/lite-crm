@@ -48,8 +48,9 @@ describe("assertOwnerChangeAllowed", () => {
   const sales: SessionUser = { id: "s1", email: "s@x.example", name: "S", role: "sales" };
   const admin: SessionUser = { ...sales, id: "a1", role: "admin" };
 
-  it("lets an Admin give a record to anyone", () => {
+  it("lets an Admin or Manager give a record to anyone", () => {
     expect(() => assertOwnerChangeAllowed(admin, "s1", "s2")).not.toThrow();
+    expect(() => assertOwnerChangeAllowed({ ...sales, role: "manager" }, "s1", "s2")).not.toThrow();
   });
 
   it("lets Sales claim an unassigned record and release their own", () => {

@@ -2,8 +2,8 @@ import { z } from "zod";
 import { requireRole } from "../auth/require-user";
 import { AppError } from "../lib/errors";
 
-/** Reading is open to every role; writing CRM records is Admin and Sales (Manager joins in Plan 4). */
-export const requireWriter = requireRole("admin", "sales");
+/** Reading is open to every role; writing CRM records is Admin, Manager and Sales. */
+export const requireWriter = requireRole("admin", "manager", "sales");
 
 export const PAGE_SIZE = 50;
 

@@ -3,7 +3,7 @@ import { ApiError, api } from "../../lib/api";
 import type { RecordKind } from "../../lib/crm";
 import { errorMessage } from "../../lib/errors";
 
-const PATH: Record<RecordKind, string> = { lead: "/api/leads", contact: "/api/contacts", company: "/api/companies" };
+const PATH: Record<RecordKind, string> = { lead: "/api/leads", contact: "/api/contacts", company: "/api/companies", deal: "/api/deals" };
 
 /**
  * Owner change, archive and restore for a contact or company panel. Every write sends the version the

@@ -6,11 +6,19 @@ interface Pick {
   name: string;
 }
 
+interface PickerProps {
+  value: Pick | null;
+  onChange: (next: Pick | null) => void;
+  /** Which search group to pick from. */
+  kind?: "companies" | "contacts";
+  label?: string;
+}
+
 /**
- * Finds a company by typing (uses /api/search, so it works with any number of companies).
- * Shows the chosen company as a chip-like line with "Change".
+ * Finds a company (or a contact) by typing (uses /api/search, so it works with any number of records).
+ * Shows the chosen one as a chip-like line with "Change".
  */
-export function CompanyPicker({ value, onChange }: { value: Pick | null; onChange: (next: Pick | null) => void }) {
+export function CompanyPicker({ value, onChange, kind = "companies", label }: PickerProps) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<Pick[]>([]);
   const listId = useId();
@@ -23,15 +31,15 @@ export function CompanyPicker({ value, onChange }: { value: Pick | null; onChang
     }
     let live = true;
     const timer = setTimeout(() => {
-      void api<{ companies: Pick[] }>("GET", `/api/search?q=${encodeURIComponent(q)}`)
-        .then((r) => live && setHits(r.companies))
+      void api<Record<"companies" | "contacts", Pick[]>>("GET", `/api/search?q=${encodeURIComponent(q)}`)
+        .then((r) => live && setHits(r[kind]))
         .catch(() => undefined);
     }, 150);
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [query]);
+  }, [query, kind]);
 
   if (value) {
     return (
@@ -46,7 +54,8 @@ export function CompanyPicker({ value, onChange }: { value: Pick | null; onChang
   return (
     <div>
       <input
-        placeholder="Type to find a company"
+        placeholder={kind === "companies" ? "Type to find a company" : "Type to find a contact"}
+        aria-label={label}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         aria-controls={listId}

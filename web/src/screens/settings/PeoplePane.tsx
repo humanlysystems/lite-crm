@@ -15,9 +15,10 @@ interface Person {
   passkeys: number;
 }
 
-const ROLES: Role[] = ["admin", "sales", "viewer"];
+const ROLES: Role[] = ["admin", "manager", "sales", "viewer"];
 const ROLE_HELP: Record<Role, string> = {
   admin: "Everything, including people, settings and the audit log.",
+  manager: "Everything Sales can do, plus gives records to anyone.",
   sales: "Works leads and deals.",
   viewer: "Reads everything, changes nothing.",
 };

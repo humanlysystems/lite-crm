@@ -20,10 +20,11 @@ const CreateBody = z
     leadId: z.string().max(64).optional(),
     contactId: z.string().max(64).optional(),
     companyId: z.string().max(64).optional(),
+    dealId: z.string().max(64).optional(),
   })
-  // Exactly one record per activity from this API; the schema allows several so Plan 4 conversion can
-  // carry a lead's activities onto the new contact and deal.
-  .refine((b) => [b.leadId, b.contactId, b.companyId].filter(Boolean).length === 1, { message: "one record" })
+  // Exactly one record per activity from this API; the schema allows several so conversion can carry a
+  // lead's activities onto the new contact and deal.
+  .refine((b) => [b.leadId, b.contactId, b.companyId, b.dealId].filter(Boolean).length === 1, { message: "one record" })
   .refine((b) => b.subject !== "" || b.body !== "", { message: "empty" })
   .refine((b) => b.type === "task" || b.dueAt == null, { message: "only tasks have a due date" });
 
@@ -31,9 +32,20 @@ const UpdateBody = z
   .object({ done: z.boolean().optional(), subject: text(200).optional(), body: text(10_000).optional() })
   .refine((b) => b.done !== undefined || b.subject !== undefined || b.body !== undefined);
 
+const TABLE_OF = { lead: "leads", contact: "contacts", company: "companies", deal: "deals" } as const;
+
+/** The one record an activity is written on, as [object type, id]. */
+function targetOf(body: z.infer<typeof CreateBody>): ["lead" | "contact" | "company" | "deal", string] {
+  if (body.leadId) return ["lead", body.leadId];
+  if (body.contactId) return ["contact", body.contactId];
+  if (body.dealId) return ["deal", body.dealId];
+  return ["company", body.companyId!];
+}
+
 /** The linked record must exist, be live, and (for a lead) not be converted. */
 async function assertWritableTarget(db: D1Database, body: z.infer<typeof CreateBody>): Promise<void> {
-  const [table, id] = body.leadId ? ["leads", body.leadId] : body.contactId ? ["contacts", body.contactId] : ["companies", body.companyId!];
+  const [objectType, id] = targetOf(body);
+  const table = TABLE_OF[objectType];
   const statusColumn = table === "leads" ? "status" : "'' AS status";
   const row = await db
     .prepare(`SELECT archived_at, ${statusColumn} FROM ${table} WHERE id = ?`)
@@ -63,11 +75,11 @@ export const activityRoutes = new Hono<AppEnv>()
     await assertWritableTarget(c.env.DB, body);
     const id = newId();
     const now = nowIso();
-    const [objectType, objectId] = body.leadId ? ["lead", body.leadId] : body.contactId ? ["contact", body.contactId] : ["company", body.companyId!];
+    const [objectType, objectId] = targetOf(body);
     await c.env.DB.batch([
       c.env.DB.prepare(
-        `INSERT INTO activities (id, type, subject, body, due_at, owner_id, lead_id, contact_id, company_id, created_at, updated_at, created_by, updated_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO activities (id, type, subject, body, due_at, owner_id, lead_id, contact_id, company_id, deal_id, created_at, updated_at, created_by, updated_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).bind(
         id,
         body.type,
@@ -79,6 +91,7 @@ export const activityRoutes = new Hono<AppEnv>()
         body.leadId ?? null,
         body.contactId ?? null,
         body.companyId ?? null,
+        body.dealId ?? null,
         now,
         now,
         actor.id,

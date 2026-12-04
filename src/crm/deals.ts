@@ -1,0 +1,252 @@
+import { z } from "zod";
+import { AppError } from "../lib/errors";
+import { newId } from "../lib/ids";
+import { DAY } from "../lib/time";
+import { type OwnerColumns, notFound, ownerJson } from "./common";
+import { assertEnabledCurrency } from "./currencies";
+import { MAX_MINOR } from "./money";
+import { type Guard, guardedAuditStatement } from "./versioned-write";
+
+export interface DealRow extends OwnerColumns {
+  id: string;
+  name: string;
+  company_id: string | null;
+  company_name: string | null;
+  primary_contact_id: string | null;
+  primary_first: string | null;
+  primary_last: string | null;
+  stage_id: string;
+  stage_name: string;
+  stage_probability: number;
+  stage_entered_at: string;
+  amount: number;
+  currency: string;
+  expected_close: string | null;
+  next_step: string;
+  source_lead_id: string | null;
+  source_json: string;
+  outcome: "open" | "won" | "lost";
+  closed_at: string | null;
+  close_reason_id: string | null;
+  close_reason_label: string | null;
+  close_note: string;
+  lost_to: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  archived_at: string | null;
+  next_task_subject?: string | null;
+  next_task_due?: string | null;
+}
+
+const DEAL_COLUMNS = `d.*, o.name AS owner_name, o.email AS owner_email,
+  co.name AS company_name, p.first_name AS primary_first, p.last_name AS primary_last,
+  s.name AS stage_name, s.probability AS stage_probability, r.label AS close_reason_label`;
+
+const DEAL_FROM = `FROM deals d
+  LEFT JOIN users o ON o.id = d.owner_id
+  LEFT JOIN companies co ON co.id = d.company_id
+  LEFT JOIN contacts p ON p.id = d.primary_contact_id
+  JOIN stages s ON s.id = d.stage_id
+  LEFT JOIN close_reasons r ON r.id = d.close_reason_id`;
+
+export const DEAL_SELECT = `SELECT ${DEAL_COLUMNS} ${DEAL_FROM}`;
+
+/** The board card shows the deal's next open task, so the board query carries it along. */
+export const BOARD_SELECT = `SELECT ${DEAL_COLUMNS},
+  (SELECT a.subject FROM activities a WHERE a.deal_id = d.id AND a.type = 'task' AND a.done_at IS NULL AND a.archived_at IS NULL
+    ORDER BY a.due_at IS NULL, a.due_at, a.created_at LIMIT 1) AS next_task_subject,
+  (SELECT a.due_at FROM activities a WHERE a.deal_id = d.id AND a.type = 'task' AND a.done_at IS NULL AND a.archived_at IS NULL
+    ORDER BY a.due_at IS NULL, a.due_at, a.created_at LIMIT 1) AS next_task_due
+  ${DEAL_FROM}`;
+
+export function dealJson(row: DealRow) {
+  return {
+    id: row.id,
+    name: row.name,
+    company: row.company_id ? { id: row.company_id, name: row.company_name ?? "" } : null,
+    primaryContact: row.primary_contact_id
+      ? { id: row.primary_contact_id, name: `${row.primary_first ?? ""} ${row.primary_last ?? ""}`.trim() }
+      : null,
+    owner: ownerJson(row),
+    stage: { id: row.stage_id, name: row.stage_name, probability: row.stage_probability },
+    stageEnteredAt: row.stage_entered_at,
+    amount: row.amount,
+    currency: row.currency,
+    expectedClose: row.expected_close,
+    nextStep: row.next_step,
+    sourceLeadId: row.source_lead_id,
+    source: JSON.parse(row.source_json) as Record<string, string>,
+    outcome: row.outcome,
+    closedAt: row.closed_at,
+    closeReason: row.close_reason_id ? { id: row.close_reason_id, label: row.close_reason_label ?? "" } : null,
+    closeNote: row.close_note,
+    lostTo: row.lost_to,
+    version: row.version,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    archivedAt: row.archived_at,
+    // Only the board query selects the next task; elsewhere the key is left out rather than sent as null.
+    ...(row.next_task_subject !== undefined
+      ? { nextTask: row.next_task_subject ? { subject: row.next_task_subject, dueAt: row.next_task_due ?? null } : null }
+      : {}),
+  };
+}
+
+export async function loadDeal(db: D1Database, id: string): Promise<DealRow> {
+  const row = await db.prepare(`${DEAL_SELECT} WHERE d.id = ?`).bind(id).first<DealRow>();
+  if (!row) throw notFound();
+  return row;
+}
+
+// ---------- validation shared by create, edit and conversion ----------
+
+export const DateOnly = z.iso.date();
+export const MinorAmount = z.number().int().min(0).max(MAX_MINOR);
+
+/** A live stage, or the first live stage when none is given. */
+export async function resolveStage(db: D1Database, stageId: string | undefined): Promise<string> {
+  const row = stageId
+    ? await db.prepare("SELECT id FROM stages WHERE id = ? AND archived_at IS NULL").bind(stageId).first<{ id: string }>()
+    : await db.prepare("SELECT id FROM stages WHERE archived_at IS NULL ORDER BY position LIMIT 1").first<{ id: string }>();
+  if (!row) throw new AppError(400, "invalid_stage", "Pick a stage from the pipeline.");
+  return row.id;
+}
+
+/** A company or contact a deal points at must exist and not be archived. */
+export async function assertLiveRecord(db: D1Database, table: "companies" | "contacts", id: string | null | undefined): Promise<void> {
+  if (!id) return;
+  const row = await db.prepare(`SELECT archived_at FROM ${table} WHERE id = ?`).bind(id).first<{ archived_at: string | null }>();
+  if (!row || row.archived_at) {
+    throw new AppError(400, "invalid_link", table === "companies" ? "Pick a company that exists." : "Pick a contact that exists.");
+  }
+}
+
+export { assertEnabledCurrency };
+
+// ---------- creating a deal (by hand or from a lead) ----------
+
+export interface NewDeal {
+  id: string;
+  name: string;
+  companyId: string | null;
+  primaryContactId: string | null;
+  ownerId: string | null;
+  stageId: string;
+  amount: number;
+  currency: string;
+  expectedClose: string | null;
+  nextStep: string;
+  sourceLeadId: string | null;
+  source: Record<string, string>;
+}
+
+const ALWAYS: Guard = { sql: "1 = 1", binds: [] };
+
+/**
+ * The statements that create a deal: the row, its first stage-history entry, the primary contact in
+ * deal_contacts, and the audit entry. Each is an INSERT … SELECT … WHERE <guard>, so conversion can make all
+ * of them depend on the lead update having happened (design §3); a hand-made deal passes no guard.
+ */
+export function newDealStatements(db: D1Database, deal: NewDeal, actorId: string, at: string, guard: Guard = ALWAYS): D1PreparedStatement[] {
+  const statements = [
+    db
+      .prepare(
+        `INSERT INTO deals (id, name, company_id, primary_contact_id, owner_id, stage_id, stage_entered_at, amount, currency,
+           expected_close, next_step, source_lead_id, source_json, created_at, updated_at, created_by, updated_by)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`,
+      )
+      .bind(
+        deal.id,
+        deal.name,
+        deal.companyId,
+        deal.primaryContactId,
+        deal.ownerId,
+        deal.stageId,
+        at,
+        deal.amount,
+        deal.currency,
+        deal.expectedClose,
+        deal.nextStep,
+        deal.sourceLeadId,
+        JSON.stringify(deal.source),
+        at,
+        at,
+        actorId,
+        actorId,
+        ...guard.binds,
+      ),
+    db
+      .prepare(
+        `INSERT INTO deal_stage_history (write_id, deal_id, from_stage_id, to_stage_id, actor_id, at)
+         SELECT ?, ?, NULL, ?, ?, ? WHERE ${guard.sql}`,
+      )
+      .bind(newId(), deal.id, deal.stageId, actorId, at, ...guard.binds),
+    guardedAuditStatement(db, guard, {
+      actorId,
+      action: "deal.created",
+      objectType: "deal",
+      objectId: deal.id,
+      detail: { via: deal.sourceLeadId ? "conversion" : "manual", ...(deal.ownerId ? { owner: { from: null, to: deal.ownerId } } : {}) },
+    }),
+  ];
+  if (deal.primaryContactId) {
+    statements.splice(
+      2,
+      0,
+      db
+        .prepare(`INSERT INTO deal_contacts (deal_id, contact_id, role, created_at) SELECT ?, ?, 'other', ? WHERE ${guard.sql}`)
+        .bind(deal.id, deal.primaryContactId, at, ...guard.binds),
+    );
+  }
+  return statements;
+}
+
+// ---------- derived figures (design §3: cycle times are computed, never typed) ----------
+
+/** Whole days between two instants, never negative. */
+export function daysBetween(fromIso: string, toIso: string): number {
+  return Math.max(0, Math.floor((Date.parse(toIso) - Date.parse(fromIso)) / DAY));
+}
+
+interface HistoryStay {
+  to_stage_id: string;
+  at: string;
+}
+
+/**
+ * Days spent in each stage. Each history row starts a stay that lasts until the next move, the close, or
+ * now. A deal that was closed and reopened counts the closed spell in the stage it sat in; the closures list
+ * shows that spell separately.
+ */
+export function daysPerStage(history: HistoryStay[], closedAt: string | null, now: string): Record<string, number> {
+  const sorted = [...history].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  const totals: Record<string, number> = {};
+  sorted.forEach((stay, index) => {
+    const end = sorted[index + 1]?.at ?? closedAt ?? now;
+    totals[stay.to_stage_id] = (totals[stay.to_stage_id] ?? 0) + daysBetween(stay.at, end);
+  });
+  return totals;
+}
+
+export interface PocRow {
+  start_date: string;
+  planned_end: string;
+  actual_end: string | null;
+  outcome: "running" | "passed" | "failed" | "extended";
+  criteria: string;
+  notes: string;
+}
+
+export const LIVE_POC_OUTCOMES = ["running", "extended"] as const;
+
+/** "Day N of M", counting both the first and last day, and whether a live PoC has run past its planned end. */
+export function pocProgress(poc: PocRow, today: string) {
+  const lastDay = poc.actual_end ?? today;
+  const day = Math.max(0, Math.round((Date.parse(lastDay) - Date.parse(poc.start_date)) / DAY) + 1);
+  const plannedDays = Math.round((Date.parse(poc.planned_end) - Date.parse(poc.start_date)) / DAY) + 1;
+  const live = (LIVE_POC_OUTCOMES as readonly string[]).includes(poc.outcome);
+  return { day, plannedDays, overdue: live && today > poc.planned_end };
+}
+
+export const todayUtc = (now = new Date()) => now.toISOString().slice(0, 10);

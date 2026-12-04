@@ -8,7 +8,7 @@ import { type RecordTable, versionedUpdate } from "./versioned-write";
 
 interface ArchiveConfig {
   table: RecordTable;
-  objectType: "lead" | "contact" | "company";
+  objectType: "lead" | "contact" | "company" | "deal";
   /** Extra state that blocks archiving, checked in SQL too. Leads: a converted lead stays as it is. */
   lockedWhere?: string;
 }

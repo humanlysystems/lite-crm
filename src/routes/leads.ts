@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { requireUser } from "../auth/require-user";
 import { archiveRoutes } from "../crm/archive";
+import { ConvertBody, convertLead } from "../crm/convert";
 import { PAGE_SIZE, VersionBody, notFound, pageOf, parseQuery, requireWriter, text } from "../crm/common";
 import { LEAD_SELECT, type LeadRow, OPEN_STATUS_SQL, createLead, leadJson, suggestedCompanyFor } from "../crm/leads";
 import { normaliseEmail } from "../crm/normalise";
@@ -164,6 +165,13 @@ export const leadRoutes = new Hono<AppEnv>()
       extraWhere: "status != 'converted' AND archived_at IS NULL",
     });
     return c.json({ lead: leadJson(await loadLead(c.env.DB, id)) });
+  })
+
+  /** Lead → contact (+ company, + deal) in one guarded batch; see convertLead. */
+  .post("/:id/convert", requireWriter, async (c) => {
+    const body = await parseJson(c, ConvertBody);
+    const lead = await loadLead(c.env.DB, c.req.param("id"));
+    return c.json(await convertLead(c.env.DB, lead, body, c.get("user").id));
   })
 
   .route("/", archiveRoutes({ table: "leads", objectType: "lead", lockedWhere: "status = 'converted'" }));

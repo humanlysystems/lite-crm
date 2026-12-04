@@ -97,7 +97,7 @@ describe("role matrix for /api/users", () => {
     ["POST", "/api/users", { email: "x@acme.example", name: "", role: "viewer" }],
     ["PATCH", "/api/users/some-id", { role: "viewer" }],
   ];
-  for (const role of ["sales", "viewer"] as const) {
+  for (const role of ["manager", "sales", "viewer"] as const) {
     for (const [method, path, body] of routes) {
       it(`${role} gets 403 on ${method} ${path}`, async () => {
         const { env, sent } = testEnv();
@@ -113,4 +113,22 @@ describe("role matrix for /api/users", () => {
       expect((await call(env, method, path, { body })).status).toBe(401);
     });
   }
+});
+
+describe("Manager role", () => {
+  it("an Admin can make someone a Manager", async () => {
+    const { env, sent } = testEnv();
+    const admin = await seedUser(env, { role: "admin" });
+    const cookie = await signIn(env, sent, admin.email);
+    const target = await seedUser(env, { role: "sales" });
+    const res = await call(env, "PATCH", `/api/users/${target.id}`, { cookie, body: { role: "manager" } });
+    expect(res.status).toBe(200);
+  });
+
+  it("a Manager cannot manage people", async () => {
+    const { env, sent } = testEnv();
+    const manager = await seedUser(env, { role: "manager" });
+    const cookie = await signIn(env, sent, manager.email);
+    expect((await call(env, "GET", "/api/users", { cookie })).status).toBe(403);
+  });
 });

@@ -1,0 +1,160 @@
+import { type FormEvent, useEffect, useState } from "react";
+import { CompanyPicker } from "../../components/CompanyPicker";
+import { Sheet } from "../../components/Sheet";
+import { api } from "../../lib/api";
+import { type Deal, type Stage, useCurrencies } from "../../lib/deals";
+import { errorMessage } from "../../lib/errors";
+import { parseMoney, toInputValue } from "../../lib/money";
+
+interface DealFormProps {
+  open: boolean;
+  /** Absent: create a deal. Present: edit this one. */
+  deal?: Deal;
+  /** For a new deal: the stages to choose from, and which one to start in. */
+  stages?: Stage[];
+  initialStageId?: string;
+  defaultCurrency: string;
+  onClose: () => void;
+  onSaved: (deal: Deal) => void;
+}
+
+interface Pick {
+  id: string;
+  name: string;
+}
+
+export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, onClose, onSaved }: DealFormProps) {
+  const currencies = useCurrencies();
+  const [name, setName] = useState("");
+  const [amount, setAmount] = useState("");
+  const [currency, setCurrency] = useState(defaultCurrency);
+  const [expectedClose, setExpectedClose] = useState("");
+  const [nextStep, setNextStep] = useState("");
+  const [stageId, setStageId] = useState("");
+  const [company, setCompany] = useState<Pick | null>(null);
+  const [contact, setContact] = useState<Pick | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  // Fill the form each time it opens, from the deal being edited or blank.
+  useEffect(() => {
+    if (!open) return;
+    setName(deal?.name ?? "");
+    setCurrency(deal?.currency ?? defaultCurrency);
+    setAmount(deal ? toInputValue(deal.amount, deal.currency) : "");
+    setExpectedClose(deal?.expectedClose ?? "");
+    setNextStep(deal?.nextStep ?? "");
+    setStageId(initialStageId ?? stages?.[0]?.id ?? "");
+    setCompany(deal?.company ?? null);
+    setContact(deal?.primaryContact ?? null);
+    setError("");
+  }, [open, deal, defaultCurrency, initialStageId, stages]);
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!name.trim()) {
+      setError("Give the deal a name.");
+      return;
+    }
+    const minor = parseMoney(amount, currency);
+    if (minor === null) {
+      setError(`Enter the amount in ${currency}, like 48000 or 48,000.50.`);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    const fields = {
+      name: name.trim(),
+      amount: minor,
+      currency,
+      expectedClose: expectedClose || null,
+      nextStep: nextStep.trim(),
+      companyId: company?.id ?? null,
+      primaryContactId: contact?.id ?? null,
+    };
+    try {
+      const result = deal
+        ? await api<{ deal: Deal }>("PATCH", `/api/deals/${deal.id}`, { ...fields, version: deal.version })
+        : await api<{ deal: Deal }>("POST", "/api/deals", { ...fields, stageId: stageId || undefined });
+      onSaved(result.deal);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const enabled = currencies?.enabled ?? [currency];
+  // A deal in a currency that has since been turned off still shows it, so the form reads correctly.
+  const currencyOptions = enabled.includes(currency) ? enabled : [currency, ...enabled];
+
+  return (
+    <Sheet open={open} title={deal ? "Edit deal" : "New deal"} onClose={onClose}>
+      <form onSubmit={save}>
+        <label className="dlg-field">
+          Name
+          <input value={name} onChange={(e) => setName(e.target.value)} maxLength={200} autoFocus placeholder="What are you selling, to whom?" />
+        </label>
+        <div className="field-row">
+          <label className="dlg-field">
+            Amount
+            <input className="num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" />
+          </label>
+          <label className="dlg-field">
+            Currency
+            <select value={currency} onChange={(e) => setCurrency(e.target.value)}>
+              {currencyOptions.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div className="field-row">
+          {!deal && stages && (
+            <label className="dlg-field">
+              Stage
+              <select value={stageId} onChange={(e) => setStageId(e.target.value)}>
+                {stages.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label className="dlg-field">
+            Expected close
+            <input type="date" value={expectedClose} onChange={(e) => setExpectedClose(e.target.value)} />
+          </label>
+        </div>
+        <div className="dlg-field">
+          Company
+          <CompanyPicker value={company} onChange={setCompany} label="Company" />
+        </div>
+        <div className="dlg-field">
+          Primary contact
+          <CompanyPicker kind="contacts" value={contact} onChange={setContact} label="Primary contact" />
+        </div>
+        <label className="dlg-field">
+          Next step
+          <input value={nextStep} onChange={(e) => setNextStep(e.target.value)} maxLength={500} placeholder="Optional" />
+        </label>
+        {error && (
+          <p className="err" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="dlg-actions">
+          <button className="btn" type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn primary" type="submit" disabled={busy}>
+            {deal ? "Save" : "Create deal"}
+          </button>
+        </div>
+      </form>
+    </Sheet>
+  );
+}

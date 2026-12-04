@@ -1,8 +1,10 @@
 import { useEffect } from "react";
 import { Link, navigate } from "../../lib/router";
 import type { Me } from "../../lib/types";
+import { CurrenciesPane } from "./CurrenciesPane";
 import { PeoplePane } from "./PeoplePane";
 import { ProfilePane } from "./ProfilePane";
+import { StagesPane } from "./StagesPane";
 
 interface PaneLink {
   path: string;
@@ -10,9 +12,11 @@ interface PaneLink {
   adminOnly: boolean;
 }
 
-// More panes (currencies, stages, sites, …) arrive with the plans that need them.
+// More panes (sites, keys, hooks, …) arrive with the plans that need them.
 const PANES: PaneLink[] = [
   { path: "/settings/profile", label: "Your profile", adminOnly: false },
+  { path: "/settings/currencies", label: "Currencies", adminOnly: true },
+  { path: "/settings/stages", label: "Pipeline stages", adminOnly: true },
   { path: "/settings/people", label: "People", adminOnly: true },
 ];
 
@@ -41,6 +45,8 @@ export function Settings({ me, path }: { me: Me; path: string }) {
           </nav>
           <div>
             {pane?.path === "/settings/profile" && <ProfilePane me={me} />}
+            {pane?.path === "/settings/currencies" && <CurrenciesPane />}
+            {pane?.path === "/settings/stages" && <StagesPane />}
             {pane?.path === "/settings/people" && <PeoplePane me={me} />}
           </div>
         </div>

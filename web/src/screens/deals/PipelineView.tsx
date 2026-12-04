@@ -1,0 +1,403 @@
+import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Icon } from "../../components/Icon";
+import { api } from "../../lib/api";
+import { type Deal, type Stage, useCurrencies } from "../../lib/deals";
+import { personLabel } from "../../lib/directory";
+import { errorMessage } from "../../lib/errors";
+import { shortWhen } from "../../lib/format";
+import { initials } from "../../lib/initials";
+import { formatMoney, totalsByCurrency } from "../../lib/money";
+import { navigate } from "../../lib/router";
+import type { Me } from "../../lib/types";
+import { useLoad } from "../../lib/use-load";
+import { CloseDialog } from "./CloseDialog";
+import { DealForm } from "./DealForm";
+
+interface Board {
+  stages: Stage[];
+  deals: Deal[];
+}
+
+const ALL = "all";
+// A press that moves less than this is a click (open the deal), not a drag.
+const DRAG_THRESHOLD_PX = 6;
+
+/** Column and toolbar totals in the view currency, or every currency side by side for "All". Never converted. */
+function Totals({ deals, view, inline }: { deals: Deal[]; view: string; inline?: boolean }) {
+  if (deals.length === 0) return <span className="faint">No deals</span>;
+  const sep = inline ? ", " : null;
+  if (view === ALL) {
+    const lines = Object.entries(totalsByCurrency(deals)).map(([code, total]) => formatMoney(total, code));
+    return <>{lines.map((line, i) => <Line key={line} sep={i > 0 ? sep : undefined}>{line}</Line>)}</>;
+  }
+  const mine = deals.filter((d) => d.currency === view);
+  const others = deals.length - mine.length;
+  const sum = mine.reduce((t, d) => t + d.amount, 0);
+  return (
+    <>
+      {mine.length ? formatMoney(sum, view) : <span className="faint">No {view} deals</span>}
+      {others > 0 && (
+        <Line sep={sep}>
+          <span className="faint">
+            {others} {others === 1 ? "deal" : "deals"} in other currencies
+          </span>
+        </Line>
+      )}
+    </>
+  );
+}
+
+function Line({ sep, children }: { sep?: string | null; children: ReactNode }) {
+  if (sep === undefined) return <>{children}</>;
+  return (
+    <>
+      {sep ?? <br />}
+      {children}
+    </>
+  );
+}
+
+interface DragState {
+  dealId: string;
+  card: HTMLElement;
+  startX: number;
+  startY: number;
+  grabX: number;
+  grabY: number;
+  width: number;
+  lifted: HTMLElement | null;
+  overStageId: string | null;
+}
+
+interface MenuState {
+  deal: Deal;
+  top: number;
+  left: number;
+  trigger: HTMLElement;
+  /** Set once the menu has been measured and, if it would run off the bottom, moved above its trigger. */
+  placed: boolean;
+}
+
+export function PipelineView({ me }: { me: Me }) {
+  const [mine, setMine] = useState(false);
+  const [view, setView] = useState(me.viewCurrency);
+  const board = useLoad(() => api<Board>("GET", `/api/deals/board?owner=${mine ? "me" : "anyone"}`), [mine]);
+  const currencies = useCurrencies();
+  const [over, setOver] = useState<string | null>(null);
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const [creating, setCreating] = useState<{ stageId?: string } | null>(null);
+  const [closing, setClosing] = useState<{ deal: Deal; outcome: "won" | "lost" } | null>(null);
+  const [error, setError] = useState("");
+  const drag = useRef<DragState | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const canWrite = me.user.role !== "viewer";
+
+  const stages = board.data?.stages ?? [];
+  const deals = board.data?.deals ?? [];
+
+  async function moveDeal(deal: Deal, stageId: string) {
+    if (deal.stage.id === stageId || !board.data) return;
+    const target = stages.find((s) => s.id === stageId)!;
+    setError("");
+    // Show the move at once; the server's answer (or a reload on failure) settles it.
+    board.setData({ ...board.data, deals: deals.map((d) => (d.id === deal.id ? { ...d, stage: { ...d.stage, id: stageId, name: target.name } } : d)) });
+    try {
+      const result = await api<{ deal: Deal }>("POST", `/api/deals/${deal.id}/stage`, { version: deal.version, stageId });
+      board.setData({ stages, deals: deals.map((d) => (d.id === deal.id ? { ...result.deal, nextTask: d.nextTask } : d)) });
+    } catch (e) {
+      setError(errorMessage(e));
+      await board.reload();
+    }
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`.card[data-id="${deal.id}"]`)?.focus());
+  }
+
+  async function changeView(next: string) {
+    setView(next);
+    // "All" is a way of looking, not a currency; only a real currency becomes the person's view currency.
+    if (next !== ALL) await api("PUT", "/api/me/view-currency", { currency: next }).catch(() => undefined);
+  }
+
+  // ---------- drag: 1:1 tracking from the grab point, lifted only past the threshold ----------
+
+  function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement;
+    const card = target.closest<HTMLElement>(".card");
+    if (!card || target.closest(".more") || event.button !== 0) return;
+    const rect = card.getBoundingClientRect();
+    drag.current = {
+      dealId: card.dataset.id!,
+      card,
+      startX: event.clientX,
+      startY: event.clientY,
+      grabX: event.clientX - rect.left,
+      grabY: event.clientY - rect.top,
+      width: rect.width,
+      lifted: null,
+      overStageId: null,
+    };
+    if (canWrite) card.setPointerCapture(event.pointerId);
+  }
+
+  function onPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const d = drag.current;
+    if (!d || !canWrite) return;
+    if (!d.lifted) {
+      if (Math.hypot(event.clientX - d.startX, event.clientY - d.startY) < DRAG_THRESHOLD_PX) return;
+      const clone = d.card.cloneNode(true) as HTMLElement;
+      clone.classList.add("lifted");
+      clone.style.width = `${d.width}px`;
+      document.body.appendChild(clone);
+      d.lifted = clone;
+      d.card.classList.add("ghost");
+    }
+    d.lifted.style.left = `${event.clientX - d.grabX}px`;
+    d.lifted.style.top = `${event.clientY - d.grabY}px`;
+    const column = document.elementsFromPoint(event.clientX, event.clientY).find((el) => el.classList.contains("col")) as HTMLElement | undefined;
+    const stageId = column?.dataset.stage ?? null;
+    if (stageId !== d.overStageId) {
+      d.overStageId = stageId;
+      setOver(stageId);
+    }
+  }
+
+  function endDrag(cancelled: boolean) {
+    const d = drag.current;
+    drag.current = null;
+    setOver(null);
+    if (!d) return;
+    if (d.lifted) {
+      d.lifted.remove();
+      d.card.classList.remove("ghost");
+      const deal = deals.find((x) => x.id === d.dealId);
+      if (!cancelled && deal && d.overStageId) void moveDeal(deal, d.overStageId);
+    } else if (!cancelled) {
+      navigate(`/deals/${d.dealId}`);
+    }
+  }
+
+  // Close the menu on any press outside it, as a native menu does.
+  useEffect(() => {
+    if (!menu) return;
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as HTMLElement;
+      if (!t.closest(".menu") && !t.closest(".more")) setMenu(null);
+    };
+    document.addEventListener("pointerdown", onDown);
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(".menu button:not([aria-disabled])")?.focus());
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [menu]);
+
+  function openMenu(deal: Deal, trigger: HTMLElement) {
+    const r = trigger.getBoundingClientRect();
+    setMenu({ deal, trigger, top: r.bottom + 4, left: Math.max(8, r.right - 190), placed: false });
+  }
+
+  // A card low in a long column (or near the bottom of a phone screen) would open its menu below the
+  // viewport, where a fixed menu can't be scrolled to. Measure it once and open it upward instead.
+  useLayoutEffect(() => {
+    if (!menu || menu.placed) return;
+    const element = menuRef.current;
+    if (!element) return;
+    const height = element.getBoundingClientRect().height;
+    const margin = 8;
+    if (menu.top + height <= window.innerHeight - margin) return setMenu({ ...menu, placed: true });
+    const above = menu.trigger.getBoundingClientRect().top - height - 4;
+    setMenu({ ...menu, top: Math.max(margin, above), placed: true });
+  }, [menu]);
+
+  function closeMenu() {
+    menu?.trigger.focus();
+    setMenu(null);
+  }
+
+  function onMenuKey(event: React.KeyboardEvent<HTMLDivElement>) {
+    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not([aria-disabled])")];
+    const i = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      items[(i + 1) % items.length]?.focus();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      items[(i - 1 + items.length) % items.length]?.focus();
+    } else if (event.key === "Escape") closeMenu();
+  }
+
+  const viewOptions = currencies?.enabled ?? [me.viewCurrency];
+
+  return (
+    <>
+      <div className="toolbar">
+        <h2>Pipeline</h2>
+        <div className="seg hide-m" role="group" aria-label="Owner">
+          <button type="button" aria-pressed={!mine} onClick={() => setMine(false)}>
+            Everyone
+          </button>
+          <button type="button" aria-pressed={mine} onClick={() => setMine(true)}>
+            Mine
+          </button>
+        </div>
+        <div className="spacer" />
+        <span className="muted hide-m num" style={{ fontSize: ".8125rem" }}>
+          Open: <Totals deals={deals} view={view} inline />
+        </span>
+        <select className="inline" aria-label="Show totals in" value={view} onChange={(e) => void changeView(e.target.value)}>
+          {(viewOptions.includes(view) || view === ALL ? viewOptions : [view, ...viewOptions]).map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+          <option value={ALL}>All currencies</option>
+        </select>
+        {canWrite && (
+          <button className="btn primary" type="button" onClick={() => setCreating({})} aria-label="New deal">
+            <Icon name="plus" />
+            <span className="hide-m">New deal</span>
+          </button>
+        )}
+      </div>
+      <div className="content board-wrap">
+        {(board.error || error) && (
+          <p className="err" role="alert" style={{ margin: "12px 20px 0" }}>
+            {error || board.error}
+          </p>
+        )}
+        <div
+          className="board"
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={() => endDrag(false)}
+          onPointerCancel={() => endDrag(true)}
+          onKeyDown={(e) => {
+            const card = (e.target as HTMLElement).closest<HTMLElement>(".card");
+            if (card && e.target === card && e.key === "Enter") navigate(`/deals/${card.dataset.id}`);
+          }}
+        >
+          {stages.map((stage) => {
+            const list = deals.filter((d) => d.stage.id === stage.id);
+            return (
+              <section key={stage.id} className={over === stage.id ? "col over" : "col"} data-stage={stage.id} aria-label={stage.name}>
+                <div className="col-head">
+                  <h4>
+                    {stage.name} <span>{list.length}</span>
+                  </h4>
+                  <div className="totals num">
+                    <Totals deals={list} view={view} />
+                  </div>
+                </div>
+                {list.map((deal) => (
+                  <DealCard key={deal.id} deal={deal} canWrite={canWrite} onMenu={openMenu} />
+                ))}
+                {canWrite && list.length === 0 && (
+                  <button type="button" className="add-here" onClick={() => setCreating({ stageId: stage.id })}>
+                    Add a deal
+                  </button>
+                )}
+              </section>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* In a portal: a fixed-position menu inside the app's layout would be placed relative to any ancestor
+          with a transform or backdrop filter (the mobile layout has some), not to the viewport. */}
+      {menu &&
+        createPortal(
+        <div ref={menuRef} className="menu" role="menu" aria-label={`Move ${menu.deal.name}`} style={{ top: menu.top, left: menu.left }} onKeyDown={onMenuKey}>
+          <div className="label">Move to</div>
+          {stages.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              role="menuitem"
+              aria-disabled={s.id === menu.deal.stage.id || undefined}
+              onClick={() => {
+                setMenu(null);
+                void moveDeal(menu.deal, s.id);
+              }}
+            >
+              {s.name}
+            </button>
+          ))}
+          <div className="label">Close</div>
+          {(["won", "lost"] as const).map((outcome) => (
+            <button
+              key={outcome}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenu(null);
+                setClosing({ deal: menu.deal, outcome });
+              }}
+            >
+              {outcome === "won" ? "Mark won" : "Mark lost"}
+            </button>
+          ))}
+        </div>,
+          document.body,
+        )}
+      <DealForm
+        open={creating !== null}
+        stages={stages}
+        initialStageId={creating?.stageId}
+        defaultCurrency={currencies?.default ?? me.currencies.default}
+        onClose={() => setCreating(null)}
+        onSaved={(deal) => {
+          setCreating(null);
+          navigate(`/deals/${deal.id}`);
+        }}
+      />
+      {closing && (
+        <CloseDialog
+          deal={closing.deal}
+          outcome={closing.outcome}
+          pocLive={false}
+          onClose={() => setClosing(null)}
+          onClosed={() => {
+            setClosing(null);
+            void board.reload();
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function DealCard({ deal, canWrite, onMenu }: { deal: Deal; canWrite: boolean; onMenu: (deal: Deal, trigger: HTMLElement) => void }) {
+  const next = deal.nextTask;
+  const late = next?.dueAt ? Date.parse(next.dueAt) < Date.now() : false;
+  return (
+    <article className="card" data-id={deal.id} tabIndex={0} aria-label={deal.name}>
+      {canWrite && (
+        <button className="more" type="button" aria-label={`Move ${deal.name}`} aria-haspopup="menu" onClick={(e) => onMenu(deal, e.currentTarget)}>
+          <Icon name="dots" />
+        </button>
+      )}
+      <span className="t">{deal.name}</span>
+      {deal.company && <span className="co">{deal.company.name}</span>}
+      {next ? (
+        <div className={late ? "next stale" : "next"}>
+          <Icon name="calendar" />
+          {next.subject}
+          {next.dueAt ? `, ${shortWhen(next.dueAt)}` : ""}
+        </div>
+      ) : deal.nextStep ? (
+        <div className="next">{deal.nextStep}</div>
+      ) : (
+        <div className="next stale">
+          <Icon name="alert" />
+          No next step
+        </div>
+      )}
+      <div className="row2">
+        <span className="money num">{formatMoney(deal.amount, deal.currency)}</span>
+        <span style={{ flex: 1 }} />
+        {deal.owner && (
+          <span className="avatar" title={personLabel(deal.owner)} style={{ "--bgc": "#2F86FF" } as CSSProperties}>
+            {initials(deal.owner.name, deal.owner.email)}
+          </span>
+        )}
+      </div>
+    </article>
+  );
+}
