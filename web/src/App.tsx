@@ -4,6 +4,7 @@ import { errorMessage } from "./lib/errors";
 import { navigate, usePath } from "./lib/router";
 import type { Me } from "./lib/types";
 import { LinkLanding } from "./screens/LinkLanding";
+import { Shell } from "./screens/Shell";
 import { SignIn } from "./screens/SignIn";
 
 type Session = { state: "loading" } | { state: "signed_out" } | { state: "signed_in"; me: Me } | { state: "error"; message: string };
@@ -27,6 +28,11 @@ export function App() {
     void refresh();
   }, [refresh]);
 
+  // Tabs read well once signed in; the sign-in screen never names the company.
+  useEffect(() => {
+    document.title = session.state === "signed_in" ? (session.me.company.name ?? "Lite CRM") : "Sign in";
+  }, [session]);
+
   // Redirects live in an effect, never in render.
   useEffect(() => {
     if (session.state === "signed_out" && !SIGNED_OUT_PATHS.has(path)) navigate("/sign-in", { replace: true });
@@ -47,5 +53,10 @@ export function App() {
     );
   }
   if (session.state === "signed_out") return <SignIn onSignedIn={refresh} />;
-  return <p>Signed in as {session.me.user.email}</p>; // Replaced by the shell in Task 8.
+  return (
+    <Shell
+      me={session.me}
+      onCompanySaved={(name) => setSession({ state: "signed_in", me: { ...session.me, company: { name } } })}
+    />
+  );
 }

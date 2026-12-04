@@ -1,0 +1,136 @@
+import { type CSSProperties, Fragment, useState } from "react";
+import { Icon, type IconName } from "../components/Icon";
+import { Sheet } from "../components/Sheet";
+import { Link, usePath } from "../lib/router";
+import { initials } from "../lib/initials";
+import { ROLE_LABEL, type Me } from "../lib/types";
+import { CompanyNameDialog } from "./CompanyNameDialog";
+import { EmptyView } from "./EmptyView";
+import { Settings } from "./settings/Settings";
+
+interface NavItem {
+  path: string;
+  label: string;
+  icon: IconName;
+  empty: string;
+}
+
+// Groups separated by a gap, as in the mock. Approvals arrives with invoices (Plan 9) and only for approvers.
+const NAV_GROUPS: NavItem[][] = [
+  [
+    { path: "/leads", label: "Leads", icon: "inbox", empty: "Leads from your website forms, API and email will show here." },
+    { path: "/pipeline", label: "Pipeline", icon: "board", empty: "Deals and their stages will show here." },
+    { path: "/tasks", label: "Tasks", icon: "check", empty: "Your follow-ups and reminders will show here." },
+  ],
+  [
+    { path: "/contacts", label: "Contacts", icon: "person", empty: "People at the companies you work with will show here." },
+    { path: "/companies", label: "Companies", icon: "building", empty: "The companies you sell to will show here." },
+  ],
+];
+const ALL_ITEMS = NAV_GROUPS.flat();
+const TAB_PATHS = ["/leads", "/pipeline", "/tasks", "/contacts"];
+
+const current = (path: string, prefix: string) => (path === prefix || path.startsWith(`${prefix}/`) ? "page" : undefined);
+
+export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: string) => void }) {
+  const path = usePath();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const { user, company } = me;
+  const item = ALL_ITEMS.find((i) => current(path, i.path));
+
+  let view;
+  if (current(path, "/settings")) view = <Settings me={me} path={path} />;
+  else if (item) view = <EmptyView title={item.label}>{item.empty}</EmptyView>;
+  else
+    view = (
+      <>
+        <div className="toolbar">
+          <h2>Page not found</h2>
+        </div>
+        <div className="content">
+          <div className="empty">
+            <span>There's nothing at this address.</span>
+            <Link to="/leads" className="btn">
+              Go to Leads
+            </Link>
+          </div>
+        </div>
+      </>
+    );
+
+  return (
+    <div className="app">
+      <aside className="sidebar" aria-label="Main">
+        <div className="org">{company.name ?? "Lite CRM"}</div>
+        <nav className="nav">
+          {NAV_GROUPS.map((group, i) => (
+            <Fragment key={i}>
+              {i > 0 && <div className="nav-gap" />}
+              {group.map((n) => (
+                <Link key={n.path} to={n.path} aria-current={current(path, n.path)}>
+                  <Icon name={n.icon} />
+                  {n.label}
+                </Link>
+              ))}
+            </Fragment>
+          ))}
+          <div className="nav-gap" />
+          <Link to="/settings" aria-current={current(path, "/settings")}>
+            <Icon name="gear" />
+            Settings
+          </Link>
+        </nav>
+        <Link to="/settings/profile" className="me">
+          <span className="avatar" style={{ "--bgc": "#2F86FF" } as CSSProperties}>
+            {initials(user.name, user.email)}
+          </span>
+          <span style={{ minWidth: 0 }}>
+            <b>{user.name || user.email}</b>
+            <span className="faint" style={{ fontSize: ".75rem" }}>
+              {ROLE_LABEL[user.role]}
+            </span>
+          </span>
+        </Link>
+        <a className="credit" href="https://litecrm.org" target="_blank" rel="noopener">
+          Lite CRM
+        </a>
+      </aside>
+
+      <main className="main">{view}</main>
+
+      <nav className="tabbar" aria-label="Main">
+        {TAB_PATHS.map((p) => {
+          const n = ALL_ITEMS.find((i) => i.path === p)!;
+          return (
+            <Link key={p} to={p} aria-current={current(path, p)}>
+              <Icon name={n.icon} />
+              {n.label}
+            </Link>
+          );
+        })}
+        <button type="button" onClick={() => setMoreOpen(true)} aria-current={current(path, "/companies") ?? current(path, "/settings")}>
+          <Icon name="dots" />
+          More
+        </button>
+      </nav>
+
+      <Sheet open={moreOpen} title="More" onClose={() => setMoreOpen(false)}>
+        <div className="sheet-links">
+          <Link to="/companies" onClick={() => setMoreOpen(false)}>
+            <Icon name="building" />
+            Companies
+          </Link>
+          <Link to="/settings" onClick={() => setMoreOpen(false)}>
+            <Icon name="gear" />
+            Settings
+          </Link>
+        </div>
+        <a className="more-credit" href="https://litecrm.org" target="_blank" rel="noopener">
+          Lite CRM is free and open source.
+        </a>
+      </Sheet>
+
+      {user.role === "admin" && company.name === null && <CompanyNameDialog onSaved={onCompanySaved} />}
+    </div>
+  );
+}
