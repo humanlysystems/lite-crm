@@ -27,6 +27,7 @@ import { getCurrencies } from "../crm/currencies";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
 import { type ColumnValues, type Guard, changeDetail, changedFields, ifWritten, versionedUpdate } from "../crm/versioned-write";
+import { dealEventData, emitSafely } from "../events";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
@@ -335,6 +336,7 @@ export const dealRoutes = new Hono<AppEnv>()
         nowIso(),
       ),
     );
+    await emitSafely(c.env, "deal.created", () => dealEventData(db, id));
     return c.json({ deal: dealJson(await loadDeal(db, id)) }, 201);
   })
 
@@ -430,19 +432,29 @@ export const dealRoutes = new Hono<AppEnv>()
       },
     });
     // The audit detail stores stage names, not ids, so the timeline still reads right after a rename.
-    return c.json({ deal: dealJson(await loadDeal(db, id)) });
+    const moved = await loadDeal(db, id);
+    await emitSafely(c.env, "deal.stage_changed", () => ({
+      deal: dealJson(moved),
+      from: { id: current.stage_id, name: current.stage_name },
+      to: { id: stageId, name: target?.name ?? "" },
+    }));
+    return c.json({ deal: dealJson(moved) });
   })
 
   .post("/:id/won", requireWriter, async (c) => {
     const body = await parseJson(c, WonBody);
     if (body.reasonId) await assertCloseReason(c.env.DB, body.reasonId, "won");
-    return c.json(await closeDeal(c.env.DB, c.req.param("id"), c.get("user").id, { outcome: "won", ...body, lostTo: "" }));
+    const closed = await closeDeal(c.env.DB, c.req.param("id"), c.get("user").id, { outcome: "won", ...body, lostTo: "" });
+    await emitSafely(c.env, "deal.won", () => closed);
+    return c.json(closed);
   })
 
   .post("/:id/lost", requireWriter, async (c) => {
     const body = await parseJson(c, LostBody);
     await assertCloseReason(c.env.DB, body.reasonId, "lost");
-    return c.json(await closeDeal(c.env.DB, c.req.param("id"), c.get("user").id, { outcome: "lost", ...body, amount: undefined }));
+    const closed = await closeDeal(c.env.DB, c.req.param("id"), c.get("user").id, { outcome: "lost", ...body, amount: undefined });
+    await emitSafely(c.env, "deal.lost", () => closed);
+    return c.json(closed);
   })
 
   /** Reopening keeps the closure on record (stamped as reopened, with the reason why) and clears the close. */

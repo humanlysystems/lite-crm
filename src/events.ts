@@ -1,0 +1,66 @@
+import { dealJson, loadDeal } from "./crm/deals";
+import { LEAD_SELECT, type LeadRow, leadJson } from "./crm/leads";
+import { newId } from "./lib/ids";
+import { nowIso } from "./lib/time";
+
+/** The lead as the app API shows it. The raw intake payload is never part of an event (it can hold anything). */
+export async function leadEventData(db: D1Database, leadId: string) {
+  const row = await db.prepare(`${LEAD_SELECT} WHERE l.id = ?`).bind(leadId).first<LeadRow>();
+  if (!row) throw new Error("lead vanished before its event was sent");
+  return { lead: leadJson(row) };
+}
+
+export async function dealEventData(db: D1Database, dealId: string) {
+  return { deal: dealJson(await loadDeal(db, dealId)) };
+}
+
+/** Events a webhook can subscribe to (design §5). `webhook.test` is sent only on request, to one webhook. */
+export const EVENT_TYPES = ["lead.created", "lead.converted", "deal.created", "deal.stage_changed", "deal.won", "deal.lost"] as const;
+export type SubscribableEvent = (typeof EVENT_TYPES)[number];
+export type EventType = SubscribableEvent | "webhook.test";
+
+export interface WebhookDeliverJob {
+  type: "webhook.deliver";
+  deliveryId: string;
+}
+
+interface WebhookTarget {
+  id: string;
+  events: string;
+}
+
+/**
+ * Records one delivery per subscribed webhook and queues it. Call after the change it reports has been
+ * written. `onlyWebhookId` sends to that webhook alone (test events), subscribed or not.
+ */
+export async function emitEvent(env: Env, type: EventType, data: unknown, onlyWebhookId?: string): Promise<number> {
+  const { results } = await env.DB.prepare("SELECT id, events FROM webhooks WHERE active = 1 AND archived_at IS NULL").all<WebhookTarget>();
+  const targets = results.filter((w) => (onlyWebhookId ? w.id === onlyWebhookId : (JSON.parse(w.events) as string[]).includes(type)));
+  if (targets.length === 0) return 0;
+
+  const eventId = `evt_${newId()}`;
+  const at = nowIso();
+  const payload = JSON.stringify({ id: eventId, type, createdAt: at, data });
+  const deliveries = targets.map((w) => ({ id: newId(), webhookId: w.id }));
+  await env.DB.batch(
+    deliveries.map((d) =>
+      env.DB.prepare(
+        "INSERT INTO webhook_deliveries (id, webhook_id, event_id, event, payload, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      ).bind(d.id, d.webhookId, eventId, type, payload, at, at),
+    ),
+  );
+  await env.JOBS.sendBatch(deliveries.map((d) => ({ body: { type: "webhook.deliver", deliveryId: d.id } satisfies WebhookDeliverJob })));
+  return deliveries.length;
+}
+
+/**
+ * For request handlers: the change is already saved, so a webhook or queue failure is logged and swallowed
+ * (design §5: side effects never undo or fail the thing they report).
+ */
+export async function emitSafely(env: Env, type: EventType, data: () => Promise<unknown> | unknown): Promise<void> {
+  try {
+    await emitEvent(env, type, await data());
+  } catch (error) {
+    console.error(JSON.stringify({ level: "error", event: type, message: error instanceof Error ? error.message : String(error) }));
+  }
+}

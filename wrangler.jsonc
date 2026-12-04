@@ -41,7 +41,12 @@
   // Background work: parsing inbound email now; webhooks and notification email from Plan 6.
   "queues": {
     "producers": [{ "binding": "JOBS", "queue": "lite-crm-jobs" }],
-    "consumers": [{ "queue": "lite-crm-jobs", "max_batch_size": 10, "max_retries": 5 }]
+    // max_retries covers jobs that throw. Webhook retries are scheduled by the job itself (Plan 6) and counted
+    // in webhook_deliveries, so they never use these up. Anything that keeps throwing ends in the DLQ.
+    "consumers": [
+      { "queue": "lite-crm-jobs", "max_batch_size": 10, "max_retries": 5, "dead_letter_queue": "lite-crm-jobs-dlq" },
+      { "queue": "lite-crm-jobs-dlq", "max_batch_size": 10, "max_retries": 2 }
+    ]
   },
   "ratelimits": [
     // Sign-in endpoints: 10 requests per minute per key (IP or email).
@@ -51,5 +56,7 @@
     // /v1 API: per key.
     { "name": "API_LIMITER", "namespace_id": "2003", "simple": { "limit": 120, "period": 60 } }
   ],
+  // Every 15 minutes: task reminders, then cleanup of expired tokens, sessions and old rows (handleSchedule in src/jobs/queue.ts).
+  "triggers": { "crons": ["*/15 * * * *"] },
   "observability": { "enabled": true, "logs": { "enabled": true }, "traces": { "enabled": true } }
 }

@@ -235,9 +235,9 @@ export const intakeAdminRoutes = new Hono<AppEnv>()
       message: `Sent from Settings by ${actor.name || actor.email} to check the ${live.form.name} form.`,
     };
     const result = await intakeLead(
-      c.env.DB,
+      c.env,
       { fields: { ...submission }, extra: {} },
-      { site: live.site.name, form: live.form.name, defaultOwnerId: live.form.default_owner_id, ownHosts: hostsOf(live.allowedOrigins), ref: live.form.id, channel: "Test" },
+      { site: live.site.name, form: live.form.name, defaultOwnerId: live.form.default_owner_id, ownHosts: hostsOf(live.allowedOrigins), ref: live.form.id, channel: "Test", actorId: actor.id },
       submission,
     );
     return c.json({ lead: { id: result.leadId } }, 201);

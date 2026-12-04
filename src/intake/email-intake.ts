@@ -127,7 +127,7 @@ export async function processEmail(env: Env, job: EmailReceivedJob): Promise<Ema
 
   if (!user) {
     const mapped = mapFields({ name: from.name, email: from.address, message: [subject, text].filter(Boolean).join("\n\n") });
-    const result = await intakeLead(env.DB, mapped, { site: "Email", form: job.to, defaultOwnerId: null, ref: `email:${job.to}`, channel: CHANNELS.email }, raw);
+    const result = await intakeLead(env, mapped, { site: "Email", form: job.to, defaultOwnerId: null, ref: `email:${job.to}`, channel: CHANNELS.email }, raw);
     return { kind: "lead", ...result };
   }
 
@@ -160,6 +160,6 @@ export async function processEmail(env: Env, job: EmailReceivedJob): Promise<Ema
 
   // Added in Plan 5: forwarding a prospect's email to the leads address is the quickest way to log a new one.
   const mapped = mapFields({ name: other.name, email: other.address, message: [subject, text].filter(Boolean).join("\n\n") });
-  const result = await intakeLead(env.DB, mapped, { site: "Email", form: "forwarded", defaultOwnerId: user.id, ref: `email:${job.to}`, channel: CHANNELS.email }, raw);
+  const result = await intakeLead(env, mapped, { site: "Email", form: "forwarded", defaultOwnerId: user.id, actorId: user.id, ref: `email:${job.to}`, channel: CHANNELS.email }, raw);
   return { kind: "lead", ...result };
 }

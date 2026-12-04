@@ -89,11 +89,11 @@ export const meRoutes = new Hono<AppEnv>()
     const [name, currencies, own] = await Promise.all([
       getSetting(c.env.DB, COMPANY_NAME_KEY),
       getCurrencies(c.env.DB),
-      c.env.DB.prepare("SELECT view_currency FROM users WHERE id = ?").bind(user.id).first<{ view_currency: string | null }>(),
+      c.env.DB.prepare("SELECT view_currency, notify_email FROM users WHERE id = ?").bind(user.id).first<{ view_currency: string | null; notify_email: number }>(),
     ]);
     // A view currency the Admin has since turned off falls back to the organisation default.
     const viewCurrency = own?.view_currency && currencies.enabled.includes(own.view_currency) ? own.view_currency : currencies.default;
-    return c.json({ user, company: { name }, currencies, viewCurrency, ownViewCurrency: own?.view_currency ?? null });
+    return c.json({ user, company: { name }, currencies, viewCurrency, ownViewCurrency: own?.view_currency ?? null, notifyEmail: own?.notify_email !== 0 });
   })
 
   // null = follow the organisation default.
@@ -102,4 +102,11 @@ export const meRoutes = new Hono<AppEnv>()
     if (currency) await assertEnabledCurrency(c.env.DB, currency);
     await c.env.DB.prepare("UPDATE users SET view_currency = ? WHERE id = ?").bind(currency, c.get("user").id).run();
     return c.json({ ownViewCurrency: currency });
+  })
+
+  /** "Email me about new leads and due tasks" (design §5). Each person's own choice, on by default. */
+  .put("/notify-email", requireUser, async (c) => {
+    const { on } = await parseJson(c, z.object({ on: z.boolean() }));
+    await c.env.DB.prepare("UPDATE users SET notify_email = ? WHERE id = ?").bind(on ? 1 : 0, c.get("user").id).run();
+    return c.json({ notifyEmail: on });
   });

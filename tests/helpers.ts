@@ -1,6 +1,7 @@
 import { env } from "cloudflare:test";
 import { vi } from "vitest";
 import { app } from "../src/app";
+import type { Job } from "../src/jobs/queue";
 import type { Role } from "../src/types";
 
 export const ORIGIN = "http://localhost:8787";
@@ -12,8 +13,16 @@ export type SentEmail = EmailMessageBuilder;
  * that always allows. Storage persists across tests within one file, so the real limiter would trip
  * after ten sign-ins from the same test IP. Rate limiting has its own test using the real binding.
  */
-export function testEnv(): { env: Env; sent: SentEmail[] } {
+export function testEnv(): { env: Env; sent: SentEmail[]; jobs: Job[] } {
   const sent: SentEmail[] = [];
+  // Jobs are recorded, not run: a test that needs one to run passes it to handleJobs itself.
+  const jobs: Job[] = [];
+  const JOBS = {
+    send: async (body: Job) => void jobs.push(body),
+    sendBatch: async (messages: Iterable<MessageSendRequest<Job>>) => {
+      for (const m of messages) jobs.push(m.body);
+    },
+  } as unknown as Queue<Job>;
   const EMAIL: SendEmail = {
     send: async (message: EmailMessage | EmailMessageBuilder) => {
       if ("subject" in message) sent.push(message);
@@ -21,7 +30,7 @@ export function testEnv(): { env: Env; sent: SentEmail[] } {
     },
   };
   const allow: RateLimit = { limit: async () => ({ success: true }) };
-  return { env: { ...env, EMAIL, AUTH_LIMITER: allow, INTAKE_LIMITER: allow, API_LIMITER: allow }, sent };
+  return { env: { ...env, EMAIL, JOBS, AUTH_LIMITER: allow, INTAKE_LIMITER: allow, API_LIMITER: allow }, sent, jobs };
 }
 
 interface CallOptions {
@@ -65,10 +74,10 @@ export async function signIn(e: Env, sent: SentEmail[], email: string): Promise<
 
 /** A fresh env plus a signed-in user of the given role. */
 export async function sessionAs(role: Role, opts: { name?: string } = {}) {
-  const { env, sent } = testEnv();
+  const { env, sent, jobs } = testEnv();
   const user = await seedUser(env, { role, name: opts.name });
   const cookie = await signIn(env, sent, user.email);
-  return { env, sent, user, cookie };
+  return { env, sent, jobs, user, cookie };
 }
 
 /** Calls the app as an already signed-in user and returns status + parsed JSON. */

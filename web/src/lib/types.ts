@@ -16,4 +16,5 @@ export interface Me {
   /** The person's own pick, or the org default when they haven't picked or their pick was turned off. */
   viewCurrency: string;
   ownViewCurrency: string | null;
+  notifyEmail: boolean;
 }
