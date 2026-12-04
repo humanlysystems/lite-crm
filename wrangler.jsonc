@@ -13,7 +13,10 @@
     "APP_NAME": "Lite CRM",
     "APP_ORIGIN": "http://localhost:8787",
     "RP_ID": "localhost",
-    "MAIL_FROM": "crm@example.com"
+    "MAIL_FROM": "crm@example.com",
+    // Public Turnstile site key. This default is Cloudflare's invisible always-pass test key, for local use.
+    // Production: set your own invisible widget's site key here (it is public) and its secret with `wrangler secret put TURNSTILE_SECRET`.
+    "TURNSTILE_SITE_KEY": "1x00000000000000000000BB"
   },
   "d1_databases": [
     {

@@ -17,6 +17,7 @@ import { sendSignInEmail } from "../email/sign-in-email";
 import { AppError } from "../lib/errors";
 import { clientIp, enforceLimit } from "../lib/rate-limit";
 import { parseJson } from "../lib/validate";
+import { COMPANY_NAME_KEY, getSetting } from "../settings-repo";
 import type { AppEnv } from "../types";
 
 const TokenBody = z.object({ token: z.string().min(20).max(100) });
@@ -79,4 +80,6 @@ export const authRoutes = new Hono<AppEnv>()
     return c.json({ ok: true });
   });
 
-export const meRoutes = new Hono<AppEnv>().get("/", requireUser, (c) => c.json({ user: c.get("user") }));
+export const meRoutes = new Hono<AppEnv>().get("/", requireUser, async (c) =>
+  c.json({ user: c.get("user"), company: { name: await getSetting(c.env.DB, COMPANY_NAME_KEY) } }),
+);
