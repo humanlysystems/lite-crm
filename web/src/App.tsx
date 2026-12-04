@@ -3,6 +3,7 @@ import { ApiError, api } from "./lib/api";
 import { errorMessage } from "./lib/errors";
 import { navigate, usePath } from "./lib/router";
 import type { Me } from "./lib/types";
+import { LinkLanding } from "./screens/LinkLanding";
 import { SignIn } from "./screens/SignIn";
 
 type Session = { state: "loading" } | { state: "signed_out" } | { state: "signed_in"; me: Me } | { state: "error"; message: string };
@@ -32,6 +33,8 @@ export function App() {
     if (session.state === "signed_in" && (path === "/" || path === "/sign-in")) navigate("/leads", { replace: true });
   }, [session.state, path]);
 
+  // Before the session checks, so a signed-in person opening a new link still sees it.
+  if (path === "/auth/link") return <LinkLanding onSignedIn={refresh} />;
   if (session.state === "loading") return null;
   if (session.state === "error") {
     return (
