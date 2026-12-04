@@ -26,7 +26,7 @@ export function CompanyNameDialog({ onSaved }: { onSaved: (name: string) => void
   }
 
   return (
-    <Sheet open={open} title="What's your company called?" sub="Shown in the sidebar and in email footers. You can change it later in Settings." onClose={() => setOpen(false)}>
+    <Sheet open={open} title="What's your company called?" sub="Shown in the sidebar and in email footers." onClose={() => setOpen(false)}>
       <form onSubmit={save}>
         <label className="dlg-field">
           Company name
