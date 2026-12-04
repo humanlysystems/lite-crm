@@ -1,0 +1,156 @@
+import { env } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import { call, extractToken, seedUser, sessionCookie, signIn, testEnv } from "./helpers";
+
+describe("POST /api/auth/start", () => {
+  it("says no passkey for a user without one", async () => {
+    const { env } = testEnv();
+    const { email } = await seedUser(env);
+    const res = await call(env, "POST", "/api/auth/start", { body: { email } });
+    expect(await res.json()).toEqual({ passkey: false });
+  });
+
+  it("says passkey for a user with one", async () => {
+    const { env } = testEnv();
+    const { id, email } = await seedUser(env);
+    await env.DB.prepare("INSERT INTO passkeys (id, user_id, public_key, created_at) VALUES ('cred-1', ?, x'00', 'now')").bind(id).run();
+    const res = await call(env, "POST", "/api/auth/start", { body: { email } });
+    expect(await res.json()).toEqual({ passkey: true });
+  });
+
+  it("gives unknown emails a stable answer of the same shape", async () => {
+    const { env } = testEnv();
+    const first = await (await call(env, "POST", "/api/auth/start", { body: { email: "nobody@acme.example" } })).json();
+    const second = await (await call(env, "POST", "/api/auth/start", { body: { email: "NOBODY@acme.example" } })).json();
+    expect(first).toEqual(second);
+    expect(Object.keys(first as object)).toEqual(["passkey"]);
+  });
+});
+
+describe("magic link", () => {
+  it("emails an active user a link and redeems it once", async () => {
+    const { env, sent } = testEnv();
+    const { email } = await seedUser(env);
+    const linkRes = await call(env, "POST", "/api/auth/link", { body: { email } });
+    expect(linkRes.status).toBe(202);
+    expect(sent).toHaveLength(1);
+    const token = extractToken(sent[0]);
+
+    const first = await call(env, "POST", "/api/auth/redeem", { body: { token } });
+    expect(first.status).toBe(200);
+    expect(sessionCookie(first)).toMatch(/^__Host-session=/);
+    expect(first.headers.get("Set-Cookie")).toMatch(/HttpOnly/i);
+    expect(first.headers.get("Set-Cookie")).toMatch(/Secure/i);
+    expect(first.headers.get("Set-Cookie")).toMatch(/SameSite=Lax/i);
+
+    const second = await call(env, "POST", "/api/auth/redeem", { body: { token } });
+    expect(second.status).toBe(400);
+  });
+
+  it("answers 202 for unknown and inactive emails without sending mail", async () => {
+    const { env, sent } = testEnv();
+    const { email } = await seedUser(env, { active: false });
+    expect((await call(env, "POST", "/api/auth/link", { body: { email } })).status).toBe(202);
+    expect((await call(env, "POST", "/api/auth/link", { body: { email: "ghost@acme.example" } })).status).toBe(202);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("rejects an expired token", async () => {
+    const { env, sent } = testEnv();
+    const { email } = await seedUser(env);
+    await call(env, "POST", "/api/auth/link", { body: { email } });
+    await env.DB.prepare("UPDATE login_tokens SET expires_at = '2000-01-01T00:00:00.000Z'").run();
+    const res = await call(env, "POST", "/api/auth/redeem", { body: { token: extractToken(sent[0]) } });
+    expect(res.status).toBe(400);
+  });
+
+  it("does not sign in a user deactivated after the link was sent", async () => {
+    const { env, sent } = testEnv();
+    const { id, email } = await seedUser(env);
+    await call(env, "POST", "/api/auth/link", { body: { email } });
+    await env.DB.prepare("UPDATE users SET active = 0 WHERE id = ?").bind(id).run();
+    const res = await call(env, "POST", "/api/auth/redeem", { body: { token: extractToken(sent[0]) } });
+    expect(res.status).toBe(400);
+  });
+});
+
+describe("sessions", () => {
+  it("GET /api/me returns the signed-in user", async () => {
+    const { env, sent } = testEnv();
+    const { email } = await seedUser(env, { role: "viewer", name: "Vi" });
+    const cookie = await signIn(env, sent, email);
+    const res = await call(env, "GET", "/api/me", { cookie });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ user: { email, role: "viewer", name: "Vi" } });
+  });
+
+  it("GET /api/me without a session is 401", async () => {
+    const { env } = testEnv();
+    expect((await call(env, "GET", "/api/me")).status).toBe(401);
+  });
+
+  it("an idle session older than 7 days is rejected", async () => {
+    const { env, sent } = testEnv();
+    const { email } = await seedUser(env);
+    const cookie = await signIn(env, sent, email);
+    await env.DB.prepare("UPDATE sessions SET last_seen_at = '2000-01-01T00:00:00.000Z'").run();
+    expect((await call(env, "GET", "/api/me", { cookie })).status).toBe(401);
+  });
+
+  it("logout ends this session only", async () => {
+    const { env, sent } = testEnv();
+    const { email } = await seedUser(env);
+    const a = await signIn(env, sent, email);
+    const b = await signIn(env, sent, email);
+    expect((await call(env, "POST", "/api/auth/logout", { cookie: a })).status).toBe(200);
+    expect((await call(env, "GET", "/api/me", { cookie: a })).status).toBe(401);
+    expect((await call(env, "GET", "/api/me", { cookie: b })).status).toBe(200);
+  });
+
+  it("logout-all ends every session of the user", async () => {
+    const { env, sent } = testEnv();
+    const { email } = await seedUser(env);
+    const a = await signIn(env, sent, email);
+    const b = await signIn(env, sent, email);
+    await call(env, "POST", "/api/auth/logout-all", { cookie: a });
+    expect((await call(env, "GET", "/api/me", { cookie: b })).status).toBe(401);
+  });
+
+  it("deactivating a user ends their sessions immediately", async () => {
+    const { env, sent } = testEnv();
+    const { id, email } = await seedUser(env);
+    const cookie = await signIn(env, sent, email);
+    await env.DB.prepare("UPDATE users SET active = 0 WHERE id = ?").bind(id).run();
+    expect((await call(env, "GET", "/api/me", { cookie })).status).toBe(401);
+  });
+});
+
+describe("audit", () => {
+  it("records a successful sign-in", async () => {
+    const { env, sent } = testEnv();
+    const { id, email } = await seedUser(env);
+    await signIn(env, sent, email);
+    const row = await env.DB.prepare("SELECT action, detail FROM audit_log WHERE action = 'auth.sign_in' AND actor_id = ?")
+      .bind(id)
+      .first<{ action: string; detail: string }>();
+    expect(row?.action).toBe("auth.sign_in");
+    expect(JSON.parse(row!.detail)).toEqual({ method: "link" });
+  });
+});
+
+describe("rate limiting", () => {
+  it("the real limiter answers 429 after 10 link requests from one IP in a minute", async () => {
+    const { env: fakeEnv } = testEnv();
+    const realEnv = { ...fakeEnv, AUTH_LIMITER: env.AUTH_LIMITER };
+    const statuses: number[] = [];
+    for (let i = 0; i < 11; i++) {
+      const res = await call(realEnv, "POST", "/api/auth/link", {
+        body: { email: `limit${i}@acme.example` },
+        headers: { "cf-connecting-ip": "203.0.113.9" },
+      });
+      statuses.push(res.status);
+    }
+    expect(statuses.slice(0, 10).every((s) => s === 202)).toBe(true);
+    expect(statuses[10]).toBe(429);
+  });
+});

@@ -1,0 +1,3 @@
+# Copy to .dev.vars (untracked) and set a long random value:
+#   openssl rand -hex 32
+AUTH_SECRET=

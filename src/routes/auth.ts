@@ -1,0 +1,79 @@
+import { Hono } from "hono";
+import { z } from "zod";
+import { auditStatement } from "../audit";
+import { SIGN_IN_LINK_MINUTES, issueLoginToken, redeemLoginToken } from "../auth/login-tokens";
+import { requireUser } from "../auth/require-user";
+import {
+  clearSessionCookie,
+  createSession,
+  revokeAllSessionsStatement,
+  revokeSessionStatement,
+  setSessionCookie,
+} from "../auth/sessions";
+import { passkeyHint } from "../auth/sign-in-hint";
+import { findActiveUserByEmail, findActiveUserById } from "../auth/users-repo";
+import { sendSignInEmail } from "../email/sign-in-email";
+import { AppError } from "../lib/errors";
+import { clientIp, enforceLimit } from "../lib/rate-limit";
+import { parseJson } from "../lib/validate";
+import type { AppEnv } from "../types";
+
+const EmailBody = z.object({ email: z.email().max(254) });
+const TokenBody = z.object({ token: z.string().min(20).max(100) });
+
+export const authRoutes = new Hono<AppEnv>()
+  .post("/start", async (c) => {
+    const { email } = await parseJson(c, EmailBody);
+    await enforceLimit(c.env.AUTH_LIMITER, `start:ip:${clientIp(c)}`);
+    await enforceLimit(c.env.AUTH_LIMITER, `start:email:${email.toLowerCase()}`);
+    return c.json({ passkey: await passkeyHint(c.env.DB, c.env.AUTH_SECRET, email) });
+  })
+
+  .post("/link", async (c) => {
+    const { email } = await parseJson(c, EmailBody);
+    await enforceLimit(c.env.AUTH_LIMITER, `link:ip:${clientIp(c)}`);
+    await enforceLimit(c.env.AUTH_LIMITER, `link:email:${email.toLowerCase()}`);
+    const user = await findActiveUserByEmail(c.env.DB, email);
+    if (user) {
+      const rawToken = await issueLoginToken(c.env.DB, user.id, SIGN_IN_LINK_MINUTES);
+      try {
+        await sendSignInEmail(c.env, { to: user.email, rawToken, purpose: "sign_in" });
+      } catch (err) {
+        // Same answer either way, so the response never reveals whether the address exists.
+        console.error(JSON.stringify({ level: "error", requestId: c.get("requestId"), message: "sign-in email failed", cause: String(err) }));
+      }
+    }
+    return c.json({ sent: true }, 202);
+  })
+
+  .post("/redeem", async (c) => {
+    const { token } = await parseJson(c, TokenBody);
+    await enforceLimit(c.env.AUTH_LIMITER, `redeem:ip:${clientIp(c)}`);
+    const userId = await redeemLoginToken(c.env.DB, token);
+    const user = userId ? await findActiveUserById(c.env.DB, userId) : null;
+    if (!user) {
+      throw new AppError(400, "link_invalid", "This sign-in link has expired or was already used. Request a new one.");
+    }
+    const raw = await createSession(c.env.DB, user.id);
+    await auditStatement(c.env.DB, { actorId: user.id, action: "auth.sign_in", objectType: "user", objectId: user.id, detail: { method: "link" } }).run();
+    setSessionCookie(c, raw);
+    return c.json({ user });
+  })
+
+  .post("/logout", requireUser, async (c) => {
+    await revokeSessionStatement(c.env.DB, c.get("sessionHash")).run();
+    clearSessionCookie(c);
+    return c.json({ ok: true });
+  })
+
+  .post("/logout-all", requireUser, async (c) => {
+    const user = c.get("user");
+    await c.env.DB.batch([
+      revokeAllSessionsStatement(c.env.DB, user.id),
+      auditStatement(c.env.DB, { actorId: user.id, action: "auth.sign_out_everywhere", objectType: "user", objectId: user.id }),
+    ]);
+    clearSessionCookie(c);
+    return c.json({ ok: true });
+  });
+
+export const meRoutes = new Hono<AppEnv>().get("/", requireUser, (c) => c.json({ user: c.get("user") }));
