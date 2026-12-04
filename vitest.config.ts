@@ -10,13 +10,15 @@ export default defineConfig(async () => {
         miniflare: {
           bindings: {
             AUTH_SECRET: "test-only-secret-not-used-anywhere-else",
+            TURNSTILE_SECRET: "test-only-turnstile-secret",
             TEST_MIGRATIONS: migrations,
           },
         },
       }),
     ],
     test: {
-      setupFiles: ["./tests/setup/apply-migrations.ts"],
+      include: ["tests/**/*.test.ts"],
+      setupFiles: ["./tests/setup/apply-migrations.ts", "./tests/setup/stub-turnstile.ts"],
     },
   };
 });

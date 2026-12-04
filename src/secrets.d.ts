@@ -4,6 +4,8 @@
 // as separate interfaces, so each one is augmented.
 interface Secrets {
   AUTH_SECRET: string;
+  // Cloudflare Turnstile secret for the sign-in widget. Locally: the always-pass test secret.
+  TURNSTILE_SECRET: string;
 }
 
 interface Env extends Secrets {}

@@ -1,12 +1,12 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { call, extractToken, seedUser, sessionCookie, signIn, testEnv } from "./helpers";
+import { BOT_OK, call, extractToken, seedUser, sessionCookie, signIn, testEnv, stubTurnstile } from "./helpers";
 
 describe("POST /api/auth/start", () => {
   it("says no passkey for a user without one", async () => {
     const { env } = testEnv();
     const { email } = await seedUser(env);
-    const res = await call(env, "POST", "/api/auth/start", { body: { email } });
+    const res = await call(env, "POST", "/api/auth/start", { body: { email, ...BOT_OK } });
     expect(await res.json()).toEqual({ passkey: false });
   });
 
@@ -14,14 +14,14 @@ describe("POST /api/auth/start", () => {
     const { env } = testEnv();
     const { id, email } = await seedUser(env);
     await env.DB.prepare("INSERT INTO passkeys (id, user_id, public_key, created_at) VALUES ('cred-1', ?, x'00', 'now')").bind(id).run();
-    const res = await call(env, "POST", "/api/auth/start", { body: { email } });
+    const res = await call(env, "POST", "/api/auth/start", { body: { email, ...BOT_OK } });
     expect(await res.json()).toEqual({ passkey: true });
   });
 
   it("gives unknown emails a stable answer of the same shape", async () => {
     const { env } = testEnv();
-    const first = await (await call(env, "POST", "/api/auth/start", { body: { email: "nobody@acme.example" } })).json();
-    const second = await (await call(env, "POST", "/api/auth/start", { body: { email: "NOBODY@acme.example" } })).json();
+    const first = await (await call(env, "POST", "/api/auth/start", { body: { email: "nobody@acme.example", ...BOT_OK } })).json();
+    const second = await (await call(env, "POST", "/api/auth/start", { body: { email: "NOBODY@acme.example", ...BOT_OK } })).json();
     expect(first).toEqual(second);
     expect(Object.keys(first as object)).toEqual(["passkey"]);
   });
@@ -31,7 +31,7 @@ describe("magic link", () => {
   it("emails an active user a link and redeems it once", async () => {
     const { env, sent } = testEnv();
     const { email } = await seedUser(env);
-    const linkRes = await call(env, "POST", "/api/auth/link", { body: { email } });
+    const linkRes = await call(env, "POST", "/api/auth/link", { body: { email, ...BOT_OK } });
     expect(linkRes.status).toBe(202);
     expect(sent).toHaveLength(1);
     const token = extractToken(sent[0]);
@@ -50,15 +50,15 @@ describe("magic link", () => {
   it("answers 202 for unknown and inactive emails without sending mail", async () => {
     const { env, sent } = testEnv();
     const { email } = await seedUser(env, { active: false });
-    expect((await call(env, "POST", "/api/auth/link", { body: { email } })).status).toBe(202);
-    expect((await call(env, "POST", "/api/auth/link", { body: { email: "ghost@acme.example" } })).status).toBe(202);
+    expect((await call(env, "POST", "/api/auth/link", { body: { email, ...BOT_OK } })).status).toBe(202);
+    expect((await call(env, "POST", "/api/auth/link", { body: { email: "ghost@acme.example", ...BOT_OK } })).status).toBe(202);
     expect(sent).toHaveLength(0);
   });
 
   it("rejects an expired token", async () => {
     const { env, sent } = testEnv();
     const { email } = await seedUser(env);
-    await call(env, "POST", "/api/auth/link", { body: { email } });
+    await call(env, "POST", "/api/auth/link", { body: { email, ...BOT_OK } });
     await env.DB.prepare("UPDATE login_tokens SET expires_at = '2000-01-01T00:00:00.000Z'").run();
     const res = await call(env, "POST", "/api/auth/redeem", { body: { token: extractToken(sent[0]) } });
     expect(res.status).toBe(400);
@@ -67,7 +67,7 @@ describe("magic link", () => {
   it("does not sign in a user deactivated after the link was sent", async () => {
     const { env, sent } = testEnv();
     const { id, email } = await seedUser(env);
-    await call(env, "POST", "/api/auth/link", { body: { email } });
+    await call(env, "POST", "/api/auth/link", { body: { email, ...BOT_OK } });
     await env.DB.prepare("UPDATE users SET active = 0 WHERE id = ?").bind(id).run();
     const res = await call(env, "POST", "/api/auth/redeem", { body: { token: extractToken(sent[0]) } });
     expect(res.status).toBe(400);
@@ -145,12 +145,41 @@ describe("rate limiting", () => {
     const statuses: number[] = [];
     for (let i = 0; i < 11; i++) {
       const res = await call(realEnv, "POST", "/api/auth/link", {
-        body: { email: `limit${i}@acme.example` },
+        body: { email: `limit${i}@acme.example`, ...BOT_OK },
         headers: { "cf-connecting-ip": "203.0.113.9" },
       });
       statuses.push(res.status);
     }
     expect(statuses.slice(0, 10).every((s) => s === 202)).toBe(true);
     expect(statuses[10]).toBe(429);
+  });
+});
+
+describe("bot check on sign-in endpoints", () => {
+  const paths = ["/api/auth/start", "/api/auth/link", "/api/auth/passkey/options"] as const;
+
+  for (const path of paths) {
+    it(`${path} refuses a failed bot check`, async () => {
+      const { env } = testEnv();
+      stubTurnstile(false);
+      const res = await call(env, "POST", path, { body: { email: "someone@acme.example", ...BOT_OK } });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: { code: "bot_check" } });
+    });
+
+    it(`${path} refuses a request with no token`, async () => {
+      const { env } = testEnv();
+      const res = await call(env, "POST", path, { body: { email: "someone@acme.example" } });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: { code: "invalid_input" } });
+    });
+  }
+
+  it("a failed bot check sends no email", async () => {
+    const { env, sent } = testEnv();
+    const { email } = await seedUser(env);
+    stubTurnstile(false);
+    await call(env, "POST", "/api/auth/link", { body: { email, ...BOT_OK, ...BOT_OK } });
+    expect(sent).toHaveLength(0);
   });
 });

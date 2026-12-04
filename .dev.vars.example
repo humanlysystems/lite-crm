@@ -1,3 +1,6 @@
-# Copy to .dev.vars (untracked) and set a long random value:
-#   openssl rand -hex 32
+# Copy to .dev.vars (untracked).
+# AUTH_SECRET: a long random value, e.g. openssl rand -hex 32
 AUTH_SECRET=
+# Cloudflare's documented always-pass Turnstile test secret, for local use only.
+# In production: wrangler secret put TURNSTILE_SECRET (the secret of your own invisible widget).
+TURNSTILE_SECRET=1x0000000000000000000000000000000AA

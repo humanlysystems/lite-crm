@@ -11,6 +11,7 @@ import { auditStatement } from "../audit";
 import { consumeChallenge, storeChallenge } from "../auth/challenges";
 import { requireUser } from "../auth/require-user";
 import { createSession, setSessionCookie } from "../auth/sessions";
+import { BotCheckedEmailBody, verifyTurnstile } from "../auth/turnstile";
 import { findActiveUserByEmail, findActiveUserById } from "../auth/users-repo";
 import { base64url, hmacSha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
@@ -19,7 +20,6 @@ import { nowIso } from "../lib/time";
 import { parseJson } from "../lib/validate";
 import type { AppEnv } from "../types";
 
-const EmailBody = z.object({ email: z.email().max(254) });
 const isObject = (v: unknown) => typeof v === "object" && v !== null;
 const VerifyAuthBody = z.object({ challengeId: z.string().max(40), response: z.custom<AuthenticationResponseJSON>(isObject) });
 const VerifyRegisterBody = z.object({
@@ -56,8 +56,9 @@ async function fakeCredentialId(secret: string, email: string): Promise<string> 
 /** Public: sign in with a passkey. */
 export const passkeySignInRoutes = new Hono<AppEnv>()
   .post("/options", async (c) => {
-    const { email } = await parseJson(c, EmailBody);
+    const { email, turnstileToken } = await parseJson(c, BotCheckedEmailBody);
     await enforceLimit(c.env.AUTH_LIMITER, `pk-options:ip:${clientIp(c)}`);
+    await verifyTurnstile(c.env.TURNSTILE_SECRET, turnstileToken, clientIp(c));
     const user = await findActiveUserByEmail(c.env.DB, email);
     const real = user ? await descriptors(c.env.DB, user.id) : [];
     const allowCredentials = real.length > 0 ? real : [{ id: await fakeCredentialId(c.env.AUTH_SECRET, email) }];
