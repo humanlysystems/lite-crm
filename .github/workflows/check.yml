@@ -39,6 +39,15 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run e2e
 
+      # The deploy script must at least parse, and the smoke test it ends with must pass against a fresh local Worker.
+      - run: bash -n deploy.sh
+      - name: Smoke test (local wrangler dev)
+        run: |
+          npx wrangler d1 migrations apply DB --local
+          npx wrangler dev --port 8788 > wrangler-smoke.log 2>&1 &
+          for attempt in $(seq 1 60); do curl -sf http://localhost:8788/api/health > /dev/null && break; sleep 2; done
+          node scripts/smoke.mjs http://localhost:8788
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

@@ -22,3 +22,5 @@ Thumbs.db
 /web/public/fonts/
 /test-results/
 /playwright-report/
+# per-target deploy settings (deploy.env.example is the tracked template)
+deploy.*.env
