@@ -1,6 +1,6 @@
-export type TimelineObject = "lead" | "contact" | "company";
+export type TimelineObject = "lead" | "contact" | "company" | "deal";
 
-const LINK_COLUMN: Record<TimelineObject, string> = { lead: "lead_id", contact: "contact_id", company: "company_id" };
+const LINK_COLUMN: Record<TimelineObject, string> = { lead: "lead_id", contact: "contact_id", company: "company_id", deal: "deal_id" };
 
 interface Actor {
   id: string;
@@ -53,7 +53,8 @@ interface AuditRow {
 }
 
 // activity.created rows are not shown: the activity itself is already on the timeline.
-const HIDDEN_ACTIONS = ["activity.created"];
+// Costs have their own box on the deal, so their audit rows stay out of the timeline too.
+const HIDDEN_ACTIONS = ["activity.created", "deal.cost_added", "deal.cost_removed", "deal.contact_added", "deal.contact_removed"];
 const TIMELINE_LIMIT = 200;
 
 /**

@@ -13,6 +13,7 @@ import {
 import { passkeyHint } from "../auth/sign-in-hint";
 import { BotCheckedEmailBody, verifyTurnstile } from "../auth/turnstile";
 import { findActiveUserByEmail, findActiveUserById } from "../auth/users-repo";
+import { assertEnabledCurrency, getCurrencies } from "../crm/currencies";
 import { sendSignInEmail } from "../email/sign-in-email";
 import { AppError } from "../lib/errors";
 import { clientIp, enforceLimit } from "../lib/rate-limit";
@@ -80,6 +81,25 @@ export const authRoutes = new Hono<AppEnv>()
     return c.json({ ok: true });
   });
 
-export const meRoutes = new Hono<AppEnv>().get("/", requireUser, async (c) =>
-  c.json({ user: c.get("user"), company: { name: await getSetting(c.env.DB, COMPANY_NAME_KEY) } }),
-);
+const ViewCurrencyBody = z.object({ currency: z.string().regex(/^[A-Z]{3}$/).nullable() });
+
+export const meRoutes = new Hono<AppEnv>()
+  .get("/", requireUser, async (c) => {
+    const user = c.get("user");
+    const [name, currencies, own] = await Promise.all([
+      getSetting(c.env.DB, COMPANY_NAME_KEY),
+      getCurrencies(c.env.DB),
+      c.env.DB.prepare("SELECT view_currency FROM users WHERE id = ?").bind(user.id).first<{ view_currency: string | null }>(),
+    ]);
+    // A view currency the Admin has since turned off falls back to the organisation default.
+    const viewCurrency = own?.view_currency && currencies.enabled.includes(own.view_currency) ? own.view_currency : currencies.default;
+    return c.json({ user, company: { name }, currencies, viewCurrency, ownViewCurrency: own?.view_currency ?? null });
+  })
+
+  // null = follow the organisation default.
+  .put("/view-currency", requireUser, async (c) => {
+    const { currency } = await parseJson(c, ViewCurrencyBody);
+    if (currency) await assertEnabledCurrency(c.env.DB, currency);
+    await c.env.DB.prepare("UPDATE users SET view_currency = ? WHERE id = ?").bind(currency, c.get("user").id).run();
+    return c.json({ ownViewCurrency: currency });
+  });

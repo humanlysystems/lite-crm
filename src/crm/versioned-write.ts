@@ -2,7 +2,7 @@ import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
 
-export type RecordTable = "leads" | "contacts" | "companies";
+export type RecordTable = "leads" | "contacts" | "companies" | "deals";
 
 /** Column values for an UPDATE. Keys are column names chosen by our own code, never by request input. */
 export type ColumnValues = Record<string, string | number | null>;
@@ -16,6 +16,36 @@ export interface VersionedUpdate {
   audit: { action: string; objectType: string; detail: Record<string, unknown> };
   /** Extra condition the row must meet, e.g. "status != 'converted'". Written by our code only. */
   extraWhere?: string;
+  /**
+   * Rows that belong to this write (stage history, closures, PoC changes). Each must apply only when the
+   * update did: build it with `ifWritten(table, id, writeId)` in its WHERE clause.
+   */
+  followUps?: (writeId: string, at: string) => D1PreparedStatement[];
+}
+
+/** A WHERE condition (our own SQL) plus its binds, appended to INSERT … SELECT … WHERE statements. */
+export interface Guard {
+  sql: string;
+  binds: (string | number | null)[];
+}
+
+/** SQL fragment + binds that hold only when the record carries this write's id. */
+export function ifWritten(table: RecordTable, id: string, writeId: string): Guard {
+  return { sql: `EXISTS (SELECT 1 FROM ${table} WHERE id = ? AND last_write_id = ?)`, binds: [id, writeId] };
+}
+
+/** An audit row that is written only when the guard holds, for audit entries other than the main one. */
+export function guardedAuditStatement(
+  db: D1Database,
+  guard: Guard,
+  entry: { actorId: string; action: string; objectType: string; objectId: string; detail: Record<string, unknown> },
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO audit_log (id, at, actor_id, action, object_type, object_id, detail)
+       SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`,
+    )
+    .bind(newId(), nowIso(), entry.actorId, entry.action, entry.objectType, entry.objectId, JSON.stringify(entry.detail), ...guard.binds);
 }
 
 const COLUMN = /^[a-z_]+$/;
@@ -45,7 +75,8 @@ export async function versionedUpdate(db: D1Database, update: VersionedUpdate): 
     )
     .bind(newId(), at, update.actorId, update.audit.action, update.audit.objectType, update.id, JSON.stringify(update.audit.detail), update.id, writeId);
 
-  const [result] = await runMappingUniqueErrors(db, [updateStatement, auditStatement]);
+  const followUps = update.followUps?.(writeId, at) ?? [];
+  const [result] = await runMappingUniqueErrors(db, [updateStatement, ...followUps, auditStatement]);
   if (result!.meta.changes === 0) {
     const exists = await db.prepare(`SELECT 1 AS yes FROM ${update.table} WHERE id = ?`).bind(update.id).first();
     if (!exists) throw new AppError(404, "not_found", "Not found.");
@@ -60,6 +91,7 @@ export const staleError = () =>
 const UNIQUE_MESSAGES: Record<string, AppError> = {
   "contacts.email": new AppError(409, "email_taken", "A contact with this email already exists."),
   "companies.domain": new AppError(409, "domain_taken", "A company with this domain already exists."),
+  "deals.source_lead_id": new AppError(409, "already_converted", "This lead has already been converted."),
 };
 
 /** Runs a batch and turns our partial-unique-index violations into 409s with a message people understand. */
