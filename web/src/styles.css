@@ -98,6 +98,11 @@ svg.i { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-widt
 .sidebar .me:hover { background: var(--hover); }
 .sidebar .me b { font-weight: 550; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar .credit { font-size: .75rem; padding: 6px 8px 0; }
+/* The product's mark, quiet until hovered: the company name stays the sidebar's heading. */
+.sidebar .logo-credit { display: block; padding: 10px 8px 2px; opacity: .55; transition: opacity 120ms; }
+.sidebar .logo-credit:hover { opacity: 1; }
+.sidebar .logo-credit img { height: 15px; width: auto; display: block; }
+.app-logo { height: 30px; width: auto; display: block; margin: 0 0 28px; }
 .main { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--surface); }
 .toolbar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 20px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 82%, transparent); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); flex: none; }
 .toolbar h2 { font-size: 1.0625rem; letter-spacing: -.012em; margin: 0; font-weight: 600; }

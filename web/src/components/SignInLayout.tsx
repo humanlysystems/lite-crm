@@ -7,7 +7,10 @@ export function SignInLayout({ children }: { children: ReactNode }) {
     <div className="signin">
       <Scene />
       <div className="signin-side">
-        <div className="signin-card">{children}</div>
+        <div className="signin-card">
+          <img className="app-logo" src="/logo.svg" alt="Lite CRM" width={105} height={30} />
+          {children}
+        </div>
         <div className="footnote">
           <div>Only people invited by an admin can sign in.</div>
           <div className="links">
