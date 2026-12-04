@@ -2,7 +2,7 @@
 
 A small CRM that runs entirely on your own Cloudflare account: Workers, D1, R2, Queues, Email Service and Browser Run. No servers to look after, no third-party SaaS in the path of your customer data.
 
-One organisation per install. Sign-in by emailed link or passkey; only people an Admin invites can get in.
+One organisation per install. Sign-in by emailed link or passkey; only people an Admin invites can get in. Each install has its own `/privacy`, `/terms` and `/security` pages.
 
 - **Leads** from website forms (embed script), an API, inbound webhooks (generic, Google Ads) and email
 - **Contacts, companies and deals** with activity timelines, tasks and reminders, duplicate checks and search
@@ -37,7 +37,7 @@ This downloads Lite CRM into `./lite-crm` and deploys it. Along the way it:
 1. Signs you in to Cloudflare (opens the browser) if Wrangler isn't signed in yet, and asks which account if you have more than one.
 2. Asks where Lite CRM should run: on workers.dev, on a subdomain of one of your domains (`crm.acme.example`), or on the domain itself.
 3. Asks which address sign-in email comes from, and turns on Cloudflare Email Sending for that domain.
-4. Asks for the first Admin's email.
+4. Asks for the first Admin's email, and the address that takes security reports (shown on the install's `/security` page and `/.well-known/security.txt`).
 5. Creates an invisible Turnstile widget for the address, the D1 database, a private R2 bucket and the job queues; applies the migrations; deploys; sets the secrets.
 6. Emails the first Admin a sign-in link, prints the same link, and runs a smoke test.
 
@@ -67,6 +67,7 @@ The deploy sets these. To change one by hand, edit `deploy.production.env` and d
 | `APP_ORIGIN` | The address people open, origin only: `https://crm.acme.example`. Passkeys are tied to its host | variable |
 | `MAIL_FROM` | Sender of sign-in links and notifications, on a domain with Email Sending on | variable |
 | `TURNSTILE_SITE_KEY` | Site key of the invisible [Turnstile](https://developers.cloudflare.com/turnstile/) widget for the host | variable |
+| `SECURITY_EMAIL` | Where security reports go. Shown on `/security` and in `/.well-known/security.txt` | variable |
 | `ROUTE` | The custom domain, when Lite CRM isn't on workers.dev. workers.dev is then off, so the CRM has one address | variable |
 | `TURNSTILE_SECRET` | That widget's secret | secret |
 | `AUTH_SECRET` | Random 32 bytes. Signs sessions and seals webhook secrets | secret |

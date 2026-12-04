@@ -10,6 +10,7 @@ test.describe("sign-in screen", () => {
     await expect(page.getByText("Only people invited by an admin can sign in.")).toBeVisible();
     await expect(page.getByRole("link", { name: "Privacy" })).toHaveAttribute("href", "/privacy");
     await expect(page.getByRole("link", { name: "Terms" })).toHaveAttribute("href", "/terms");
+    await expect(page.getByRole("link", { name: "Security" })).toHaveAttribute("href", "/security");
     const credit = page.getByRole("link", { name: "Lite CRM is free and open source." });
     await expect(credit).toHaveAttribute("href", "https://litecrm.org");
     await expect(credit).toHaveAttribute("rel", "noopener");

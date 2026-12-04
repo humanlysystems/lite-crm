@@ -2,7 +2,7 @@ import { renderMarkdown } from "./markdown";
 
 export type LegalPage = "privacy" | "terms";
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
@@ -24,15 +24,23 @@ function sections(page: LegalPage, who: string): string {
   if (page === "privacy") {
     return `<p>This page explains what this CRM stores, where it runs, and who can see it.</p>
 <h2>Where it runs</h2>
-<p>This CRM runs entirely on Cloudflare: the app on Cloudflare Workers, records in Cloudflare D1, files in Cloudflare R2, and email through Cloudflare Email Service. Cloudflare processes this data on behalf of ${who}.</p>
+<p>This CRM runs entirely on Cloudflare: the app on Cloudflare Workers, records in Cloudflare D1, files in a private Cloudflare R2 bucket, background jobs on Cloudflare Queues, and email through Cloudflare Email Service. PDFs are drawn by Cloudflare Browser Run. Cloudflare processes this data on behalf of ${who}. How it is protected is on the <a href="/security">security page</a>.</p>
 <h2>Bot protection</h2>
-<p>The sign-in page uses Cloudflare Turnstile in invisible mode to check that requests come from a person, not a bot. Turnstile reads signals from your browser for that check only. It doesn't set tracking cookies, and you'll only see it if it needs you to confirm.</p>
+<p>The sign-in page uses Cloudflare Turnstile in invisible mode to check that requests come from a person, not a bot. Turnstile reads signals from your browser for that check only. It doesn't set tracking cookies, and you'll only see it if it needs you to confirm. Cloudflare's <a href="https://www.cloudflare.com/turnstile-privacy-policy/" target="_blank" rel="noopener">Turnstile privacy addendum</a> covers what it does with those signals.</p>
 <h2>Cookies</h2>
-<p>One cookie keeps you signed in. It's strictly necessary and expires after 7 days without use. There are no analytics, advertising or tracking cookies.</p>
-<h2>What's stored</h2>
-<p>Your name, work email, role, passkeys you add, and a log of sign-ins and changes. The CRM also holds the leads, contacts, companies and deals your team enters. Only people ${who} invites can sign in and see them.</p>
+<p>One cookie keeps you signed in. It's strictly necessary, expires after 7 days without use, and lasts 30 days at most. People signing a document get a second one, for that document's page only, that lasts one hour. There are no analytics, advertising or tracking cookies.</p>
+<h2>People who use the CRM</h2>
+<p>Your name, work email, role, passkeys you add, and a log of sign-ins and changes. The CRM also holds the leads, contacts, companies, deals, invoices and documents your team enters, and files attached to them. Only people ${who} invites can sign in and see them.</p>
+<h2>People asked to sign</h2>
+<p>When ${who} sends you a document to sign, the CRM keeps your name and email, the times you opened, approved or signed it, your signature, and the IP address and browser you used. These go into the signed PDF's audit certificate, so the signature can be checked later. Your sign-in code is stored only as a hash.</p>
+<h2>Website forms and email</h2>
+<p>What you send through ${who}'s website forms, or to an address the CRM reads, becomes a lead with the details you gave. Your IP address is used to limit repeated sends and isn't stored with the lead.</p>
+<h2>Payments</h2>
+<p>If ${who} takes card payments, the pay button sends you to Stripe. The CRM sends Stripe the invoice number, amount and currency, and never sees your card details.</p>
+<h2>Sharing</h2>
+<p>Nothing is sold or shared for advertising. Data leaves the CRM only through features ${who} turns on: emails it sends, webhooks to systems ${who} chooses, exports, and Stripe.</p>
 <h2>Keeping and removing data</h2>
-<p>Data stays until ${who} deletes it. To ask what's held about you, or to have it removed, contact ${who}.</p>`;
+<p>Data stays until ${who} deletes it. Signed documents and their audit certificates are kept as a record of the signature. To ask what's held about you, to have it corrected or removed, contact ${who}.</p>`;
   }
   return `<h2>Who can use it</h2>
 <p>Only people ${who} invites. Keep your sign-in links and passkeys to yourself.</p>
@@ -47,21 +55,35 @@ function sections(page: LegalPage, who: string): string {
 export const LEGAL_TEXT_KEY: Record<LegalPage, string> = { privacy: "legal_privacy", terms: "legal_terms" };
 
 /**
- * The legal page: the Admin's own Markdown when they've written some (Settings → General), otherwise the
- * default text, a starting point and not legal advice (design §4).
+ * The page around every legal and security text: no scripts, self-hosted fonts, a link back to sign-in and
+ * the Lite CRM credit. `bodyHtml` must already be escaped.
  */
-export function renderLegalPage(page: LegalPage, companyName: string | null, customMarkdown: string | null = null): string {
-  const who = companyName ? escapeHtml(companyName) : "the operator of this site";
-  const whoAtSentenceStart = companyName ? who : "The operator of this site";
-  const title = page === "privacy" ? "Privacy" : "Terms";
+export function renderTextPage(title: string, metaLine: string, bodyHtml: string): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light only"><title>${title}</title><style>${STYLE}</style></head>
 <body><article>
 <a class="back" href="/sign-in">Back to sign in</a>
 <h1>${title}</h1>
-<p class="meta">${whoAtSentenceStart} runs this CRM.</p>
-${customMarkdown?.trim() ? renderMarkdown(customMarkdown) : sections(page, who)}
+<p class="meta">${metaLine}</p>
+${bodyHtml}
 <footer><a href="https://litecrm.org" target="_blank" rel="noopener">Lite CRM is free and open source.</a></footer>
 </article></body></html>`;
+}
+
+/** The company name escaped for HTML, or the stand-in used before an Admin has set one. */
+export function operatorNames(companyName: string | null): { who: string; whoAtSentenceStart: string } {
+  const who = companyName ? escapeHtml(companyName) : "the operator of this site";
+  return { who, whoAtSentenceStart: companyName ? who : "The operator of this site" };
+}
+
+/**
+ * The legal page: the Admin's own Markdown when they've written some (Settings → General), otherwise the
+ * default text, a starting point and not legal advice (design §4).
+ */
+export function renderLegalPage(page: LegalPage, companyName: string | null, customMarkdown: string | null = null): string {
+  const { who, whoAtSentenceStart } = operatorNames(companyName);
+  const title = page === "privacy" ? "Privacy" : "Terms";
+  const body = customMarkdown?.trim() ? renderMarkdown(customMarkdown) : sections(page, who);
+  return renderTextPage(title, `${whoAtSentenceStart} runs this CRM.`, body);
 }

@@ -15,6 +15,7 @@ export interface DeploySettings {
   rpId: string;
   mailFrom: string;
   turnstileSiteKey: string;
+  securityEmail: string;
   route: string | null;
 }
 

@@ -29,7 +29,7 @@ const BASE = `{
 }`;
 
 const DB_ID = "3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f";
-const settings = { APP_ORIGIN: "https://crm.acme.example", MAIL_FROM: "crm@acme.example", TURNSTILE_SITE_KEY: "0x4AAAAAAAexample" };
+const settings = { APP_ORIGIN: "https://crm.acme.example", MAIL_FROM: "crm@acme.example", TURNSTILE_SITE_KEY: "0x4AAAAAAAexample", SECURITY_EMAIL: "Security@Acme.example" };
 
 describe("deploy config", () => {
   it("strips comments and trailing commas but keeps // inside strings", () => {
@@ -57,18 +57,21 @@ describe("deploy config", () => {
     expect(() => resourceNames("dev")).toThrow(/Unknown target/);
   });
 
-  it("checks settings: https origin only, mail address, Turnstile key, route only for production on the same host", () => {
+  it("checks settings: https origin only, mail address, Turnstile key, security contact, route only for production on the same host", () => {
     expect(deploySettings("staging", settings)).toEqual({
       origin: "https://crm.acme.example",
       rpId: "crm.acme.example",
       mailFrom: "crm@acme.example",
       turnstileSiteKey: "0x4AAAAAAAexample",
+      securityEmail: "security@acme.example",
       route: null,
     });
     expect(() => deploySettings("staging", { ...settings, APP_ORIGIN: "http://crm.acme.example" })).toThrow(/https/);
     expect(() => deploySettings("staging", { ...settings, APP_ORIGIN: "https://crm.acme.example/app" })).toThrow(/origin only/);
     expect(() => deploySettings("staging", { ...settings, MAIL_FROM: "nope" })).toThrow(/MAIL_FROM/);
     expect(() => deploySettings("staging", { ...settings, TURNSTILE_SITE_KEY: "" })).toThrow(/TURNSTILE_SITE_KEY/);
+    expect(() => deploySettings("staging", { ...settings, SECURITY_EMAIL: "" })).toThrow(/SECURITY_EMAIL/);
+    expect(() => deploySettings("staging", { ...settings, SECURITY_EMAIL: "not an address" })).toThrow(/SECURITY_EMAIL/);
     expect(() => deploySettings("staging", { ...settings, ROUTE: "crm.acme.example" })).toThrow(/production only/);
     expect(() => deploySettings("production", { ...settings, ROUTE: "other.acme.example" })).toThrow(/host of APP_ORIGIN/);
     expect(deploySettings("production", { ...settings, ROUTE: "crm.acme.example" }).route).toBe("crm.acme.example");
@@ -80,7 +83,7 @@ describe("deploy config", () => {
     const config = JSON.parse(stripJsonComments(text));
     expect(config.$schema).toBeUndefined();
     expect(config.name).toBe("lite-crm-staging");
-    expect(config.vars).toEqual({ APP_ORIGIN: "https://crm.acme.example", RP_ID: "crm.acme.example", MAIL_FROM: "crm@acme.example", TURNSTILE_SITE_KEY: "0x4AAAAAAAexample", APP_NAME: "Lite CRM" });
+    expect(config.vars).toEqual({ APP_ORIGIN: "https://crm.acme.example", RP_ID: "crm.acme.example", MAIL_FROM: "crm@acme.example", TURNSTILE_SITE_KEY: "0x4AAAAAAAexample", SECURITY_EMAIL: "security@acme.example", APP_NAME: "Lite CRM" });
     expect(config.d1_databases[0]).toMatchObject({ database_name: "lite-crm-staging", database_id: DB_ID, migrations_dir: "migrations" });
     expect(config.r2_buckets[0].bucket_name).toBe("lite-crm-staging-files");
     expect(config.queues.producers[0].queue).toBe("lite-crm-staging-jobs");

@@ -14,6 +14,7 @@ export function SignInLayout({ children }: { children: ReactNode }) {
             {/* Full page loads: the Worker serves these, not the React app. */}
             <a href="/privacy">Privacy</a>
             <a href="/terms">Terms</a>
+            <a href="/security">Security</a>
           </div>
           <div>
             <a href="https://litecrm.org" target="_blank" rel="noopener">
