@@ -195,6 +195,17 @@ describe("intake settings API", () => {
     expect(mapping.status).toBe(400);
   });
 
+  it("accepts only http and https thank-you redirects", async () => {
+    const { env, cookie, siteId, form } = await siteWithForm();
+    for (const redirectUrl of ["javascript:alert(1)", "data:text/html,<script>alert(1)</script>", "ftp://acmelabs.example/thanks"]) {
+      expect((await json(env, cookie, "POST", "/api/intake/forms", { siteId, name: "f", redirectUrl })).status).toBe(400);
+      expect((await json(env, cookie, "PATCH", `/api/intake/forms/${form.id}`, { redirectUrl })).status).toBe(400);
+    }
+    for (const redirectUrl of ["https://acmelabs.example/thanks", "http://localhost:3000/thanks", ""]) {
+      expect((await json(env, cookie, "POST", "/api/intake/forms", { siteId, name: "f", redirectUrl })).status).toBe(201);
+    }
+  });
+
   it("sends a test lead through the real pipeline", async () => {
     const { env, cookie, form, user } = await siteWithForm();
     const res = await json<{ lead: { id: string } }>(env, cookie, "POST", `/api/intake/forms/${form.id}/test`);

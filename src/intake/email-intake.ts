@@ -16,6 +16,66 @@ export interface EmailReceivedJob {
   key: string;
   /** The intake address it was sent to (already checked against the allowlist). */
   to: string;
+  /**
+   * SMTP envelope sender (MAIL FROM), lowercased. Optional only because jobs queued before this field existed
+   * lack it; such jobs are never trusted as a user's mail.
+   */
+  envelopeFrom?: string;
+  /**
+   * True when Cloudflare's Authentication-Results reported DMARC pass for the envelope sender's domain.
+   * Missing (older jobs) means false.
+   */
+  senderAuthenticated?: boolean;
+}
+
+/** Same binding, three keys: one sender, one sending domain, and every inbound message together. */
+function inboundLimitKeys(envelopeFrom: string): string[] {
+  const domain = envelopeFrom.split("@").at(-1) ?? "";
+  // The envelope sender is chosen by whoever connects, so a per-address key alone is bypassed by rotating
+  // mailboxes. The domain key catches rotation within one domain; the global key caps a many-domain flood
+  // (it shares INTAKE_LIMITER's limit, which is ample for a small team's inbound mail).
+  return [`mail:${envelopeFrom}`, `mail-domain:${domain}`, "email:all"];
+}
+
+async function withinInboundLimits(limiter: RateLimit, envelopeFrom: string): Promise<boolean> {
+  for (const key of inboundLimitKeys(envelopeFrom)) {
+    const { success } = await limiter.limit({ key });
+    if (!success) return false;
+  }
+  return true;
+}
+
+/** Removes RFC 8601 comments "( … )", innermost first, so text inside a comment can never look like a result. */
+function stripHeaderComments(value: string): string {
+  let previous: string;
+  let current = value;
+  do {
+    previous = current;
+    current = current.replace(/\([^()]*\)/g, " ");
+  } while (current !== previous);
+  return current;
+}
+
+/**
+ * True only when the Authentication-Results header(s) report DMARC pass for exactly `domain`.
+ *
+ * Deliberately conservative: a sender can put its own Authentication-Results header in the message, so every
+ * dmarc= result present must be "pass" with header.from equal to `domain`; any other dmarc result, a missing
+ * header.from, or no dmarc result at all counts as not authenticated. Several headers arrive joined with ", ".
+ */
+export function dmarcPassedFor(authenticationResults: string | null, domain: string): boolean {
+  if (!authenticationResults || !domain) return false;
+  const expectedDomain = domain.toLowerCase();
+  const results = stripHeaderComments(authenticationResults.toLowerCase())
+    .split(/[;,]/)
+    .map((part) => part.trim())
+    .filter((part) => part.startsWith("dmarc="));
+  if (results.length === 0) return false;
+  return results.every((result) => {
+    const verdict = result.match(/^dmarc=([a-z]+)/)?.[1];
+    const headerFrom = result.match(/\bheader\.from=([^\s;,]+)/)?.[1];
+    return verdict === "pass" && headerFrom === expectedDomain;
+  });
 }
 
 /**
@@ -27,15 +87,20 @@ export async function receiveEmail(message: ForwardableEmailMessage, env: Env): 
   const { addresses } = await getEmailIntake(env.DB);
   if (!addresses.includes(to)) return message.setReject("Unknown recipient");
   if (message.rawSize > MAX_EMAIL_BYTES) return message.setReject("Message too large");
-  const { success } = await env.INTAKE_LIMITER.limit({ key: `mail:${message.from.trim().toLowerCase()}` });
-  if (!success) return message.setReject("Too many messages from this sender. Try again later.");
+  const envelopeFrom = message.from.trim().toLowerCase();
+  if (!(await withinInboundLimits(env.INTAKE_LIMITER, envelopeFrom))) {
+    return message.setReject("Too many messages from this sender. Try again later.");
+  }
+  // Recorded now because only the email() event sees Cloudflare's verdict; processEmail decides with it.
+  const senderDomain = envelopeFrom.split("@").at(-1) ?? "";
+  const senderAuthenticated = dmarcPassedFor(message.headers.get("Authentication-Results"), senderDomain);
 
   // The raw stream can be read once; buffer it (≤ 10 MB) so R2 gets a body of known length.
   const raw = await new Response(message.raw).arrayBuffer();
   const now = new Date();
   const key = `mail/${now.toISOString().slice(0, 7)}/${newId(now)}.eml`;
   await env.FILES.put(key, raw, { httpMetadata: { contentType: "message/rfc822" } });
-  await env.JOBS.send({ type: "email.received", key, to } satisfies EmailReceivedJob);
+  await env.JOBS.send({ type: "email.received", key, to, envelopeFrom, senderAuthenticated } satisfies EmailReceivedJob);
 }
 
 // ---------- parsing (queue consumer) ----------
@@ -102,6 +167,21 @@ async function userEmails(db: D1Database): Promise<Set<string>> {
   return new Set(results.map((r) => r.email));
 }
 
+/**
+ * True when the message may be treated as sent by the address in its header From: Cloudflare saw DMARC pass
+ * for the envelope sender's domain, and the envelope sender is that same address. Jobs queued before these
+ * fields existed have neither, so they are never trusted.
+ */
+function senderIsVerified(job: EmailReceivedJob, headerFromAddress: string): boolean {
+  if (job.senderAuthenticated !== true || !job.envelopeFrom) return false;
+  return job.envelopeFrom.toLowerCase() === headerFromAddress.toLowerCase();
+}
+
+/** activities.source_ref for an email logged from a stored message. */
+function emailSourceRef(job: EmailReceivedJob): string {
+  return `email:${job.key}`;
+}
+
 export type EmailOutcome =
   | { kind: "lead"; leadId: string; deduped: boolean }
   | { kind: "activity"; on: "contact" | "lead"; recordId: string }
@@ -110,7 +190,7 @@ export type EmailOutcome =
 /**
  * Turns one stored message into CRM data:
  * - from a stranger → a lead (dedupe applies, like every source);
- * - from one of our users (forward or BCC) → an email activity on the other party's contact or open lead,
+ * - from one of our users (forward or BCC; verified by DMARC and the envelope, see senderIsVerified) → an email activity on the other party's contact or open lead,
  *   or a new lead owned by that user if the other party is unknown.
  */
 export async function processEmail(env: Env, job: EmailReceivedJob): Promise<EmailOutcome> {
@@ -123,7 +203,9 @@ export async function processEmail(env: Env, job: EmailReceivedJob): Promise<Ema
   const subject = (email.subject ?? "").trim().slice(0, 300);
   const text = bodyText(email);
   const raw = { r2Key: job.key, subject, from: from.address, to: job.to, date: email.date ?? null, messageId: email.messageId ?? null };
-  const user = await activeUserByEmail(env.DB, from.address);
+  // The header From is whatever the sender typed; it only names one of our users when it is also the
+  // DMARC-authenticated envelope sender. Anything else goes down the stranger path and becomes a lead.
+  const user = senderIsVerified(job, from.address) ? await activeUserByEmail(env.DB, from.address) : null;
 
   if (!user) {
     const mapped = mapFields({ name: from.name, email: from.address, message: [subject, text].filter(Boolean).join("\n\n") });
@@ -149,11 +231,15 @@ export async function processEmail(env: Env, job: EmailReceivedJob): Promise<Ema
 
   if (contact || lead) {
     const at = nowIso();
+    // Queues deliver at least once: a redelivered job must not log the same email twice. The stored message's
+    // R2 key identifies it (one key per received message, not chosen by the sender, unlike Message-ID), and the
+    // partial unique index on activities.source_ref (migration 0010) turns the second insert into a no-op.
     await env.DB.prepare(
-      `INSERT INTO activities (id, type, subject, body, done_at, owner_id, contact_id, lead_id, created_at, updated_at, created_by, updated_by)
-       VALUES (?, 'email', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO activities (id, type, subject, body, done_at, owner_id, contact_id, lead_id, created_at, updated_at, created_by, updated_by, source_ref)
+       VALUES (?, 'email', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (source_ref) WHERE source_ref IS NOT NULL DO NOTHING`,
     )
-      .bind(newId(), subject || "Email", text, at, user.id, contact?.id ?? null, contact ? null : lead!.id, at, at, user.id, user.id)
+      .bind(newId(), subject || "Email", text, at, user.id, contact?.id ?? null, contact ? null : lead!.id, at, at, user.id, user.id, emailSourceRef(job))
       .run();
     return { kind: "activity", on: contact ? "contact" : "lead", recordId: (contact ?? lead)!.id };
   }

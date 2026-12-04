@@ -26,10 +26,13 @@ const OwnerId = z.string().max(64).nullable();
 
 const SiteBody = z.object({ name: text(120).min(1), allowedOrigins: Origins, turnstile: z.boolean() });
 const SitePatch = SiteBody.partial();
+// The visitor's browser is sent here after submitting; javascript:, data: and other schemes would run or
+// show content on our origin's say-so, so only web URLs are accepted.
+const RedirectUrl = z.union([z.literal(""), z.url({ protocol: /^https?$/ }).max(1000)]);
 const FormBody = z.object({
   siteId: z.string().max(64),
   name: text(120).min(1),
-  redirectUrl: z.union([z.literal(""), z.url().max(1000)]).default(""),
+  redirectUrl: RedirectUrl.default(""),
   fieldMapping: Mapping.default({}),
   defaultOwnerId: OwnerId.default(null),
 });

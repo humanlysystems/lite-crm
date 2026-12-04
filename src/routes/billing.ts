@@ -1,9 +1,10 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
 import { requireRole, requireUser } from "../auth/require-user";
 import { assertEnabledCurrency } from "../crm/currencies";
 import { isCurrencyCode } from "../crm/money";
+import { assertVisible } from "../crm/visibility";
 import {
   BUSINESS_PROFILE_KEY,
   COUNTER_KEYS,
@@ -164,6 +165,15 @@ function clearDefault(db: D1Database, table: "tax_rates" | "invoice_templates") 
 /** Tax IDs belong to us (no company) or to one customer company. */
 function taxIdOwner(company: string | undefined): { type: "business" | "company"; id: string | null } {
   return company ? { type: "company", id: company } : { type: "business", id: null };
+}
+
+/**
+ * A customer company's tax IDs are part of that company's record, so "Sales see only their own records"
+ * applies: a company outside the person's scope answers 404, as the company itself would. Our own
+ * (business) tax IDs have no owner record and are governed by role checks instead.
+ */
+async function assertTaxIdOwnerVisible(c: Context<AppEnv>, ownerType: string, ownerId: string | null): Promise<void> {
+  if (ownerType === "company") await assertVisible(c, "companies", ownerId);
 }
 
 const IMAGE_SLOTS: BusinessImage[] = ["logo", "icon", "seal"];
@@ -357,6 +367,7 @@ export const billingRoutes = new Hono<AppEnv>()
   // --- Tax IDs: ours (?company omitted) or a customer company's (?company=<id>) ---------------
   .get("/tax-ids", async (c) => {
     const owner = taxIdOwner(c.req.query("company"));
+    await assertTaxIdOwnerVisible(c, owner.type, owner.id);
     const { results } = await c.env.DB.prepare(
       "SELECT id, label, value, show_on_invoice FROM tax_ids WHERE owner_type = ? AND owner_id IS ? ORDER BY position, created_at",
     )
@@ -373,6 +384,7 @@ export const billingRoutes = new Hono<AppEnv>()
       const company = await c.env.DB.prepare("SELECT 1 AS yes FROM companies WHERE id = ? AND archived_at IS NULL").bind(owner.id).first();
       if (!company) throw notFound();
     }
+    await assertTaxIdOwnerVisible(c, owner.type, owner.id);
     const id = newId();
     const now = nowIso();
     await c.env.DB.batch([
@@ -388,11 +400,12 @@ export const billingRoutes = new Hono<AppEnv>()
     const body = await parseJson(c, TaxIdBody.partial());
     const id = c.req.param("id");
     const actor = c.get("user");
-    const row = await c.env.DB.prepare("SELECT id, owner_type, label, value, show_on_invoice FROM tax_ids WHERE id = ?")
+    const row = await c.env.DB.prepare("SELECT id, owner_type, owner_id, label, value, show_on_invoice FROM tax_ids WHERE id = ?")
       .bind(id)
-      .first<TaxIdRow & { owner_type: string }>();
+      .first<TaxIdRow & { owner_type: string; owner_id: string | null }>();
     if (!row) throw notFound();
     if (row.owner_type === "business" && actor.role !== "admin" && actor.role !== "accounts") throw new AppError(403, "forbidden", "You don't have access to this.");
+    await assertTaxIdOwnerVisible(c, row.owner_type, row.owner_id);
     await c.env.DB.batch([
       c.env.DB.prepare("UPDATE tax_ids SET label = ?, value = ?, show_on_invoice = ?, updated_at = ? WHERE id = ?").bind(
         body.label ?? row.label,
@@ -409,9 +422,10 @@ export const billingRoutes = new Hono<AppEnv>()
   .delete("/tax-ids/:id", INVOICE_WRITERS, async (c) => {
     const id = c.req.param("id");
     const actor = c.get("user");
-    const row = await c.env.DB.prepare("SELECT owner_type FROM tax_ids WHERE id = ?").bind(id).first<{ owner_type: string }>();
+    const row = await c.env.DB.prepare("SELECT owner_type, owner_id FROM tax_ids WHERE id = ?").bind(id).first<{ owner_type: string; owner_id: string | null }>();
     if (!row) throw notFound();
     if (row.owner_type === "business" && actor.role !== "admin" && actor.role !== "accounts") throw new AppError(403, "forbidden", "You don't have access to this.");
+    await assertTaxIdOwnerVisible(c, row.owner_type, row.owner_id);
     await c.env.DB.batch([
       c.env.DB.prepare("DELETE FROM tax_ids WHERE id = ?").bind(id),
       auditStatement(c.env.DB, { actorId: actor.id, action: "billing.tax_id_removed", objectType: "tax_id", objectId: id }),

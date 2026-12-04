@@ -3,6 +3,7 @@ import { splitName } from "../crm/convert";
 import { getCurrencies } from "../crm/currencies";
 import { newDealStatements } from "../crm/deals";
 import { isCurrencyCode } from "../crm/money";
+import { isAllowedLinkedInUrl } from "../crm/linkedin-url";
 import { InvalidDomainError, normaliseDomain, normaliseEmail } from "../crm/normalise";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
@@ -153,6 +154,10 @@ function planContact(v: Values, line: number, lookup: Lookup): PlannedRow {
   const email = normaliseEmail(v.email);
   if (!first && !last && !email) return { line, outcome: "error", message: "No name or email." };
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { line, outcome: "error", message: `“${v.email}” isn't an email address.` };
+  // Same rule as the contact form (LinkedInUrlSchema): the link is rendered as a link, so only https gets in.
+  // A bad cell fails the row, like a bad email does, rather than being silently dropped.
+  const linkedinUrl = (v.linkedin ?? "").trim();
+  if (!isAllowedLinkedInUrl(linkedinUrl)) return { line, outcome: "error", message: `“${linkedinUrl}” isn't an https LinkedIn link.` };
   if (email && lookup.contactByEmail.has(email)) return { line, outcome: "skip", message: `${email} is already a contact.` };
   const ownerId = ownerFor(v.owner ?? "", lookup);
   const company = newCompanyStatement(v.company ?? "", lookup, ownerId);
@@ -169,7 +174,7 @@ function planContact(v: Values, line: number, lookup: Lookup): PlannedRow {
           `INSERT INTO contacts (id, first_name, last_name, email, phone, title, linkedin_url, company_id, owner_id, created_at, updated_at, created_by, updated_by)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(id, first.slice(0, 100), last.slice(0, 100), email, (v.phone ?? "").trim().slice(0, 50), (v.title ?? "").trim().slice(0, 120), (v.linkedin ?? "").trim().slice(0, 300), companyId, ownerId, at, at, lookup.importer.id, lookup.importer.id),
+        .bind(id, first.slice(0, 100), last.slice(0, 100), email, (v.phone ?? "").trim().slice(0, 50), (v.title ?? "").trim().slice(0, 120), linkedinUrl, companyId, ownerId, at, at, lookup.importer.id, lookup.importer.id),
     ],
   };
 }
