@@ -5,6 +5,7 @@ import { ApiKeysPane } from "./ApiKeysPane";
 import { BusinessPane } from "./BusinessPane";
 import { InvoiceTemplatesPane } from "./InvoiceTemplatesPane";
 import { NumberingPane } from "./NumberingPane";
+import { ApprovalPane } from "./ApprovalPane";
 import { PaymentDetailsPane } from "./PaymentDetailsPane";
 import { TaxPane } from "./TaxPane";
 import { AuditPane } from "./AuditPane";
@@ -51,6 +52,7 @@ const PANES: PaneLink[] = [
   { path: "/settings/payment-details", label: "Payment details", roles: BILLING, group: "Billing" },
   { path: "/settings/invoice-templates", label: "Invoice templates", roles: BILLING, group: "Billing" },
   { path: "/settings/numbering", label: "Invoice numbering", roles: BILLING, group: "Billing" },
+  { path: "/settings/approval", label: "Approval and seal", roles: BILLING, group: "Billing" },
   { path: "/settings/data", label: "Import and export", roles: WRITERS, group: "Data" },
   { path: "/settings/audit", label: "Audit log", roles: ADMIN, group: "Data" },
 ];
@@ -94,6 +96,7 @@ export function Settings({ me, path, onCompanySaved }: { me: Me; path: string; o
             {pane?.path === "/settings/payment-details" && <PaymentDetailsPane />}
             {pane?.path === "/settings/invoice-templates" && <InvoiceTemplatesPane />}
             {pane?.path === "/settings/numbering" && <NumberingPane />}
+        {pane?.path === "/settings/approval" && <ApprovalPane isAdmin={me.user.role === "admin"} />}
             {pane?.path === "/settings/data" && <DataPane />}
             {pane?.path === "/settings/audit" && <AuditPane />}
             {pane?.path === "/settings/stages" && <StagesPane />}

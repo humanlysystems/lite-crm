@@ -13,7 +13,23 @@ export type SentEmail = EmailMessageBuilder;
  * that always allows. Storage persists across tests within one file, so the real limiter would trip
  * after ten sign-ins from the same test IP. Rate limiting has its own test using the real binding.
  */
-export function testEnv(): { env: Env; sent: SentEmail[]; jobs: Job[] } {
+/** What the fake Browser Run binding was asked to print. */
+export interface PdfCall {
+  html: string;
+}
+
+/** A tiny stand-in PDF; the bytes only need to start like one. */
+export const FAKE_PDF = "%PDF-1.7\n% lite-crm test\n%%EOF\n";
+
+export function testEnv(): { env: Env; sent: SentEmail[]; jobs: Job[]; pdfs: PdfCall[] } {
+  // Browser Run isn't available in tests: record the HTML and answer with a fixed PDF.
+  const pdfs: PdfCall[] = [];
+  const BROWSER = {
+    quickAction: async (_action: string, options: { html?: string }) => {
+      pdfs.push({ html: options.html ?? "" });
+      return new Response(FAKE_PDF, { headers: { "Content-Type": "application/pdf" } });
+    },
+  } as unknown as BrowserRun;
   const sent: SentEmail[] = [];
   // Jobs are recorded, not run: a test that needs one to run passes it to handleJobs itself.
   const jobs: Job[] = [];
@@ -30,7 +46,7 @@ export function testEnv(): { env: Env; sent: SentEmail[]; jobs: Job[] } {
     },
   };
   const allow: RateLimit = { limit: async () => ({ success: true }) };
-  return { env: { ...env, EMAIL, JOBS, AUTH_LIMITER: allow, INTAKE_LIMITER: allow, API_LIMITER: allow }, sent, jobs };
+  return { env: { ...env, EMAIL, JOBS, BROWSER, AUTH_LIMITER: allow, INTAKE_LIMITER: allow, API_LIMITER: allow }, sent, jobs, pdfs };
 }
 
 interface CallOptions {
@@ -74,10 +90,10 @@ export async function signIn(e: Env, sent: SentEmail[], email: string): Promise<
 
 /** A fresh env plus a signed-in user of the given role. */
 export async function sessionAs(role: Role, opts: { name?: string } = {}) {
-  const { env, sent, jobs } = testEnv();
+  const { env, sent, jobs, pdfs } = testEnv();
   const user = await seedUser(env, { role, name: opts.name });
   const cookie = await signIn(env, sent, user.email);
-  return { env, sent, jobs, user, cookie };
+  return { env, sent, jobs, pdfs, user, cookie };
 }
 
 /** Calls the app as an already signed-in user and returns status + parsed JSON. */

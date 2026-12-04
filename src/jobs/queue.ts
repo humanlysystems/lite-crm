@@ -1,12 +1,13 @@
 import type { WebhookDeliverJob } from "../events";
 import { type EmailReceivedJob, processEmail } from "../intake/email-intake";
 import { type InvoiceDeliverJob, deliverInvoice } from "../invoices/send";
-import { type LeadAssignedJob, remindDueTasks, sendLeadAssigned } from "../notify";
+import type { ApprovalNotifyJob } from "../invoices/approvals";
+import { type LeadAssignedJob, remindDueTasks, sendInvoiceApproval, sendLeadAssigned } from "../notify";
 import { cleanUp } from "./cleanup";
 import { deliverWebhook, markDeliveryDead } from "./webhook-delivery";
 
 /** Every message on the JOBS queue. */
-export type Job = EmailReceivedJob | WebhookDeliverJob | LeadAssignedJob | InvoiceDeliverJob;
+export type Job = EmailReceivedJob | WebhookDeliverJob | LeadAssignedJob | InvoiceDeliverJob | ApprovalNotifyJob;
 
 /** Must match the dead-letter queue name in wrangler.jsonc. */
 export const DEAD_LETTER_QUEUE = "lite-crm-jobs-dlq";
@@ -35,6 +36,10 @@ async function runJob(env: Env, message: Message<Job>): Promise<void> {
     }
     case "notify.lead_assigned":
       await sendLeadAssigned(env, job);
+      message.ack();
+      return;
+    case "notify.invoice_approval":
+      await sendInvoiceApproval(env, job);
       message.ack();
       return;
     case "invoice.deliver":

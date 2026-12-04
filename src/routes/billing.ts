@@ -11,6 +11,10 @@ import {
   getBusinessProfile,
   getCounter,
   getInvoiceSettings,
+  INVOICE_APPROVAL_KEY,
+  INVOICE_SEAL_KEY,
+  getInvoiceApproval,
+  getSealMode,
 } from "../invoices/billing-settings";
 import { type BusinessImage, imageProblem, readImageInfo } from "../invoices/images";
 import { TemplateOptionsSchema, parseTemplateOptions } from "../invoices/templates";
@@ -50,6 +54,11 @@ const NumberingBody = z.object({
   nextCreditNumber: z.number().int().min(1).max(99_999_999),
 });
 
+const ApprovalBody = z.object({
+  mode: z.enum(["off", "all", "above"]),
+  thresholds: z.record(z.string().regex(/^[A-Z]{3}$/), z.number().int().min(0).max(1e13)).default({}),
+  steps: z.array(z.array(z.string().max(64)).max(10)).max(5).default([]),
+});
 const TaxRateBody = z.object({ name: text(40).min(1), ratePercent: z.number().min(0).max(100), isDefault: z.boolean().optional() });
 const TaxIdBody = z.object({ label: text(60).min(1), value: text(80).min(1), showOnInvoice: z.boolean().default(true) });
 const BankAccountBody = z.object({
@@ -247,6 +256,45 @@ export const billingRoutes = new Hono<AppEnv>()
       auditStatement(c.env.DB, { actorId: actor.id, action: "billing.numbering_updated", objectType: "settings", detail: body }),
     ]);
     return c.json(body);
+  })
+
+  // --- Approval before delivery and the seal (Plan 9b) -----------------------------------------
+  .get("/approval", async (c) => c.json(await getInvoiceApproval(c.env.DB)))
+  .put("/approval", BILLING_MANAGERS, async (c) => {
+    const body = await parseJson(c, ApprovalBody);
+    for (const code of Object.keys(body.thresholds)) if (!isCurrencyCode(code)) throw new AppError(400, "bad_currency", `${code} isn't a currency code.`);
+    // Every named approver must hold the permission now; otherwise a step could never finish.
+    const named = [...new Set(body.steps.flat())];
+    if (named.length) {
+      const { results } = await c.env.DB.prepare(`SELECT id FROM users WHERE can_approve_invoices = 1 AND active = 1 AND id IN (${named.map(() => "?").join(", ")})`)
+        .bind(...named)
+        .all<{ id: string }>();
+      if (results.length !== named.length) throw new AppError(400, "not_an_approver", "Everyone in a step needs the Can approve invoices permission.");
+    }
+    const actor = c.get("user");
+    await c.env.DB.batch([
+      putSettingStatement(c.env.DB, INVOICE_APPROVAL_KEY, JSON.stringify(body), actor.id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.approval_updated", objectType: "settings", detail: body }),
+    ]);
+    return c.json(body);
+  })
+  /** People who can approve, for the step pickers. */
+  .get("/approvers", async (c) => {
+    const { results } = await c.env.DB.prepare("SELECT id, name, email FROM users WHERE can_approve_invoices = 1 AND active = 1 ORDER BY name, email").all<{ id: string; name: string; email: string }>();
+    return c.json({ approvers: results.map((u) => ({ id: u.id, name: u.name || u.email })) });
+  })
+  .get("/seal", async (c) => {
+    const [mode, profile] = await Promise.all([getSealMode(c.env.DB), getBusinessProfile(c.env.DB)]);
+    return c.json({ mode, hasSeal: profile.sealKey !== null });
+  })
+  .put("/seal", ADMIN_ONLY, async (c) => {
+    const { mode } = await parseJson(c, z.object({ mode: z.enum(["never", "always", "choose"]) }));
+    const actor = c.get("user");
+    await c.env.DB.batch([
+      putSettingStatement(c.env.DB, INVOICE_SEAL_KEY, mode, actor.id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.seal_mode_updated", objectType: "settings", detail: { mode } }),
+    ]);
+    return c.json({ mode });
   })
 
   // --- Tax rates --------------------------------------------------------------------------------
