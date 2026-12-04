@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "./lib/api";
 import { errorMessage } from "./lib/errors";
 import { navigate, usePath } from "./lib/router";
+import { listenForSignedOut } from "./lib/session-events";
 import type { Me } from "./lib/types";
 import { LinkLanding } from "./screens/LinkLanding";
 import { Shell } from "./screens/Shell";
@@ -26,6 +27,21 @@ export function App() {
 
   useEffect(() => {
     void refresh();
+  }, [refresh]);
+
+  // A 401 from any screen, or Sign out in another tab, drops the signed-in app (and all data it holds in memory).
+  useEffect(() => listenForSignedOut(() => setSession({ state: "signed_out" })), []);
+
+  // Back/forward can restore this page from the browser's memory (bfcache) after a sign-out. Hide it until the
+  // server says the session is still alive, so no signed-in content shows to whoever is at the keyboard.
+  useEffect(() => {
+    function recheckRestoredPage(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      setSession({ state: "loading" });
+      void refresh();
+    }
+    window.addEventListener("pageshow", recheckRestoredPage);
+    return () => window.removeEventListener("pageshow", recheckRestoredPage);
   }, [refresh]);
 
   // Tabs read well once signed in; the sign-in screen never names the company.

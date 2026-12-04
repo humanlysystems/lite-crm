@@ -1,10 +1,12 @@
 import { browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { ErrorNote } from "../../components/ErrorNote";
 import { Icon } from "../../components/Icon";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
 import { addPasskey } from "../../lib/passkey";
+import { signOutAndGoToSignIn } from "../../lib/sign-out";
 import { ROLE_LABEL, type Me } from "../../lib/types";
 
 interface Passkey {
@@ -50,12 +52,6 @@ export function ProfilePane({ me }: { me: Me }) {
     const target = renaming!;
     setRenaming(null);
     void run(() => api("PATCH", `/api/passkeys/${encodeURIComponent(target.id)}`, { name: newName }));
-  }
-
-  async function signOut(everywhere: boolean) {
-    await api("POST", everywhere ? "/api/auth/logout-all" : "/api/auth/logout").catch(() => undefined);
-    // Full reload: drops all in-memory state from the signed-in session.
-    location.assign("/sign-in");
   }
 
   return (
@@ -115,11 +111,7 @@ export function ProfilePane({ me }: { me: Me }) {
           </div>
         ))}
       </div>
-      {error && (
-        <p className="err" role="alert">
-          {error}
-        </p>
-      )}
+      <ErrorNote message={error} />
 
       <p className="section-title">Sessions</p>
       <div className="list">
@@ -128,7 +120,7 @@ export function ProfilePane({ me }: { me: Me }) {
             <b>Sign out</b>
             <span>Ends the session in this browser.</span>
           </span>
-          <button className="btn" type="button" onClick={() => void signOut(false)}>
+          <button className="btn" type="button" onClick={() => void signOutAndGoToSignIn(false)}>
             Sign out
           </button>
         </div>
@@ -137,7 +129,7 @@ export function ProfilePane({ me }: { me: Me }) {
             <b>Sign out everywhere</b>
             <span>Ends every session on every device, including this one.</span>
           </span>
-          <button className="btn" type="button" onClick={() => void signOut(true)}>
+          <button className="btn" type="button" onClick={() => void signOutAndGoToSignIn(true)}>
             Sign out everywhere
           </button>
         </div>

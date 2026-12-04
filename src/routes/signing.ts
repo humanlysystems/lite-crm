@@ -26,6 +26,7 @@ const MESSAGES: Record<string, string> = {
   wrong_code: "That code isn't right. Check the latest email and try again.",
   code_expired: "That code has expired or been tried too many times. Ask for a new one.",
   code_needed: "Enter the code we emailed you first.",
+  too_many_codes: "Too many wrong codes. Ask the sender to send the document again.",
   name_needed: "Type your full name to sign.",
   consent_needed: "Tick the box to agree to sign electronically.",
   bad_signature: "The drawn signature couldn't be read. Clear it and draw again, or leave it empty.",

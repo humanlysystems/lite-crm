@@ -19,21 +19,29 @@ export async function createSession(db: D1Database, userId: string): Promise<str
   return raw;
 }
 
+export interface LiveSession {
+  user: SessionUser;
+  hash: string;
+  /** When the person signed in to make this session. Sensitive actions require it to be recent (see recent-sign-in.ts). */
+  createdAt: string;
+}
+
 /** Returns the user for a live session, or null. A session dies when revoked, idle, past its absolute limit, or its user is inactive. */
-export async function readSession(db: D1Database, raw: string): Promise<{ user: SessionUser; hash: string } | null> {
+export async function readSession(db: D1Database, raw: string): Promise<LiveSession | null> {
   const hash = await sha256Hex(raw);
   const now = new Date();
-  const user = await db
+  const row = await db
     .prepare(
-      `SELECT u.id, u.email, u.name, u.role
+      `SELECT u.id, u.email, u.name, u.role, s.created_at AS session_created_at
          FROM sessions s JOIN users u ON u.id = s.user_id
         WHERE s.id_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND s.last_seen_at > ? AND u.active = 1`,
     )
     .bind(hash, iso(now), iso(addMs(now, -IDLE_LIMIT_MS)))
-    .first<SessionUser>();
-  if (!user) return null;
+    .first<SessionUser & { session_created_at: string }>();
+  if (!row) return null;
   await db.prepare("UPDATE sessions SET last_seen_at = ? WHERE id_hash = ?").bind(iso(now), hash).run();
-  return { user, hash };
+  const { session_created_at: createdAt, ...user } = row;
+  return { user, hash, createdAt };
 }
 
 export function revokeSessionStatement(db: D1Database, hash: string): D1PreparedStatement {

@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
+import { requireRecentSignIn } from "../auth/recent-sign-in";
 import { requireRole, requireUser } from "../auth/require-user";
 import { notFound, text } from "../crm/common";
 import { assertActiveOwner } from "../crm/owners";
@@ -269,7 +270,8 @@ export const intakeAdminRoutes = new Hono<AppEnv>()
     });
   })
 
-  .post("/api-keys", async (c) => {
+  // A new key reaches outside the app and outlives every session, so it needs a fresh sign-in.
+  .post("/api-keys", requireRecentSignIn(), async (c) => {
     const body = await parseJson(c, KeyBody);
     await assertActiveOwner(c.env.DB, body.defaultOwnerId);
     const actor = c.get("user");

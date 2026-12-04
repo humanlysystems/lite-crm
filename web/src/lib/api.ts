@@ -1,3 +1,5 @@
+import { announceSignedOutInThisTab } from "./session-events";
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -31,6 +33,8 @@ export async function api<T>(method: Method, path: string, body?: unknown): Prom
   }
 
   const data: unknown = await res.json().catch(() => null);
+  // Any 401 means the session is gone, whichever screen asked: the whole app goes back to sign-in.
+  if (res.status === 401) announceSignedOutInThisTab();
   if (!res.ok) {
     const envelope = (data ?? {}) as ErrorEnvelope;
     throw new ApiError(

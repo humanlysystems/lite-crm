@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
-import { seedUser } from "./support";
+import { expect, test, type Page } from "@playwright/test";
+import { freshIpHeader, seedUser, signInLink, sql } from "./support";
 
 test.describe("sign-in screen", () => {
   test("signed out, every app path lands on Sign in with no company name", async ({ page }) => {
@@ -42,6 +42,41 @@ test.describe("sign-in screen", () => {
     await page.getByRole("link", { name: "Privacy" }).click();
     await expect(page.getByRole("heading", { name: "Privacy" })).toBeVisible();
     await page.getByRole("link", { name: "Back to sign in" }).click();
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  });
+});
+
+test.describe("signed-out state", () => {
+  async function signInToProfile(page: Page, userId: string) {
+    await page.setExtraHTTPHeaders(freshIpHeader());
+    await page.goto(signInLink(userId));
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await page.getByRole("button", { name: "Not now" }).click();
+    await page.setExtraHTTPHeaders({});
+    await expect(page).toHaveURL(/\/leads$/);
+    await page.goto("/settings/profile");
+  }
+
+  test("signing out in one tab sends the other tab to Sign in", async ({ page, context }) => {
+    const { id } = seedUser("sales");
+    await signInToProfile(page, id);
+    const other = await context.newPage();
+    await other.goto("/leads");
+    await expect(other).toHaveURL(/\/leads$/);
+
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+    await expect(other).toHaveURL(/\/sign-in$/);
+    await expect(other.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  });
+
+  test("a session that ends while the app is open goes back to Sign in on the next call", async ({ page }) => {
+    const { id } = seedUser("sales");
+    await signInToProfile(page, id);
+    sql(`UPDATE sessions SET revoked_at = '2000-01-01T00:00:00.000Z' WHERE user_id = '${id}'`);
+    // Any call answered 401 signs the whole app out, not just the screen that made it.
+    await page.getByRole("checkbox", { name: "Email me about my work" }).click();
+    await expect(page).toHaveURL(/\/sign-in$/);
     await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   });
 });

@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
-import { INVITE_LINK_MINUTES, issueLoginToken } from "../auth/login-tokens";
+import { issueInviteToken } from "../auth/login-tokens";
 import { requireRole, requireUser } from "../auth/require-user";
 import { sendSignInEmail } from "../email/sign-in-email";
 import { AppError } from "../lib/errors";
@@ -115,7 +115,7 @@ export const userRoutes = new Hono<AppEnv>()
       ).bind(id, email, body.name.trim(), body.role, now, now, actor.id, actor.id),
       auditStatement(c.env.DB, { actorId: actor.id, action: "user.invited", objectType: "user", objectId: id, detail: { role: body.role } }),
     ]);
-    const rawToken = await issueLoginToken(c.env.DB, id, INVITE_LINK_MINUTES);
+    const rawToken = await issueInviteToken(c.env.DB, id);
     // If sending fails the user still exists; the Admin can re-send from the people list (Plan 7). Surface it as 500 for now.
     await sendSignInEmail(c.env, { to: email, rawToken, purpose: "invite" });
     return c.json({ user: { id, email, name: body.name.trim(), role: body.role, active: 1 } }, 201);

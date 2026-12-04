@@ -17,6 +17,19 @@ const CODE_ATTEMPTS = 5;
 /** A new code at most once a minute, so the link can't be used to flood someone's inbox. */
 const CODE_RESEND_GAP = MINUTE;
 const SESSION_LIFETIME = HOUR;
+/**
+ * Wrong codes allowed per link across all resends. CODE_ATTEMPTS alone resets with every new code, and a link
+ * lives 30 days, so without this a guesser could keep asking for codes. Only the sender's Remind resets it.
+ */
+export const MAX_FAILED_CODES_PER_LINK = 15;
+
+const lockedOut = () => new AppError(423, "too_many_codes", "Too many wrong codes. Ask the sender to send the document again.");
+
+/** Refuses both code endpoints once the link has seen MAX_FAILED_CODES_PER_LINK wrong codes. */
+async function assertNotLockedOut(db: D1Database, recipientId: string): Promise<void> {
+  const row = await db.prepare("SELECT failed_total FROM signer_codes WHERE recipient_id = ?").bind(recipientId).first<{ failed_total: number }>();
+  if (row && row.failed_total >= MAX_FAILED_CODES_PER_LINK) throw lockedOut();
+}
 
 export interface SignerContext {
   doc: DocumentRow;
@@ -64,6 +77,7 @@ function assertOpen(ctx: SignerContext): void {
 /** Emails a fresh code. Records `viewed` on the first request and `code_sent` every time. */
 export async function requestCode(env: Env, ctx: SignerContext, facts: RequestFacts, now = new Date()): Promise<void> {
   assertOpen(ctx);
+  await assertNotLockedOut(env.DB, ctx.row.id);
   const existing = await env.DB.prepare("SELECT created_at FROM signer_codes WHERE recipient_id = ?").bind(ctx.row.id).first<{ created_at: string }>();
   if (existing && now.getTime() - Date.parse(existing.created_at) < CODE_RESEND_GAP) {
     throw new AppError(429, "code_recently_sent", "We sent a code less than a minute ago. Check your inbox, or ask again in a minute.");
@@ -94,22 +108,29 @@ const sameHex = (a: string, b: string) => {
 };
 
 /**
- * Checks the code. Five tries per code; each try is counted before the comparison, so parallel guesses
- * can't get more. Success uses the code up and returns a session value for a cookie (only its hash is kept).
+ * Checks the code. Five tries per code and MAX_FAILED_CODES_PER_LINK per link; each try is counted against
+ * both before the comparison, so parallel guesses can't get more. A right code takes its try back off the
+ * link's total. Success uses the code up and returns a session value for a cookie (only its hash is kept).
  */
 export async function verifyCode(env: Env, ctx: SignerContext, code: string, facts: RequestFacts, now = new Date()): Promise<string> {
   assertOpen(ctx);
   const at = now.toISOString();
-  const counted = await env.DB.prepare("UPDATE signer_codes SET attempts = attempts + 1 WHERE recipient_id = ? AND attempts < ? AND expires_at > ? RETURNING code_hash")
-    .bind(ctx.row.id, CODE_ATTEMPTS, at)
+  const counted = await env.DB.prepare(
+    `UPDATE signer_codes SET attempts = attempts + 1, failed_total = failed_total + 1
+      WHERE recipient_id = ? AND attempts < ? AND failed_total < ? AND expires_at > ? RETURNING code_hash`,
+  )
+    .bind(ctx.row.id, CODE_ATTEMPTS, MAX_FAILED_CODES_PER_LINK, at)
     .first<{ code_hash: string }>();
-  if (!counted) throw new AppError(400, "code_expired", "That code has expired or been tried too many times. Ask for a new one.");
+  if (!counted) {
+    await assertNotLockedOut(env.DB, ctx.row.id);
+    throw new AppError(400, "code_expired", "That code has expired or been tried too many times. Ask for a new one.");
+  }
   if (!/^\d{6}$/.test(code.trim()) || !sameHex(counted.code_hash, await codeHash(ctx.row.id, code.trim()))) {
     throw new AppError(400, "wrong_code", "That code isn't right. Check the latest email and try again.");
   }
   const session = randomToken();
   await env.DB.batch([
-    env.DB.prepare("UPDATE signer_codes SET expires_at = ?, session_hash = ?, session_expires_at = ? WHERE recipient_id = ?").bind(
+    env.DB.prepare("UPDATE signer_codes SET failed_total = failed_total - 1, expires_at = ?, session_hash = ?, session_expires_at = ? WHERE recipient_id = ?").bind(
       at,
       await sha256Hex(session),
       new Date(now.getTime() + SESSION_LIFETIME).toISOString(),
