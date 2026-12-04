@@ -5,7 +5,7 @@ import { LEAD_STATUS_LABEL, type Lead, announceLeadsChanged } from "../../lib/cr
 import { personLabel } from "../../lib/directory";
 import { shortWhen } from "../../lib/format";
 import { initials } from "../../lib/initials";
-import { navigate } from "../../lib/router";
+import { Link, navigate } from "../../lib/router";
 import type { SessionUser } from "../../lib/types";
 import { usePaged } from "../../lib/use-paged";
 import { LeadForm } from "./LeadForm";
@@ -79,7 +79,11 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
           ))}
         </div>
         <div className="spacer" />
-        {/* Plan 7: "Import CSV" sits here. */}
+        {canWrite && (
+          <Link to="/settings/data" className="btn quiet hide-m">
+            Import
+          </Link>
+        )}
         {canWrite && (
           <button className="btn primary" type="button" onClick={() => setCreating(true)} aria-label="New lead">
             <Icon name="plus" />

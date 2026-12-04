@@ -1,4 +1,4 @@
-import { COMPANY_NAME_KEY, getSetting } from "./settings-repo";
+import { COMPANY_NAME_KEY, getSetting, getTimeZone } from "./settings-repo";
 import { DAY, iso, nowIso } from "./lib/time";
 
 /** Queued when a lead is given to someone other than the person giving it (design §5). */
@@ -78,6 +78,9 @@ export async function remindDueTasks(env: Env, now = new Date()): Promise<{ sent
     .bind(iso(now))
     .all<DueTask>();
   const tooOld = iso(new Date(now.getTime() - DAY));
+  // Due times read in the workspace's own time zone (Settings → General).
+  const timeZone = await getTimeZone(env.DB);
+  const dueTime = (dueAt: string) => new Date(dueAt).toLocaleString("en-GB", { timeZone, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   let sent = 0;
   let skipped = 0;
   for (const task of results) {
@@ -90,7 +93,7 @@ export async function remindDueTasks(env: Env, now = new Date()): Promise<{ sent
     }
     try {
       const subject = task.subject || "A task";
-      await sendNotification(env, to, `Due now: ${subject}`, [`${subject} is due now.`, "", `${env.APP_ORIGIN}/tasks`]);
+      await sendNotification(env, to, `Due now: ${subject}`, [`${subject} is due ${dueTime(task.due_at)} (${timeZone}).`, "", `${env.APP_ORIGIN}/tasks`]);
       sent += 1;
     } catch (error) {
       console.error(JSON.stringify({ level: "error", job: "notify.task_due", message: error instanceof Error ? error.message : String(error) }));

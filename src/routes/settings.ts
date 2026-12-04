@@ -7,7 +7,9 @@ import { isCurrencyCode } from "../crm/money";
 import { EMAIL_INTAKE_KEY, getEmailIntake } from "../intake/email-settings";
 import { AppError } from "../lib/errors";
 import { parseJson } from "../lib/validate";
-import { COMPANY_NAME_KEY, putSettingStatement } from "../settings-repo";
+import { OWN_RECORDS_KEY } from "../crm/visibility";
+import { LEGAL_TEXT_KEY } from "../legal/pages";
+import { COMPANY_NAME_KEY, TIME_ZONE_KEY, getSetting, getTimeZone, isTimeZone, putSettingStatement } from "../settings-repo";
 import type { AppEnv } from "../types";
 
 const CompanyBody = z.object({ name: z.string().trim().min(1).max(120) });
@@ -19,6 +21,12 @@ const CurrenciesBody = z
   })
   .refine((b) => b.enabled.includes(b.default), { message: "default must be enabled" })
   .refine((b) => new Set(b.enabled).size === b.enabled.length, { message: "no duplicates" });
+
+const GeneralBody = z.object({
+  timeZone: z.string().max(64).refine(isTimeZone, { message: "unknown time zone" }).optional(),
+  ownRecordsOnly: z.boolean().optional(),
+});
+const LegalBody = z.object({ privacy: z.string().max(20_000), terms: z.string().max(20_000) });
 
 const EmailIntakeBody = z.object({ addresses: z.array(z.email().max(254)).max(10) });
 
@@ -41,6 +49,54 @@ export const settingsRoutes = new Hono<AppEnv>()
       auditStatement(c.env.DB, { actorId: actor.id, action: "settings.updated", objectType: "setting", objectId: COMPANY_NAME_KEY, detail: { name } }),
     ]);
     return c.json({ company: { name } });
+  })
+
+  /** Workspace-wide choices besides currencies and stages (Settings → General). */
+  .get("/general", requireRole("admin"), async (c) => {
+    const [name, timeZone, ownRecords] = await Promise.all([
+      getSetting(c.env.DB, COMPANY_NAME_KEY),
+      getTimeZone(c.env.DB),
+      getSetting(c.env.DB, OWN_RECORDS_KEY),
+    ]);
+    return c.json({ companyName: name ?? "", timeZone, ownRecordsOnly: ownRecords === "1" });
+  })
+
+  .put("/general", requireRole("admin"), async (c) => {
+    const body = await parseJson(c, GeneralBody);
+    const actor = c.get("user");
+    const db = c.env.DB;
+    const statements: D1PreparedStatement[] = [];
+    if (body.timeZone !== undefined) statements.push(putSettingStatement(db, TIME_ZONE_KEY, body.timeZone, actor.id));
+    if (body.ownRecordsOnly !== undefined) statements.push(putSettingStatement(db, OWN_RECORDS_KEY, body.ownRecordsOnly ? "1" : "0", actor.id));
+    if (statements.length) {
+      statements.push(auditStatement(db, { actorId: actor.id, action: "settings.updated", objectType: "setting", objectId: "general", detail: body }));
+      await db.batch(statements);
+    }
+    return c.json({ timeZone: await getTimeZone(db), ownRecordsOnly: (await getSetting(db, OWN_RECORDS_KEY)) === "1" });
+  })
+
+  /** The Admin's own privacy and terms text, as Markdown. Empty means the built-in default. */
+  .get("/legal", requireRole("admin"), async (c) => {
+    const [privacy, terms] = await Promise.all([getSetting(c.env.DB, LEGAL_TEXT_KEY.privacy), getSetting(c.env.DB, LEGAL_TEXT_KEY.terms)]);
+    return c.json({ privacy: privacy ?? "", terms: terms ?? "" });
+  })
+
+  .put("/legal", requireRole("admin"), async (c) => {
+    const body = await parseJson(c, LegalBody);
+    const actor = c.get("user");
+    await c.env.DB.batch([
+      putSettingStatement(c.env.DB, LEGAL_TEXT_KEY.privacy, body.privacy, actor.id),
+      putSettingStatement(c.env.DB, LEGAL_TEXT_KEY.terms, body.terms, actor.id),
+      // The text itself isn't copied into the log: only whether each page now uses the default.
+      auditStatement(c.env.DB, {
+        actorId: actor.id,
+        action: "settings.updated",
+        objectType: "setting",
+        objectId: "legal",
+        detail: { privacy: body.privacy.trim() ? "custom" : "default", terms: body.terms.trim() ? "custom" : "default" },
+      }),
+    ]);
+    return c.json(body);
   })
 
   // Every role reads this: deal forms list the enabled currencies and the board picks its default.

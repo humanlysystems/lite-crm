@@ -4,6 +4,7 @@ import { auditStatement } from "../audit";
 import { requireUser } from "../auth/require-user";
 import { archiveRoutes } from "../crm/archive";
 import { ListQuery, type OwnerColumns, PAGE_SIZE, VersionBody, notFound, ownerJson, pageOf, parseQuery, requireWriter, text } from "../crm/common";
+import { assertVisible, guardRecord, ownerScope, scopeFilter } from "../crm/visibility";
 import { normaliseEmail } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
@@ -82,13 +83,16 @@ async function assertLiveCompany(db: D1Database, companyId: string | null | unde
 
 export const contactRoutes = new Hono<AppEnv>()
   .use("*", requireUser)
+  .use("/:id", guardRecord("contacts"))
+  .use("/:id/*", guardRecord("contacts"))
 
   .get("/", async (c) => {
     const { cursor } = parseQuery(ListQuery, c.req.query());
+    const scope = scopeFilter(await ownerScope(c), "p.owner_id");
     const { results } = await c.env.DB.prepare(
-      `${SELECT} WHERE p.archived_at IS NULL AND (?1 IS NULL OR p.id < ?1) ORDER BY p.id DESC LIMIT ${PAGE_SIZE + 1}`,
+      `${SELECT} WHERE p.archived_at IS NULL${scope.sql} AND (? IS NULL OR p.id < ?) ORDER BY p.id DESC LIMIT ${PAGE_SIZE + 1}`,
     )
-      .bind(cursor ?? null)
+      .bind(...scope.binds, cursor ?? null, cursor ?? null)
       .all<ContactRow>();
     const page = pageOf(results);
     return c.json({ contacts: page.items.map(contactJson), nextCursor: page.nextCursor });
@@ -101,6 +105,7 @@ export const contactRoutes = new Hono<AppEnv>()
     assertOwnerChangeAllowed(actor, null, ownerId);
     await assertActiveOwner(c.env.DB, ownerId);
     await assertLiveCompany(c.env.DB, body.companyId);
+    await assertVisible(c, "companies", body.companyId);
     const id = newId();
     const now = nowIso();
     await runMappingUniqueErrors(c.env.DB, [
@@ -159,6 +164,7 @@ export const contactRoutes = new Hono<AppEnv>()
     if (body.linkedinUrl !== undefined) next.linkedin_url = body.linkedinUrl;
     if (body.companyId !== undefined) {
       await assertLiveCompany(c.env.DB, body.companyId);
+    await assertVisible(c, "companies", body.companyId);
       next.company_id = body.companyId;
     }
     if (body.ownerId !== undefined) {

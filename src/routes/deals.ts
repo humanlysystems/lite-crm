@@ -26,6 +26,7 @@ import {
 import { getCurrencies } from "../crm/currencies";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
+import { assertVisible, guardRecord, ownerScope, scopeFilter } from "../crm/visibility";
 import { type ColumnValues, type Guard, changeDetail, changedFields, ifWritten, versionedUpdate } from "../crm/versioned-write";
 import { dealEventData, emitSafely } from "../events";
 import { AppError } from "../lib/errors";
@@ -268,15 +269,18 @@ async function dealDetail(db: D1Database, row: DealRow) {
 
 export const dealRoutes = new Hono<AppEnv>()
   .use("*", requireUser)
+  .use("/:id", guardRecord("deals"))
+  .use("/:id/*", guardRecord("deals"))
 
   .get("/", async (c) => {
     const params = parseQuery(ListParams, c.req.query());
     const mine = params.owner === "me";
+    const scope = scopeFilter(await ownerScope(c), "d.owner_id");
     const { results } = await c.env.DB.prepare(
-      `${DEAL_SELECT} WHERE d.archived_at IS NULL AND ${VIEW_SQL[params.view]}${mine ? OWNER_ME_SQL : ""} AND (? IS NULL OR d.id < ?)
+      `${DEAL_SELECT} WHERE d.archived_at IS NULL AND ${VIEW_SQL[params.view]}${mine ? OWNER_ME_SQL : ""}${scope.sql} AND (? IS NULL OR d.id < ?)
         ORDER BY d.id DESC LIMIT ${PAGE_SIZE + 1}`,
     )
-      .bind(...(mine ? [c.get("user").id] : []), params.cursor ?? null, params.cursor ?? null)
+      .bind(...(mine ? [c.get("user").id] : []), ...scope.binds, params.cursor ?? null, params.cursor ?? null)
       .all<DealRow>();
     const page = pageOf(results);
     return c.json({ deals: page.items.map(dealJson), nextCursor: page.nextCursor });
@@ -289,12 +293,13 @@ export const dealRoutes = new Hono<AppEnv>()
   .get("/board", async (c) => {
     const params = parseQuery(BoardParams, c.req.query());
     const mine = params.owner === "me";
+    const scope = scopeFilter(await ownerScope(c), "d.owner_id");
     const [stages, deals] = await c.env.DB.batch([
       c.env.DB.prepare("SELECT id, name, probability FROM stages WHERE archived_at IS NULL ORDER BY position"),
       c.env.DB.prepare(
-        `${BOARD_SELECT} WHERE d.archived_at IS NULL AND d.outcome = 'open'${mine ? OWNER_ME_SQL : ""}
+        `${BOARD_SELECT} WHERE d.archived_at IS NULL AND d.outcome = 'open'${mine ? OWNER_ME_SQL : ""}${scope.sql}
           ORDER BY d.stage_entered_at LIMIT 1000`,
-      ).bind(...(mine ? [c.get("user").id] : [])),
+      ).bind(...(mine ? [c.get("user").id] : []), ...scope.binds),
     ]);
     return c.json({ stages: stages!.results, deals: (deals!.results as unknown as DealRow[]).map(dealJson) });
   })
@@ -313,6 +318,8 @@ export const dealRoutes = new Hono<AppEnv>()
       assertEnabledCurrency(db, currency),
       assertLiveRecord(db, "companies", body.companyId),
       assertLiveRecord(db, "contacts", body.primaryContactId),
+      assertVisible(c, "companies", body.companyId),
+      assertVisible(c, "contacts", body.primaryContactId),
     ]);
     const id = newId();
     await db.batch(
@@ -361,10 +368,12 @@ export const dealRoutes = new Hono<AppEnv>()
     }
     if (body.companyId !== undefined) {
       await assertLiveRecord(db, "companies", body.companyId);
+      await assertVisible(c, "companies", body.companyId);
       next.company_id = body.companyId;
     }
     if (body.primaryContactId !== undefined) {
       await assertLiveRecord(db, "contacts", body.primaryContactId);
+      await assertVisible(c, "contacts", body.primaryContactId);
       next.primary_contact_id = body.primaryContactId;
     }
     if (body.ownerId !== undefined) {
@@ -493,6 +502,7 @@ export const dealRoutes = new Hono<AppEnv>()
 
   .put("/:id/contacts/:contactId", requireWriter, async (c) => {
     const { role } = await parseJson(c, DealContactBody);
+    await assertVisible(c, "contacts", c.req.param("contactId"));
     const db = c.env.DB;
     const id = c.req.param("id");
     const contactId = c.req.param("contactId");

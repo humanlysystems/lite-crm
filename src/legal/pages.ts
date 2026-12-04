@@ -1,3 +1,5 @@
+import { renderMarkdown } from "./markdown";
+
 export type LegalPage = "privacy" | "terms";
 
 function escapeHtml(value: string): string {
@@ -42,11 +44,13 @@ function sections(page: LegalPage, who: string): string {
 <p>This CRM runs Lite CRM, free and open-source software provided as is, without warranty, under its open-source license.</p>`;
 }
 
+export const LEGAL_TEXT_KEY: Record<LegalPage, string> = { privacy: "legal_privacy", terms: "legal_terms" };
+
 /**
- * Default legal text, a starting point and not legal advice (design §4).
- * Deferred to Plan 7: Admin-editable text in Settings, stored in `settings`.
+ * The legal page: the Admin's own Markdown when they've written some (Settings → General), otherwise the
+ * default text, a starting point and not legal advice (design §4).
  */
-export function renderLegalPage(page: LegalPage, companyName: string | null): string {
+export function renderLegalPage(page: LegalPage, companyName: string | null, customMarkdown: string | null = null): string {
   const who = companyName ? escapeHtml(companyName) : "the operator of this site";
   const whoAtSentenceStart = companyName ? who : "The operator of this site";
   const title = page === "privacy" ? "Privacy" : "Terms";
@@ -57,7 +61,7 @@ export function renderLegalPage(page: LegalPage, companyName: string | null): st
 <a class="back" href="/sign-in">Back to sign in</a>
 <h1>${title}</h1>
 <p class="meta">${whoAtSentenceStart} runs this CRM.</p>
-${sections(page, who)}
+${customMarkdown?.trim() ? renderMarkdown(customMarkdown) : sections(page, who)}
 <footer><a href="https://litecrm.org" target="_blank" rel="noopener">Lite CRM is free and open source.</a></footer>
 </article></body></html>`;
 }

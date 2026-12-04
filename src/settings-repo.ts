@@ -17,3 +17,20 @@ export function putSettingStatement(db: D1Database, key: string, value: string, 
     )
     .bind(key, value, nowIso(), actorId);
 }
+
+/** IANA time zone for report periods and times in notification email. UTC until the Admin picks one. */
+export const TIME_ZONE_KEY = "time_zone";
+
+export function isTimeZone(value: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function getTimeZone(db: D1Database): Promise<string> {
+  const value = await getSetting(db, TIME_ZONE_KEY);
+  return value && isTimeZone(value) ? value : "UTC";
+}
