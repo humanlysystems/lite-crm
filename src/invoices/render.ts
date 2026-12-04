@@ -48,6 +48,15 @@ export interface InvoiceView {
   /** For credit notes: the invoice number it credits. */
   creditsNumber: string | null;
   paidAt: string | null;
+  /** "Approved by …" when the template shows the approver. */
+  approvedBy: { name: string; at: string } | null;
+  /** The seal as a data URL, only when rendering the PDF of a sealed invoice. Never in HTML that is served. */
+  seal: string | null;
+}
+
+/** Options for one render: the PDF embeds its fonts instead of loading them from our origin. */
+export interface RenderOptions {
+  fontCss?: string;
 }
 
 export function escapeHtml(value: string): string {
@@ -80,9 +89,9 @@ const FONT_FACES = [400, 600]
   .map((w) => `@font-face{font-family:"IBM Plex Sans";font-weight:${w};src:url("/fonts/ibm-plex-sans-latin-${w}-normal.woff2") format("woff2")}`)
   .join("");
 
-function style(layout: TemplateLayout, accent: string): string {
+function style(layout: TemplateLayout, accent: string, fontCss = FONT_FACES): string {
   const compact = layout === "compact";
-  return `${FONT_FACES}
+  return `${fontCss}
 :root{color-scheme:light only;--accent:${accent}}
 *{box-sizing:border-box}
 body{margin:0;background:#fff;color:#0E1726;font:${compact ? "12px/1.45" : "13px/1.55"} "IBM Plex Sans",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
@@ -110,6 +119,8 @@ td{padding:${compact ? 6 : 10}px 0;border-bottom:1px solid #EEF0F4;vertical-alig
 .blocks{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:${compact ? 20 : 32}px}
 .block p{margin:0 0 8px}
 a{color:var(--accent)}
+.approval{display:flex;align-items:center;justify-content:flex-end;gap:16px;margin-top:24px;color:#5B6577}
+.approval .seal{width:96px;height:96px;object-fit:contain}
 footer{margin-top:40px;padding-top:12px;border-top:1px solid #EEF0F4;color:#8A93A3;font-size:11px}
 @media (max-width:600px){.page{padding:24px 18px}.parties,.blocks{grid-template-columns:1fr}header{flex-direction:column}h1,.meta{text-align:left}}
 @media print{.page{padding:0}}`;
@@ -144,7 +155,7 @@ function bankAccount(b: BankAccountBlock): string {
     .join("<br>")}</p>`;
 }
 
-export function renderInvoiceHtml(view: InvoiceView): string {
+export function renderInvoiceHtml(view: InvoiceView, options: RenderOptions = {}): string {
   const { template, currency } = view;
   const o = template.options;
   const title = view.kind === "credit_note" ? "Credit note" : template.title;
@@ -184,6 +195,11 @@ export function renderInvoiceHtml(view: InvoiceView): string {
     : "";
   const notesBlock = o.showNotes && view.notes.trim() ? `<div class="block"><div class="label">Notes</div><p>${lines(view.notes)}</p></div>` : "";
 
+  // Approver line and seal sit together under the totals (design §7). The seal is only ever in the PDF.
+  const approverLine = o.showApprover && view.approvedBy ? `<div>Approved by <b>${e(view.approvedBy.name)}</b>, ${formatDate(view.approvedBy.at)}</div>` : "";
+  const sealImage = view.seal ? `<img class="seal" src="${view.seal}" alt="Company seal">` : "";
+  const approval = approverLine || sealImage ? `<section class="approval">${sealImage}${approverLine}</section>` : "";
+
   const metaRows = [
     view.number ? `<div>${view.kind === "credit_note" ? "Credit note" : "Invoice"} <b>${e(view.number)}</b></div>` : "",
     view.creditsNumber ? `<div>For invoice <b>${e(view.creditsNumber)}</b></div>` : "",
@@ -195,7 +211,7 @@ export function renderInvoiceHtml(view: InvoiceView): string {
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
 <title>${e(title)}${view.number ? ` ${e(view.number)}` : ""} · ${e(view.seller.name)}</title>
-<style>${style(template.layout, o.accent)}</style></head>
+<style>${style(template.layout, o.accent, options.fontCss)}</style></head>
 <body><div class="page">
 <header><div class="brand">${brand}</div><div><h1>${e(title)}</h1><div class="meta">${metaRows}</div>${status}</div></header>
 <section class="parties"><div><div class="label">From</div>${party(view.seller, o.showTaxIds)}</div><div><div class="label">${view.kind === "credit_note" ? "Credited to" : "Bill to"}</div>${party(view.billTo, o.showTaxIds)}</div></section>
@@ -203,6 +219,7 @@ export function renderInvoiceHtml(view: InvoiceView): string {
 <table class="totals"><tbody><tr><td class="muted">Subtotal</td><td class="num">${money(view.subtotalMinor)}</td></tr>${taxRows}
 <tr class="grand"><td>${view.kind === "credit_note" ? "Total credit" : "Total"} ${e(currency)}</td><td class="num">${money(view.totalMinor)}</td></tr></tbody></table>
 ${payBlock || notesBlock ? `<section class="blocks">${payBlock}${notesBlock}</section>` : ""}
+${approval}
 ${o.footer ? `<footer>${lines(o.footer)}</footer>` : ""}
 </div></body></html>`;
 }

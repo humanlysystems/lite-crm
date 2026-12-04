@@ -1,5 +1,7 @@
 import { COMPANY_NAME_KEY, getSetting, getTimeZone } from "./settings-repo";
 import { DAY, iso, nowIso } from "./lib/time";
+import type { ApprovalNotifyJob } from "./invoices/approvals";
+import { formatAmount } from "./invoices/render";
 
 /** Queued when a lead is given to someone other than the person giving it (design §5). */
 export interface LeadAssignedJob {
@@ -100,4 +102,32 @@ export async function remindDueTasks(env: Env, now = new Date()): Promise<{ sent
     }
   }
   return { sent, skipped };
+}
+
+/** "Please approve" to each approver of an opened step, or "returned" to the submitter (Plan 9b). */
+export async function sendInvoiceApproval(env: Env, job: ApprovalNotifyJob): Promise<void> {
+  const invoice = await env.DB.prepare("SELECT id, kind, status, currency, total_minor, bill_to FROM invoices WHERE id = ?")
+    .bind(job.invoiceId)
+    .first<{ id: string; kind: string; status: string; currency: string; total_minor: number; bill_to: string }>();
+  if (!invoice) return;
+  // Stale job: the invoice was approved, returned or sent back since. Nothing to ask anyone.
+  if (job.event === "requested" && invoice.status !== "awaiting_approval") return;
+  const customer = (JSON.parse(invoice.bill_to) as { name?: string }).name || "a customer";
+  const what = invoice.kind === "credit_note" ? "credit note" : "invoice";
+  const amount = `${invoice.currency} ${formatAmount(invoice.total_minor, invoice.currency)}`;
+  const link = `${env.APP_ORIGIN}/invoices/${invoice.id}`;
+  for (const userId of job.userIds) {
+    const to = await recipient(env.DB, userId);
+    if (!to) continue;
+    if (job.event === "requested") {
+      await sendNotification(env, to, `Approve ${what} for ${customer}`, [`${what === "invoice" ? "An invoice" : "A credit note"} for ${customer} (${amount}) is waiting for your approval.`, "", `Open it: ${link}`]);
+    } else {
+      await sendNotification(env, to, `Your ${what} for ${customer} was returned`, [
+        `Your ${what} for ${customer} (${amount}) was returned for changes.`,
+        ...(job.note ? ["", `Comment: ${job.note}`] : []),
+        "",
+        `Open it: ${link}`,
+      ]);
+    }
+  }
 }

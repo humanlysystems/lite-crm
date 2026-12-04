@@ -31,6 +31,7 @@ export function InvoiceEditor({ invoice, lists, onSaved }: { invoice: Invoice; l
   const [dueDate, setDueDate] = useState(invoice.dueDate);
   const [templateId, setTemplateId] = useState(invoice.templateId);
   const [notes, setNotes] = useState(invoice.notes);
+  const [applySeal, setApplySeal] = useState(invoice.applySeal);
   const [bankIds, setBankIds] = useState(invoice.paymentMethods.bankAccountIds);
   const [linkIds, setLinkIds] = useState(invoice.paymentMethods.paymentLinkIds);
   const [lines, setLines] = useState<LineDraft[]>(() => toLineDrafts(invoice));
@@ -69,6 +70,7 @@ export function InvoiceEditor({ invoice, lists, onSaved }: { invoice: Invoice; l
         billTo: { ...billTo, taxIds: billTo.taxIds.filter((t) => t.label.trim() && t.value.trim()) },
         paymentMethods: { bankAccountIds: bankIds, paymentLinkIds: linkIds },
         notes,
+        applySeal,
         lines: lines.map((l, i) => ({ description: l.description, quantityMilli: parsed[i]!.quantityMilli!, unitPriceMinor: parsed[i]!.unitPriceMinor!, taxRateIds: l.taxRateIds })),
       };
       const { invoice: next } = await api<{ invoice: Invoice }>("PUT", `/api/invoices/${invoice.id}`, body);
@@ -142,6 +144,12 @@ export function InvoiceEditor({ invoice, lists, onSaved }: { invoice: Invoice; l
                 </label>
               ))}
             </>
+          )}
+          {lists.seal.mode === "choose" && (
+            <label className="check-row" style={{ marginTop: 10 }}>
+              <input type="checkbox" checked={applySeal} onChange={(e) => setApplySeal(e.target.checked)} />
+              Put the company seal on the PDF
+            </label>
           )}
           <label className="dlg-field" style={{ marginTop: 14 }}>
             Notes on the invoice

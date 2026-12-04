@@ -40,6 +40,11 @@ export interface InvoiceRow {
   created_at: string;
   updated_at: string;
   created_by: string | null;
+  pdf_key: string | null;
+  pdf_sha256: string | null;
+  apply_seal: number;
+  submitted_by: string | null;
+  stripe_session_id: string | null;
 }
 
 export interface LineRow {
@@ -75,6 +80,10 @@ export interface InvoiceSnapshot {
   paymentMethods: InvoiceView["paymentMethods"];
   template: { name: string; layout: TemplateLayout; title: string; options: TemplateOptions };
   creditsNumber: string | null;
+  /** Set when an approval route finished; printed when the template shows the approver. */
+  approvedBy?: { name: string; at: string } | null;
+  /** Whether the PDF carries the company seal. The seal image itself is never stored here. */
+  sealed?: boolean;
 }
 
 export const notFound = () => new AppError(404, "not_found", "Not found.");
@@ -262,6 +271,8 @@ export async function invoiceView(env: Env, invoice: InvoiceRow, lineRows: LineR
     template: snapshot.template,
     creditsNumber: snapshot.creditsNumber,
     paidAt: invoice.paid_at,
+    approvedBy: snapshot.approvedBy ?? null,
+    seal: null,
   };
 }
 
@@ -311,6 +322,8 @@ export function invoiceJson(row: InvoiceRow, lineRows: LineRow[] | null, related
     paidAt: row.paid_at,
     paidNote: row.paid_note,
     voidedAt: row.voided_at,
+    applySeal: row.apply_seal === 1,
+    pdfSha256: row.pdf_sha256,
     version: row.version,
     createdAt: row.created_at,
   };

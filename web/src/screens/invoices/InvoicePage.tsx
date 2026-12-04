@@ -3,14 +3,14 @@ import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { calendarDate, todayYmd } from "../../lib/deals";
 import { errorMessage } from "../../lib/errors";
-import { type BillingLists, type Invoice, invoiceTitle, loadBillingLists, statusClass, statusLabel } from "../../lib/invoices";
+import { type ApprovalEntry, type BillingLists, type Invoice, invoiceTitle, loadBillingLists, needsApproval, statusClass, statusLabel } from "../../lib/invoices";
 import { formatMoney } from "../../lib/money";
 import { Link, navigate } from "../../lib/router";
 import { canWriteInvoices, type Me } from "../../lib/types";
 import { useLoad } from "../../lib/use-load";
 import { InvoiceEditor } from "./InvoiceEditor";
 
-type Dialog = null | "send" | "delete" | "paid" | "link";
+type Dialog = null | "send" | "delete" | "paid" | "link" | "approve" | "return";
 
 /**
  * One invoice. A draft opens in the editor with a Preview switch; once sent it is frozen and shows exactly what
@@ -24,6 +24,7 @@ export function InvoicePage({ me, id }: { me: Me; id: string }) {
   const [viewUrl, setViewUrl] = useState("");
   const [paidOn, setPaidOn] = useState(todayYmd());
   const [paidNote, setPaidNote] = useState("");
+  const [approvalNote, setApprovalNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -72,6 +73,7 @@ export function InvoicePage({ me, id }: { me: Me; id: string }) {
   const isCredit = invoice.kind === "credit_note";
   const editing = isDraft && canWrite && !previewing;
   const what = isCredit ? "credit note" : "invoice";
+  const forApproval = lists !== null && needsApproval(lists.approval, invoice);
 
   return (
     <>
@@ -96,11 +98,26 @@ export function InvoicePage({ me, id }: { me: Me; id: string }) {
                     Delete draft
                   </button>
                   <button className="btn primary" type="button" onClick={() => setDialog("send")}>
-                    {isCredit ? "Issue credit note" : "Send invoice"}
+                    {forApproval ? "Send for approval" : isCredit ? "Issue credit note" : "Send invoice"}
                   </button>
                 </>
               )}
-              {!isDraft && canWrite && invoice.status !== "void" && (
+              {invoice.canApprove && (
+                <>
+                  <button className="btn" type="button" onClick={() => setDialog("return")}>
+                    Return
+                  </button>
+                  <button className="btn primary" type="button" onClick={() => setDialog("approve")}>
+                    Approve
+                  </button>
+                </>
+              )}
+              {invoice.pdfSha256 && (
+                <a className="btn" href={`/api/invoices/${invoice.id}/pdf`} download>
+                  Download PDF
+                </a>
+              )}
+              {invoice.number !== null && canWrite && invoice.status !== "void" && (
                 <>
                   <button className="btn" type="button" disabled={busy} onClick={() => void act(async () => { setViewUrl((await api<{ url: string }>("POST", `/api/invoices/${invoice.id}/view-link`)).url); setDialog("link"); })}>
                     Copy link
@@ -148,6 +165,8 @@ export function InvoicePage({ me, id }: { me: Me; id: string }) {
               Credited by <Link to={`/invoices/${invoice.creditedBy.id}`}>{invoice.creditedBy.number ?? "a draft credit note"}</Link>.
             </p>
           )}
+          {invoice.status === "awaiting_approval" && <p className="muted">Waiting for approval. It gets its number and goes out when the last step approves.</p>}
+          {invoice.approval && invoice.approval.length > 0 && <ApprovalTrack entries={invoice.approval} />}
           {notice && <p className="muted" role="status">{notice}</p>}
           {error && (
             <p className="err" role="alert">
@@ -163,9 +182,15 @@ export function InvoicePage({ me, id }: { me: Me; id: string }) {
         </div>
       </div>
 
-      <Sheet open={dialog === "send"} title={isCredit ? "Issue this credit note?" : "Send this invoice?"} sub={isCredit ? undefined : `It goes to ${invoice.billTo.email || "no address yet"}.`} onClose={() => setDialog(null)}>
+      <Sheet
+        open={dialog === "send"}
+        title={forApproval ? "Send for approval?" : isCredit ? "Issue this credit note?" : "Send this invoice?"}
+        sub={isCredit ? undefined : `It goes to ${invoice.billTo.email || "no address yet"}${forApproval ? " once approved" : ""}.`}
+        onClose={() => setDialog(null)}
+      >
         <p className="muted" style={{ fontSize: ".8125rem" }}>
-          It gets the next number and can't be edited after. To change it later, issue a credit note.
+          {forApproval ? "An approver checks it first. It can't be edited while it waits, unless they return it. " : ""}
+          It gets the next number {forApproval ? "when approved" : "now"} and can't be edited after. To change it later, issue a credit note.
           {isCredit && invoice.credits ? ` ${invoice.credits.number ?? "The invoice"} becomes void.` : ""} Save your edits first.
         </p>
         {error && <p className="err">{error}</p>}
@@ -179,7 +204,39 @@ export function InvoicePage({ me, id }: { me: Me; id: string }) {
             disabled={busy}
             onClick={() => void act(async () => { setPreviewing(false); replace((await api<{ invoice: Invoice }>("POST", `/api/invoices/${invoice.id}/send`, { version: invoice.version })).invoice); })}
           >
-            {isCredit ? "Issue" : "Send"}
+            {forApproval ? "Send for approval" : isCredit ? "Issue" : "Send"}
+          </button>
+        </div>
+      </Sheet>
+
+      <Sheet open={dialog === "approve"} title={`Approve this ${what}?`} sub="If this is the last step, it gets its number and is emailed now." onClose={() => setDialog(null)}>
+        <label className="dlg-field">
+          Comment (optional)
+          <input value={approvalNote} maxLength={1000} onChange={(e) => setApprovalNote(e.target.value)} />
+        </label>
+        {error && <p className="err">{error}</p>}
+        <div className="dlg-actions">
+          <button className="btn" type="button" onClick={() => setDialog(null)}>
+            Cancel
+          </button>
+          <button className="btn primary" type="button" disabled={busy} onClick={() => void act(async () => { replace((await api<{ invoice: Invoice }>("POST", `/api/invoices/${invoice.id}/approve`, { note: approvalNote })).invoice); setApprovalNote(""); })}>
+            Approve
+          </button>
+        </div>
+      </Sheet>
+
+      <Sheet open={dialog === "return"} title={`Return this ${what}?`} sub="It goes back to a draft, and the sender gets your comment." onClose={() => setDialog(null)}>
+        <label className="dlg-field">
+          What needs changing
+          <textarea value={approvalNote} maxLength={1000} required onChange={(e) => setApprovalNote(e.target.value)} />
+        </label>
+        {error && <p className="err">{error}</p>}
+        <div className="dlg-actions">
+          <button className="btn" type="button" onClick={() => setDialog(null)}>
+            Cancel
+          </button>
+          <button className="btn" type="button" disabled={busy || !approvalNote.trim()} onClick={() => void act(async () => { replace((await api<{ invoice: Invoice }>("POST", `/api/invoices/${invoice.id}/return`, { note: approvalNote })).invoice); setApprovalNote(""); })}>
+            Return
           </button>
         </div>
       </Sheet>
@@ -240,5 +297,23 @@ export function InvoicePage({ me, id }: { me: Me; id: string }) {
         </div>
       </Sheet>
     </>
+  );
+}
+
+const ENTRY_LABEL: Record<ApprovalEntry["status"], string> = { waiting: "Waiting", approved: "Approved", returned: "Returned", cancelled: "Cancelled" };
+
+/** Who approves, step by step, and where it stands. */
+function ApprovalTrack({ entries }: { entries: ApprovalEntry[] }) {
+  return (
+    <ol className="approval-track" aria-label="Approval">
+      {entries.map((entry, i) => (
+        <li key={i} className={entry.status}>
+          <span className="faint">Step {entry.step}</span>
+          <b>{entry.actedBy ?? entry.who}</b>
+          <span>{ENTRY_LABEL[entry.status]}</span>
+          {entry.note && <span className="muted">“{entry.note}”</span>}
+        </li>
+      ))}
+    </ol>
   );
 }

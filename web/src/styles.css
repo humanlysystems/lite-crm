@@ -476,3 +476,8 @@ button.link:hover { text-decoration: underline; }
   .line-editor .line-taxes { grid-area: taxes; }
   .line-editor .line-remove { grid-area: remove; }
 }
+.approval-track { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 4px; font-size: .8125rem; }
+.approval-track li { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.approval-track li.approved span:nth-child(3) { color: var(--ok); }
+.approval-track li.returned span:nth-child(3) { color: var(--bad); }
+.approval-track li.waiting span:nth-child(3) { color: var(--warn); }

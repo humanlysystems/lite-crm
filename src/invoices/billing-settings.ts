@@ -69,3 +69,44 @@ export function formatNumber(prefix: string, n: number): string {
 export function sellerName(profile: BusinessProfile, companyName: string | null): string {
   return profile.tradingName || profile.legalName || companyName || "";
 }
+
+// --- Approval before delivery and the seal (Plan 9b, design §7) ---------------------------------------
+
+export const INVOICE_APPROVAL_KEY = "invoice_approval";
+export const INVOICE_SEAL_KEY = "invoice_seal";
+
+export interface InvoiceApproval {
+  /** off: never; all: every invoice and credit note; above: when the total is over the currency's threshold. */
+  mode: "off" | "all" | "above";
+  /** Minor units per currency for mode "above". A currency with no threshold never needs approval. */
+  thresholds: Record<string, number>;
+  /** Steps in order; each lists user ids who must all approve. No steps = one step, any one approver. */
+  steps: string[][];
+}
+
+export const DEFAULT_INVOICE_APPROVAL: InvoiceApproval = { mode: "off", thresholds: {}, steps: [] };
+
+export type SealMode = "never" | "always" | "choose";
+
+export async function getInvoiceApproval(db: D1Database): Promise<InvoiceApproval> {
+  const raw = await getSetting(db, INVOICE_APPROVAL_KEY);
+  return { ...DEFAULT_INVOICE_APPROVAL, ...(raw ? (JSON.parse(raw) as Partial<InvoiceApproval>) : {}) };
+}
+
+export async function getSealMode(db: D1Database): Promise<SealMode> {
+  const raw = await getSetting(db, INVOICE_SEAL_KEY);
+  return raw === "always" || raw === "choose" ? raw : "never";
+}
+
+/** Whether this invoice must be approved before it gets a number and goes out. */
+export function needsApproval(rule: InvoiceApproval, invoice: { currency: string; total_minor: number }): boolean {
+  if (rule.mode === "all") return true;
+  if (rule.mode === "above") {
+    const threshold = rule.thresholds[invoice.currency];
+    return threshold !== undefined && invoice.total_minor > threshold;
+  }
+  return false;
+}
+
+/** Whether the PDF carries the seal: the workspace setting, and the draft's own choice when it's "choose". */
+export const sealApplies = (mode: SealMode, applySeal: number) => mode === "always" || (mode === "choose" && applySeal === 1);

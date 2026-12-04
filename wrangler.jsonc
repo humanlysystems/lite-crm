@@ -11,10 +11,12 @@
   "preview_urls": false,
   "assets": {
     "directory": "./public",
+    // The Worker reads the self-hosted fonts through this to embed them in invoice PDFs.
+    "binding": "ASSETS",
     // Unknown paths (e.g. /leads, /auth/link) get index.html; the React app routes them.
     "not_found_handling": "single-page-application",
     // The Worker answers only these. Everything else is a static file, so the app shell loads without a Worker call.
-    "run_worker_first": ["/api/*", "/privacy", "/terms", "/f/*", "/embed.js", "/v1/*", "/i/*"]
+    "run_worker_first": ["/api/*", "/privacy", "/terms", "/f/*", "/embed.js", "/v1/*", "/i/*", "/hooks/*"]
   },
   "build": { "command": "npm run build:web" },
   "vars": {
@@ -36,6 +38,8 @@
     }
   ],
   "send_email": [{ "name": "EMAIL" }],
+  // Browser Run renders invoice and document PDFs (quickAction "pdf"). Local dev uses Chrome on this machine.
+  "browser": { "binding": "BROWSER" },
   // One private bucket: raw inbound email now; CSV uploads, attachments and PDFs later. Never served publicly.
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "lite-crm-files" }],
   // Background work: parsing inbound email now; webhooks and notification email from Plan 6.

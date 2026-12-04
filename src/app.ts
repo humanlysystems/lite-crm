@@ -19,7 +19,8 @@ import { reportRoutes } from "./routes/reports";
 import { auditRoutes } from "./routes/audit";
 import { billingRoutes } from "./routes/billing";
 import { invoiceRoutes } from "./routes/invoices";
-import { invoiceViewRoutes } from "./routes/invoice-view";
+import { invoiceViewRoutes, stripeWebhookRoutes } from "./routes/invoice-view";
+import { approvalRoutes } from "./routes/approvals";
 import { leadRoutes } from "./routes/leads";
 import { searchRoutes } from "./routes/search";
 import { healthRoutes } from "./routes/health";
@@ -61,6 +62,7 @@ app.route("/api/reports", reportRoutes);
 app.route("/api/audit", auditRoutes);
 app.route("/api/billing", billingRoutes);
 app.route("/api/invoices", invoiceRoutes);
+app.route("/api/approvals", approvalRoutes);
 app.route("/api/search", searchRoutes);
 app.route("/api/intake", intakeAdminRoutes);
 app.route("/api/webhooks", webhookRoutes);
@@ -71,3 +73,5 @@ app.route("/", embedRoutes);
 app.route("/v1", v1Routes);
 // Public invoice view by token (design §7): no session.
 app.route("/i", invoiceViewRoutes);
+// Payment provider webhooks: signed by the provider, never a session or the CSRF guard.
+app.route("/hooks", stripeWebhookRoutes);

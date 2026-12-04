@@ -16,8 +16,8 @@ function toHex(buffer: ArrayBuffer): string {
 }
 
 /** Tokens are stored only as this hash, so a database leak does not leak usable tokens. */
-export async function sha256Hex(value: string): Promise<string> {
-  return toHex(await crypto.subtle.digest("SHA-256", encoder.encode(value)));
+export async function sha256Hex(value: string | ArrayBuffer): Promise<string> {
+  return toHex(await crypto.subtle.digest("SHA-256", typeof value === "string" ? encoder.encode(value) : value));
 }
 
 export async function hmacSha256Hex(secret: string, message: string): Promise<string> {

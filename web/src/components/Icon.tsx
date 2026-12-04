@@ -2,6 +2,8 @@ const PATHS = {
   arrow: <path d="M5 12h14M13 6l6 6-6 6" />,
   chart: <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />,
   receipt: <path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6M9 16h3" />,
+  // A rubber stamp: approvals.
+  stamp: <path d="M9 4h6v3a3 3 0 01-1 2.2V13h5a1 1 0 011 1v3H4v-3a1 1 0 011-1h5V9.2A3 3 0 019 7zM5 20h14" />,
   key: (
     <>
       <circle cx="8" cy="15" r="4" />

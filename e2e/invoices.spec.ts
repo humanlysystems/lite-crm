@@ -15,8 +15,35 @@ const tag = () => Math.random().toString(36).slice(2, 8);
 
 test.beforeEach(() => {
   setCompanyName("Acme Labs");
-  sql("DELETE FROM settings WHERE key = 'currencies'");
+  // Approval is workspace-wide: reset so only the approval test sees it on.
+  sql("DELETE FROM settings WHERE key IN ('currencies', 'invoice_approval')");
 });
+
+test.afterAll(() => sql("DELETE FROM settings WHERE key = 'invoice_approval'"));
+
+/** A won deal with a saved one-line draft invoice (12,000, no tax), left open on the draft's page. */
+async function wonDealDraft(page: Page, name: string) {
+  await page.goto("/pipeline");
+  await page.getByRole("button", { name: "New deal" }).click();
+  const sheet = page.getByRole("dialog", { name: "New deal" });
+  await sheet.getByLabel("Name").fill(name);
+  await sheet.getByLabel("Amount").fill("12000");
+  await sheet.getByRole("button", { name: "Create deal" }).click();
+  await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible();
+  await page.getByRole("button", { name: "Mark won" }).click();
+  await page.getByRole("dialog", { name: "Mark as won" }).getByRole("button", { name: "Mark won" }).click();
+  await expect(page.getByRole("status").getByText(/^Won on/)).toBeVisible();
+  await page.getByRole("button", { name: "Create invoice" }).click();
+  await expect(page.getByRole("heading", { name: "Draft invoice", level: 1 })).toBeVisible();
+  const editor = page.getByRole("form", { name: "Edit draft" });
+  await editor.getByLabel("Company or person").fill("Initech");
+  await editor.getByLabel("Email it goes to").fill("ap@initech.example");
+  await editor.getByLabel("Line 1 description").fill("Support plan");
+  await editor.getByLabel("Line 1 unit price").fill("12000");
+  for (const box of await editor.getByRole("checkbox", { name: /^Line 1 / }).all()) await box.uncheck();
+  await editor.getByRole("button", { name: "Save draft" }).click();
+  await expect(page.getByText("USD 12,000").first()).toBeVisible();
+}
 
 test("Accounts sets up a tax rate and payment link; Business details stays Admin-only", async ({ page }) => {
   await signInAs(page, "accounts", "Avery Accounts");
@@ -111,4 +138,43 @@ test("a won deal becomes an invoice: edit the draft, send it, share the link, ma
   await page.goto("/invoices");
   await page.getByRole("button", { name: "Paid" }).click();
   await expect(page.getByLabel("Invoices").getByText(number)).toBeVisible();
+});
+
+test("an invoice waits for approval, and gets its number when the approver approves it", async ({ page }) => {
+  // The approver holds Accounts plus the Can approve invoices permission, and turns approval on.
+  const approver = await signInAs(page, "accounts", "Ada Approver");
+  sql(`UPDATE users SET can_approve_invoices = 1 WHERE id = '${approver.id}'`);
+  await page.goto("/settings/approval");
+  await page.getByLabel("Every invoice and credit note").check();
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status")).toHaveText("Saved.");
+
+  await signInAs(page, "sales", "Sid Sales");
+  const name = `Approval deal ${tag()}`;
+  await wonDealDraft(page, name);
+  const draftUrl = page.url();
+  await page.getByRole("button", { name: "Send for approval" }).click();
+  await page.getByRole("dialog", { name: "Send for approval?" }).getByRole("button", { name: "Send for approval" }).click();
+  await expect(page.locator(".invoice-head .status")).toHaveText("Waiting for approval");
+  // No number while it waits, and the sender can't approve their own.
+  await expect(page.getByRole("heading", { level: 1 })).not.toHaveText(/^INV-/);
+  await expect(page.getByRole("button", { name: "Approve" })).toHaveCount(0);
+
+  // Sign the same approver back in (signInAs would seed a new person).
+  await page.setExtraHTTPHeaders(freshIpHeader());
+  await page.goto(signInLink(approver.id));
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "Not now" }).click();
+  await page.setExtraHTTPHeaders({});
+
+  await page.goto("/approvals");
+  const mine = page.getByLabel("Waiting for you");
+  await expect(mine).toContainText("Initech");
+  await mine.getByRole("link").filter({ hasText: "Initech" }).first().click();
+  await expect(page).toHaveURL(draftUrl);
+  await page.getByRole("button", { name: "Approve" }).click();
+  await page.getByRole("dialog", { name: "Approve this invoice?" }).getByRole("button", { name: "Approve" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(/^INV-\d{4,}$/);
+  await expect(page.locator(".invoice-head .status")).toHaveText("Sent");
+  await expect(page.getByLabel("Approval", { exact: true }).getByText("Ada Approver")).toBeVisible();
 });

@@ -3,7 +3,8 @@ import { emitSafely } from "../events";
 import { randomToken, sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
 import { nowIso } from "../lib/time";
-import { COUNTER_KEYS, formatNumber, getCounter, getInvoiceSettings } from "./billing-settings";
+import { COUNTER_KEYS, formatNumber, getBusinessProfile, getCounter, getInvoiceSettings, getSealMode, sealApplies } from "./billing-settings";
+import { renderInvoicePdf } from "./pdf";
 import { formatAmount, formatDate } from "./render";
 import { type InvoiceRow, type InvoiceSnapshot, buildSnapshot, invoiceJson, loadInvoice, loadLines, todayIso } from "./repo";
 
@@ -21,6 +22,28 @@ export interface InvoiceDeliverJob {
 export const viewPath = (token: string) => `/i/${token}`;
 
 /**
+ * Whether this invoice's PDF will carry the seal, after checking that `userId` may apply it and that there is
+ * a seal to apply. Called when someone sends or submits for approval (design §7: the seal needs "Can apply
+ * company seal", and every use is audited).
+ */
+export async function sealCheck(env: Env, invoice: Pick<InvoiceRow, "apply_seal">, userId: string): Promise<boolean> {
+  if (!sealApplies(await getSealMode(env.DB), invoice.apply_seal)) return false;
+  const user = await env.DB.prepare("SELECT can_apply_seal FROM users WHERE id = ? AND active = 1").bind(userId).first<{ can_apply_seal: number }>();
+  if (user?.can_apply_seal !== 1) throw new AppError(403, "seal_not_allowed", "This invoice carries the company seal, and you don't have permission to apply it. Ask an Admin.");
+  if (!(await getBusinessProfile(env.DB)).sealKey) throw new AppError(400, "no_seal", "Upload the company seal under Business details first.");
+  return true;
+}
+
+export interface SendOptions {
+  /** The status the invoice must be in: a draft for a direct send, awaiting_approval for the last approval. */
+  from?: "draft" | "awaiting_approval";
+  /** Printed when the template shows the approver. */
+  approvedBy?: { name: string; at: string } | null;
+  /** Whose permission covers the seal: the person who submitted it for approval, else the sender. */
+  sealUserId?: string;
+}
+
+/**
  * Gives the draft its number and freezes it, in one D1 batch (design §7):
  *   1. make sure the counter row exists;
  *   2. set number, status 'sent' and the snapshot, only if the draft is unchanged (version) AND the counter
@@ -28,10 +51,11 @@ export const viewPath = (token: string) => `/i/${token}`;
  *   3. move the counter on, only if step 2 changed a row.
  * A batch is one transaction, so either both happen or neither: a lost race or a stale edit leaves no gap.
  */
-export async function sendInvoice(env: Env, invoiceId: string, version: number, actorId: string): Promise<{ invoice: InvoiceRow; viewToken: string }> {
+export async function sendInvoice(env: Env, invoiceId: string, version: number, actorId: string, options: SendOptions = {}): Promise<{ invoice: InvoiceRow; viewToken: string }> {
+  const from = options.from ?? "draft";
   for (let attempt = 0; attempt < 3; attempt++) {
     const invoice = await loadInvoice(env.DB, invoiceId);
-    if (invoice.status !== "draft") throw new AppError(409, "not_draft", "This invoice has already been sent.");
+    if (invoice.status !== from) throw new AppError(409, "not_draft", from === "draft" ? "This invoice has already been sent." : "This invoice isn't waiting for approval.");
     if (invoice.version !== version) throw new AppError(409, "stale", "This invoice changed since you opened it. Reload and try again.");
     const lineCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM invoice_lines WHERE invoice_id = ?").bind(invoiceId).first<{ n: number }>();
     if (!lineCount || lineCount.n === 0) throw new AppError(400, "no_lines", "Add at least one line before sending.");
@@ -39,7 +63,9 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
     if (!billTo.name.trim()) throw new AppError(400, "no_bill_to", "Add who the invoice is for before sending.");
     if (invoice.kind === "invoice" && !billTo.email.trim()) throw new AppError(400, "no_email", "Add the email the invoice goes to before sending.");
 
-    const [settings, counter, snapshot] = await Promise.all([getInvoiceSettings(env.DB), getCounter(env.DB, invoice.kind), buildSnapshot(env, invoice)]);
+    const sealed = await sealCheck(env, invoice, options.sealUserId ?? actorId);
+    const [settings, counter, built] = await Promise.all([getInvoiceSettings(env.DB), getCounter(env.DB, invoice.kind), buildSnapshot(env, invoice)]);
+    const snapshot = { ...built, approvedBy: options.approvedBy ?? null, sealed };
     const number = formatNumber(invoice.kind === "credit_note" ? settings.creditPrefix : settings.prefix, counter);
     const counterKey = COUNTER_KEYS[invoice.kind];
     const viewToken = randomToken();
@@ -52,10 +78,10 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
         .prepare(
           `UPDATE invoices SET number = ?, status = 'sent', snapshot = ?, issue_date = ?, sent_at = ?, view_token_hash = ?,
                   delivery_status = 'pending', delivery_error = '', version = version + 1, updated_at = ?, updated_by = ?
-            WHERE id = ? AND status = 'draft' AND version = ?
+            WHERE id = ? AND status = ? AND version = ?
               AND (SELECT value FROM settings WHERE key = ?) = ?`,
         )
-        .bind(number, JSON.stringify(snapshot), today, now, await sha256Hex(viewToken), now, actorId, invoiceId, version, counterKey, String(counter)),
+        .bind(number, JSON.stringify(snapshot), today, now, await sha256Hex(viewToken), now, actorId, invoiceId, from, version, counterKey, String(counter)),
       env.DB.prepare("UPDATE settings SET value = ?, updated_at = ? WHERE key = ? AND value = ? AND changes() = 1").bind(String(counter + 1), now, counterKey, String(counter)),
     ];
     // A credit note voids the invoice it credits when it is sent, in the same transaction.
@@ -73,6 +99,9 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
     if (results[1]!.meta.changes === 1) {
       await env.DB.batch([
         auditStatement(env.DB, { actorId, action: invoice.kind === "credit_note" ? "credit_note.sent" : "invoice.sent", objectType: "invoice", objectId: invoiceId, detail: { number, total: invoice.total_minor, currency: invoice.currency } }),
+        ...(sealed
+          ? [auditStatement(env.DB, { actorId: options.sealUserId ?? actorId, action: "invoice.seal_applied", objectType: "invoice", objectId: invoiceId, detail: { number } })]
+          : []),
       ]);
       const sent = await loadInvoice(env.DB, invoiceId);
       return { invoice: sent, viewToken };
@@ -92,7 +121,8 @@ export async function afterSend(env: Env, invoice: InvoiceRow, viewToken: string
 /**
  * The delivery email: total, due date and the view link. A failure is recorded on the invoice so the app
  * shows "Email not delivered" with a retry; the number and status never change.
- * Plan 9b: attach the PDF rendered from the same HTML.
+ * The PDF, rendered from the same HTML, is attached; if it can't be made, the email isn't sent and the
+ * reason is shown, so the customer never gets an invoice email without the invoice.
  */
 export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<void> {
   const invoice = await env.DB.prepare("SELECT * FROM invoices WHERE id = ?").bind(job.invoiceId).first<InvoiceRow>();
@@ -116,13 +146,26 @@ export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<
     "",
     replyTo ? `Questions? Reply to ${replyTo}.` : "",
   ].filter((l, i, all) => l !== "" || all[i - 1] !== "");
+  if (!billTo.email.trim()) {
+    // A credit note may have no address: make its PDF for download and leave it un-emailed.
+    try {
+      if (!invoice.pdf_key) await renderInvoicePdf(env, invoice);
+      await env.DB.prepare("UPDATE invoices SET delivery_status = NULL, delivery_error = '' WHERE id = ?").bind(invoice.id).run();
+    } catch (error) {
+      await env.DB.prepare("UPDATE invoices SET delivery_status = 'failed', delivery_error = ? WHERE id = ?").bind(error instanceof Error ? error.message.slice(0, 300) : "unknown error", invoice.id).run();
+    }
+    return;
+  }
   try {
+    // The PDF is made once, on the first delivery; a retry reuses the stored file (design §9).
+    const pdf = invoice.pdf_key ? await (await env.FILES.get(invoice.pdf_key))?.arrayBuffer() : await renderInvoicePdf(env, invoice);
     await env.EMAIL.send({
       from: { email: env.MAIL_FROM, name: from },
       to: billTo.email,
       ...(replyTo ? { replyTo } : {}),
       subject: `${what} ${invoice.number} from ${from}`,
       text: lines.join("\n"),
+      ...(pdf ? { attachments: [{ disposition: "attachment" as const, filename: `${invoice.number}.pdf`, type: "application/pdf", content: pdf }] } : {}),
     });
     await env.DB.prepare("UPDATE invoices SET delivery_status = 'sent', delivery_error = '' WHERE id = ?").bind(invoice.id).run();
   } catch (error) {

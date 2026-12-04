@@ -8,6 +8,8 @@ import { canSee, ownerScope } from "../crm/visibility";
 import { emitSafely } from "../events";
 import { getInvoiceSettings } from "../invoices/billing-settings";
 import { renderInvoiceHtml } from "../invoices/render";
+import { approveInvoice, approvalRequired, canActOn, loadRoute, returnInvoice, submitForApproval } from "../invoices/approvals";
+import { storedPdfResponse } from "../invoices/pdf";
 import { toCsv } from "../io/csv";
 import { MAX_EXPORT_ROWS, majorAmount } from "../io/export";
 import {
@@ -57,6 +59,8 @@ const DraftBody = z.object({
   paymentMethods: z.object({ bankAccountIds: z.array(z.string().max(40)).max(10), paymentLinkIds: z.array(z.string().max(40)).max(10) }),
   notes: z.string().max(4000),
   lines: z.array(LineBody).min(1).max(100),
+  // Only read when "Seal on invoices" is set to choose per invoice.
+  applySeal: z.boolean().default(false),
 });
 const PaidBody = z.object({ paidOn: isoDay, note: z.string().trim().max(500).default("") });
 const STATUS_FILTERS = ["draft", "sent", "overdue", "paid", "void", "all"] as const;
@@ -76,14 +80,42 @@ async function visibleInvoice(c: Context<AppEnv>): Promise<InvoiceRow> {
   return invoice;
 }
 
-async function fullJson(db: D1Database, invoice: InvoiceRow) {
-  const [lines, deal, credits, creditedBy] = await Promise.all([
+/** The approval route by step, with names, for the tracker on the invoice page. Empty when there never was one. */
+async function approvalJson(db: D1Database, invoiceId: string) {
+  const route = await loadRoute(db, invoiceId);
+  if (route.length === 0) return [];
+  const ids = [...new Set(route.flatMap((r) => [r.user_id, r.acted_by]).filter((id): id is string => id !== null))];
+  const names = new Map<string, string>();
+  if (ids.length) {
+    const { results } = await db.prepare(`SELECT id, name, email FROM users WHERE id IN (${ids.map(() => "?").join(", ")})`).bind(...ids).all<{ id: string; name: string; email: string }>();
+    for (const u of results) names.set(u.id, u.name || u.email);
+  }
+  // A Return restarts the route with new rows; show only the latest round (all its rows share created_at).
+  const latest = route.reduce((max, r) => (r.created_at > max ? r.created_at : max), "");
+  return route
+    .filter((r) => r.created_at === latest && r.status !== "cancelled")
+    .map((r) => ({
+      step: r.step,
+      who: r.user_id ? (names.get(r.user_id) ?? "Someone") : "Any approver",
+      status: r.status,
+      actedBy: r.acted_by ? (names.get(r.acted_by) ?? "Someone") : null,
+      note: r.note,
+      actedAt: r.acted_at,
+    }));
+}
+
+/** The invoice as the app shows it: lines, related numbers, and the approval route with who may act now. */
+async function fullJson(c: Context<AppEnv>, invoice: InvoiceRow) {
+  const db = c.env.DB;
+  const [lines, deal, credits, creditedBy, approval, canApprove] = await Promise.all([
     loadLines(db, invoice.id),
     invoice.deal_id ? db.prepare("SELECT name FROM deals WHERE id = ?").bind(invoice.deal_id).first<{ name: string }>() : null,
     invoice.credits_invoice_id ? db.prepare("SELECT number FROM invoices WHERE id = ?").bind(invoice.credits_invoice_id).first<{ number: string | null }>() : null,
     db.prepare("SELECT id, number FROM invoices WHERE credits_invoice_id = ? ORDER BY created_at DESC LIMIT 1").bind(invoice.id).first<{ id: string; number: string | null }>(),
+    approvalJson(db, invoice.id),
+    canActOn(db, invoice, c.get("user").id),
   ]);
-  return invoiceJson(invoice, lines, { dealName: deal?.name ?? null, creditsNumber: credits?.number ?? null, creditedBy });
+  return { ...invoiceJson(invoice, lines, { dealName: deal?.name ?? null, creditsNumber: credits?.number ?? null, creditedBy }), approval, canApprove };
 }
 
 /** The draft filled from a won deal (design §7 flow step 2). */
@@ -236,10 +268,10 @@ export const invoiceRoutes = new Hono<AppEnv>()
       ...(await replaceLinesStatements(c.env.DB, id, [draft.line])),
       auditStatement(c.env.DB, { actorId: actor.id, action: "invoice.created", objectType: "invoice", objectId: id, detail: { dealId } }),
     ]);
-    return c.json({ invoice: await fullJson(c.env.DB, await loadInvoice(c.env.DB, id)) }, 201);
+    return c.json({ invoice: await fullJson(c, await loadInvoice(c.env.DB, id)) }, 201);
   })
 
-  .get("/:id", async (c) => c.json({ invoice: await fullJson(c.env.DB, await visibleInvoice(c)) }))
+  .get("/:id", async (c) => c.json({ invoice: await fullJson(c, await visibleInvoice(c)) }))
 
   .get("/:id/preview", async (c) => {
     const invoice = await visibleInvoice(c);
@@ -261,9 +293,9 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const now = nowIso();
     const [update] = await c.env.DB.batch([
       c.env.DB.prepare(
-        `UPDATE invoices SET template_id = ?, due_date = ?, bill_to = ?, payment_methods = ?, notes = ?, version = version + 1, updated_at = ?, updated_by = ?
+        `UPDATE invoices SET template_id = ?, due_date = ?, bill_to = ?, payment_methods = ?, notes = ?, apply_seal = ?, version = version + 1, updated_at = ?, updated_by = ?
           WHERE id = ? AND status = 'draft' AND version = ?`,
-      ).bind(body.templateId, body.dueDate, JSON.stringify(body.billTo), JSON.stringify(body.paymentMethods), body.notes, now, actor.id, invoice.id, body.version),
+      ).bind(body.templateId, body.dueDate, JSON.stringify(body.billTo), JSON.stringify(body.paymentMethods), body.notes, body.applySeal ? 1 : 0, now, actor.id, invoice.id, body.version),
       // Applied only if the guarded update above did: it stamped this exact updated_at and updated_by.
       ...(await replaceLinesStatements(c.env.DB, invoice.id, body.lines, {
         sql: "EXISTS (SELECT 1 FROM invoices WHERE id = ? AND updated_at = ? AND updated_by = ?)",
@@ -271,7 +303,7 @@ export const invoiceRoutes = new Hono<AppEnv>()
       })),
     ]);
     if (update!.meta.changes === 0) throw new AppError(409, "stale", "This invoice changed since you opened it. Reload and try again.");
-    return c.json({ invoice: await fullJson(c.env.DB, await loadInvoice(c.env.DB, invoice.id)) });
+    return c.json({ invoice: await fullJson(c, await loadInvoice(c.env.DB, invoice.id)) });
   })
 
   // Drafts have no number, so deleting one leaves no gap.
@@ -290,10 +322,34 @@ export const invoiceRoutes = new Hono<AppEnv>()
   .post("/:id/send", INVOICE_WRITERS, async (c) => {
     const { version } = await parseJson(c, z.object({ version: z.number().int() }));
     const invoice = await visibleInvoice(c);
-    // Plan 9b: when the approval rule applies, this moves the draft to awaiting_approval instead.
+    // When the approval rule applies, the draft waits for approval and gets its number only at the end.
+    if (await approvalRequired(c.env.DB, invoice)) {
+      return c.json({ invoice: await fullJson(c, await submitForApproval(c.env, invoice.id, version, c.get("user").id)) });
+    }
     const { invoice: sent, viewToken } = await sendInvoice(c.env, invoice.id, version, c.get("user").id);
     await afterSend(c.env, sent, viewToken);
-    return c.json({ invoice: await fullJson(c.env.DB, sent) });
+    return c.json({ invoice: await fullJson(c, sent) });
+  })
+
+  // Approvers act on their step whatever their role; the permission is checked against the route.
+  .post("/:id/approve", async (c) => {
+    const { note } = await parseJson(c, z.object({ note: z.string().trim().max(1000).default("") }));
+    const invoice = await visibleInvoice(c);
+    const user = c.get("user");
+    return c.json({ invoice: await fullJson(c, await approveInvoice(c.env, invoice.id, { id: user.id, name: user.name, email: user.email }, note)) });
+  })
+  .post("/:id/return", async (c) => {
+    const { note } = await parseJson(c, z.object({ note: z.string().trim().min(1, "Say what needs changing.").max(1000) }));
+    const invoice = await visibleInvoice(c);
+    return c.json({ invoice: await fullJson(c, await returnInvoice(c.env, invoice.id, c.get("user").id, note)) });
+  })
+
+  // The stored PDF; never rendered on request (design §9).
+  .get("/:id/pdf", async (c) => {
+    const invoice = await visibleInvoice(c);
+    const res = await storedPdfResponse(c.env, invoice);
+    if (!res) throw new AppError(404, "no_pdf", "The PDF isn't ready yet. It's made when the invoice is emailed.");
+    return res;
   })
 
   // Email it again (after "Email not delivered", or on request). The view link is replaced: the old one stops working.
@@ -304,7 +360,7 @@ export const invoiceRoutes = new Hono<AppEnv>()
     await c.env.DB.prepare("UPDATE invoices SET view_token_hash = ?, delivery_status = 'pending', delivery_error = '' WHERE id = ?").bind(await sha256Hex(viewToken), invoice.id).run();
     const job: InvoiceDeliverJob = { type: "invoice.deliver", invoiceId: invoice.id, viewToken };
     await c.env.JOBS.send(job);
-    return c.json({ invoice: await fullJson(c.env.DB, await loadInvoice(c.env.DB, invoice.id)) });
+    return c.json({ invoice: await fullJson(c, await loadInvoice(c.env.DB, invoice.id)) });
   })
 
   // A new public link (shown once, to copy); the previous one stops working.
@@ -349,7 +405,7 @@ export const invoiceRoutes = new Hono<AppEnv>()
     if (update!.meta.changes === 0) throw new AppError(409, "not_payable", "Only a sent invoice can be marked paid.");
     const paid = await loadInvoice(c.env.DB, invoice.id);
     await emitSafely(c.env, "invoice.paid", async () => ({ invoice: invoiceJson(paid, await loadLines(c.env.DB, paid.id)) }));
-    return c.json({ invoice: await fullJson(c.env.DB, paid) });
+    return c.json({ invoice: await fullJson(c, paid) });
   })
 
   // A draft credit note for the full amount (design §7). Sending it voids the invoice.
@@ -359,7 +415,7 @@ export const invoiceRoutes = new Hono<AppEnv>()
       throw new AppError(409, "not_creditable", "Only a sent or paid invoice can be credited.");
     }
     const existing = await c.env.DB.prepare("SELECT id FROM invoices WHERE credits_invoice_id = ? AND status != 'void'").bind(invoice.id).first<{ id: string }>();
-    if (existing) return c.json({ invoice: await fullJson(c.env.DB, await loadInvoice(c.env.DB, existing.id)) });
+    if (existing) return c.json({ invoice: await fullJson(c, await loadInvoice(c.env.DB, existing.id)) });
     const lines = await loadLines(c.env.DB, invoice.id);
     const actor = c.get("user");
     const id = newId();
@@ -380,5 +436,5 @@ export const invoiceRoutes = new Hono<AppEnv>()
       c.env.DB.prepare("UPDATE invoices SET subtotal_minor = ?, tax_minor = ?, total_minor = ?, taxes = ? WHERE id = ?").bind(invoice.subtotal_minor, invoice.tax_minor, invoice.total_minor, invoice.taxes, id),
       auditStatement(c.env.DB, { actorId: actor.id, action: "credit_note.created", objectType: "invoice", objectId: id, detail: { credits: invoice.number } }),
     ]);
-    return c.json({ invoice: await fullJson(c.env.DB, await loadInvoice(c.env.DB, id)) }, 201);
+    return c.json({ invoice: await fullJson(c, await loadInvoice(c.env.DB, id)) }, 201);
   });

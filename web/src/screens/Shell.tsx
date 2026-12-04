@@ -6,7 +6,9 @@ import { initials } from "../lib/initials";
 import { ROLE_LABEL, type Me } from "../lib/types";
 import { CompanyNameDialog } from "./CompanyNameDialog";
 import { ReportsView } from "./ReportsView";
+import { ApprovalsView } from "./invoices/ApprovalsView";
 import { InvoicePage } from "./invoices/InvoicePage";
+import { api } from "../lib/api";
 import { InvoicesView } from "./invoices/InvoicesView";
 import { TasksView } from "./TasksView";
 import { DealPage } from "./deals/DealPage";
@@ -26,7 +28,7 @@ interface NavItem {
   empty: string;
 }
 
-// Groups separated by a gap, as in the mock. Plan 9b: Approvals joins the money group, for approvers only.
+// Groups separated by a gap, as in the mock. Approvals sits in the money group, for approvers only.
 const NAV_GROUPS: NavItem[][] = [
   [
     { path: "/leads", label: "Leads", icon: "inbox", empty: "Leads from your website forms, API and email will show here." },
@@ -39,6 +41,7 @@ const NAV_GROUPS: NavItem[][] = [
   ],
   [
     { path: "/invoices", label: "Invoices", icon: "receipt", empty: "" },
+    { path: "/approvals", label: "Approvals", icon: "stamp", empty: "" },
     { path: "/reports", label: "Reports", icon: "chart", empty: "" },
   ],
 ];
@@ -59,6 +62,9 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
   const counts = useLeadCounts();
   const { user, company } = me;
   const item = ALL_ITEMS.find((i) => current(path, i.path));
+  const approver = me.permissions.approveInvoices;
+  const approvals = useApprovalCount(approver, path);
+  const navGroups = approver ? NAV_GROUPS : NAV_GROUPS.map((g) => g.filter((n) => n.path !== "/approvals"));
 
   // ⌘K / Ctrl+K opens search from anywhere in the app.
   useEffect(() => {
@@ -77,6 +83,7 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
   else if (current(path, "/tasks")) view = <TasksView me={user} />;
   else if (current(path, "/reports")) view = <ReportsView />;
   else if (under(path, "/invoices") && recordId(path)) view = <InvoicePage key={recordId(path)} me={me} id={recordId(path)!} />;
+  else if (current(path, "/approvals") && approver) view = <ApprovalsView />;
   else if (current(path, "/invoices")) view = <InvoicesView canExport={user.role !== "viewer"} />;
   else if (current(path, "/leads")) view = <LeadsView me={user} selectedId={recordId(path)} />;
   else if (current(path, "/contacts")) view = <ContactsView me={user} selectedId={recordId(path)} />;
@@ -111,7 +118,7 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
           <kbd aria-hidden="true">⌘K</kbd>
         </button>
         <nav className="nav">
-          {NAV_GROUPS.map((group, i) => (
+          {navGroups.map((group, i) => (
             <Fragment key={i}>
               {i > 0 && <div className="nav-gap" />}
               {group.map((n) => (
@@ -119,6 +126,7 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
                   <Icon name={n.icon} />
                   {n.label}
                   {n.path === "/leads" && counts !== null && counts.open > 0 && <span className="count">{counts.open}</span>}
+                  {n.path === "/approvals" && approvals > 0 && <span className="count">{approvals}</span>}
                 </Link>
               ))}
             </Fragment>
@@ -157,7 +165,7 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
             </Link>
           );
         })}
-        <button type="button" onClick={() => setMoreOpen(true)} aria-current={current(path, "/companies") ?? current(path, "/invoices") ?? current(path, "/reports") ?? current(path, "/settings")}>
+        <button type="button" onClick={() => setMoreOpen(true)} aria-current={current(path, "/companies") ?? current(path, "/invoices") ?? current(path, "/approvals") ?? current(path, "/reports") ?? current(path, "/settings")}>
           <Icon name="dots" />
           More
         </button>
@@ -184,6 +192,12 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
             <Icon name="receipt" />
             Invoices
           </Link>
+          {approver && (
+            <Link to="/approvals" onClick={() => setMoreOpen(false)}>
+              <Icon name="stamp" />
+              Approvals{approvals > 0 ? ` (${approvals})` : ""}
+            </Link>
+          )}
           <Link to="/reports" onClick={() => setMoreOpen(false)}>
             <Icon name="chart" />
             Reports
@@ -203,4 +217,21 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
       {user.role === "admin" && company.name === null && <CompanyNameDialog onSaved={onCompanySaved} />}
     </div>
   );
+}
+
+/** How many invoices wait for me, refreshed when I move around the app (cheap: one small query). */
+function useApprovalCount(enabled: boolean, path: string): number {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    api<{ mine: unknown[] }>("GET", "/api/approvals").then(
+      (r) => live && setCount(r.mine.length),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [enabled, path]);
+  return count;
 }

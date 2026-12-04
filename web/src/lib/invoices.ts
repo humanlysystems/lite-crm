@@ -57,6 +57,37 @@ export interface Invoice {
   paidNote: string;
   version: number;
   createdAt: string;
+  applySeal: boolean;
+  /** Set once the PDF has been made (on the first email). */
+  pdfSha256: string | null;
+  /** The latest approval round, step by step. Only on the single-invoice route. */
+  approval?: ApprovalEntry[];
+  /** Whether the person looking can approve or return it now. */
+  canApprove?: boolean;
+}
+
+export interface ApprovalEntry {
+  step: number;
+  who: string;
+  status: "waiting" | "approved" | "returned" | "cancelled";
+  actedBy: string | null;
+  note: string;
+  actedAt: string | null;
+}
+
+export interface ApprovalRule {
+  mode: "off" | "all" | "above";
+  thresholds: Record<string, number>;
+  steps: string[][];
+}
+
+export type SealMode = "never" | "always" | "choose";
+
+/** Mirrors needsApproval in src/invoices/billing-settings.ts, to label the Send button. The server decides. */
+export function needsApproval(rule: ApprovalRule, inv: Pick<Invoice, "currency" | "totalMinor">): boolean {
+  if (rule.mode === "all") return true;
+  const threshold = rule.thresholds[inv.currency];
+  return rule.mode === "above" && threshold !== undefined && inv.totalMinor > threshold;
 }
 
 export interface TaxRate {
@@ -159,6 +190,8 @@ export interface BillingLists {
   bankAccounts: BankAccount[];
   paymentLinks: PaymentLink[];
   templates: InvoiceTemplate[];
+  approval: ApprovalRule;
+  seal: { mode: SealMode; hasSeal: boolean };
 }
 
 /** Everything the invoice editor offers to pick from, in one go. */
@@ -169,7 +202,8 @@ export async function loadBillingLists(): Promise<BillingLists> {
     api<{ paymentLinks: PaymentLink[] }>("GET", "/api/billing/payment-links"),
     api<{ templates: InvoiceTemplate[] }>("GET", "/api/billing/templates"),
   ]);
-  return { ...taxRates, ...bankAccounts, ...paymentLinks, ...templates };
+  const [approval, seal] = await Promise.all([api<ApprovalRule>("GET", "/api/billing/approval"), api<BillingLists["seal"]>("GET", "/api/billing/seal")]);
+  return { ...taxRates, ...bankAccounts, ...paymentLinks, ...templates, approval, seal };
 }
 
 /** "INV-0007", or "Draft" / "Draft credit note" before Send gives it a number. */

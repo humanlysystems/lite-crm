@@ -1,0 +1,186 @@
+import { auditStatement } from "../audit";
+import { AppError } from "../lib/errors";
+import { newId } from "../lib/ids";
+import { nowIso } from "../lib/time";
+import { getInvoiceApproval, needsApproval } from "./billing-settings";
+import { type InvoiceRow, loadInvoice } from "./repo";
+import { afterSend, sealCheck, sendInvoice } from "./send";
+
+// Approval before delivery (design §7), on the routing table shared with documents (design §8).
+// The invoice has no number while it waits: the number is taken only when the last step approves.
+
+export interface RouteRow {
+  id: string;
+  step: number;
+  role: "approve" | "sign" | "copy";
+  user_id: string | null;
+  status: "waiting" | "approved" | "returned" | "signed" | "declined" | "cancelled";
+  acted_by: string | null;
+  note: string;
+  acted_at: string | null;
+  created_at: string;
+}
+
+/** Queued to email approvers when a step opens, or the submitter when the invoice comes back. */
+export interface ApprovalNotifyJob {
+  type: "notify.invoice_approval";
+  invoiceId: string;
+  event: "requested" | "returned";
+  userIds: string[];
+  note?: string;
+}
+
+export async function loadRoute(db: D1Database, invoiceId: string): Promise<RouteRow[]> {
+  const { results } = await db
+    .prepare("SELECT id, step, role, user_id, status, acted_by, note, acted_at, created_at FROM route_recipients WHERE subject_type = 'invoice' AND subject_id = ? ORDER BY step, created_at")
+    .bind(invoiceId)
+    .all<RouteRow>();
+  return results;
+}
+
+/** The lowest step that still has someone waiting: the only step anyone can act on. */
+export const currentStep = (route: RouteRow[]) => route.filter((r) => r.status === "waiting").reduce<number | null>((low, r) => (low === null || r.step < low ? r.step : low), null);
+
+async function canApprove(db: D1Database, userId: string): Promise<boolean> {
+  const row = await db.prepare("SELECT can_approve_invoices FROM users WHERE id = ? AND active = 1").bind(userId).first<{ can_approve_invoices: number }>();
+  return row?.can_approve_invoices === 1;
+}
+
+/** Who gets the "please approve" email for a step: the named people, or every approver for an "any" row. */
+async function stepRecipients(db: D1Database, route: RouteRow[], step: number, exclude: string | null): Promise<string[]> {
+  const rows = route.filter((r) => r.step === step && r.status === "waiting");
+  if (rows.some((r) => r.user_id === null)) {
+    const { results } = await db.prepare("SELECT id FROM users WHERE can_approve_invoices = 1 AND active = 1").all<{ id: string }>();
+    return results.map((r) => r.id).filter((id) => id !== exclude);
+  }
+  return rows.map((r) => r.user_id!).filter((id) => id !== exclude);
+}
+
+/**
+ * The row in the current step this person may act on, or null. Named rows are theirs alone; an "any" row is
+ * open to anyone who can approve. The person who submitted never approves their own invoice.
+ */
+async function actionableRow(db: D1Database, invoice: InvoiceRow, route: RouteRow[], userId: string): Promise<RouteRow | null> {
+  const step = currentStep(route);
+  if (step === null || invoice.submitted_by === userId) return null;
+  if (!(await canApprove(db, userId))) return null;
+  const waiting = route.filter((r) => r.step === step && r.status === "waiting");
+  return waiting.find((r) => r.user_id === userId) ?? waiting.find((r) => r.user_id === null) ?? null;
+}
+
+export async function canActOn(db: D1Database, invoice: InvoiceRow, userId: string): Promise<boolean> {
+  if (invoice.status !== "awaiting_approval") return false;
+  return (await actionableRow(db, invoice, await loadRoute(db, invoice.id), userId)) !== null;
+}
+
+/** Whether Send should go to approval instead of straight out. */
+export async function approvalRequired(db: D1Database, invoice: Pick<InvoiceRow, "currency" | "total_minor">): Promise<boolean> {
+  return needsApproval(await getInvoiceApproval(db), invoice);
+}
+
+/**
+ * Send, when approval applies: the draft becomes awaiting_approval and gets its route, in one batch guarded by
+ * the draft version. The seal permission is checked now, against the person submitting.
+ */
+export async function submitForApproval(env: Env, invoiceId: string, version: number, actorId: string): Promise<InvoiceRow> {
+  const invoice = await loadInvoice(env.DB, invoiceId);
+  if (invoice.status !== "draft") throw new AppError(409, "not_draft", "This invoice has already been sent.");
+  if (invoice.version !== version) throw new AppError(409, "stale", "This invoice changed since you opened it. Reload and try again.");
+  await sealCheck(env, invoice, actorId);
+  const rule = await getInvoiceApproval(env.DB);
+  // Named steps lose anyone who no longer can approve; an empty step falls back to "any approver".
+  const steps = rule.steps.length ? rule.steps : [[]];
+  const now = nowIso();
+  const guard = "EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'awaiting_approval' AND submitted_by = ? AND updated_at = ?)";
+  const statements = [
+    env.DB.prepare("UPDATE route_recipients SET status = 'cancelled' WHERE subject_type = 'invoice' AND subject_id = ? AND status = 'waiting'").bind(invoiceId),
+    env.DB
+      .prepare("UPDATE invoices SET status = 'awaiting_approval', submitted_by = ?, version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'draft' AND version = ?")
+      .bind(actorId, now, actorId, invoiceId, version),
+  ];
+  steps.forEach((people, i) => {
+    const users = people.length ? people : [null];
+    for (const userId of users) {
+      statements.push(
+        env.DB
+          .prepare(
+            `INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, created_at)
+             SELECT ?, 'invoice', ?, ?, 'approve', ?, ? WHERE ${guard}`,
+          )
+          .bind(newId(), invoiceId, i + 1, userId, now, invoiceId, actorId, now),
+      );
+    }
+  });
+  statements.push(
+    env.DB
+      .prepare(`INSERT INTO audit_log (id, at, actor_id, action, object_type, object_id, detail) SELECT ?, ?, ?, 'invoice.submitted', 'invoice', ?, ? WHERE ${guard}`)
+      .bind(newId(), now, actorId, invoiceId, JSON.stringify({ total: invoice.total_minor, currency: invoice.currency, steps: steps.length }), invoiceId, actorId, now),
+  );
+  const results = await env.DB.batch(statements);
+  if (results[1]!.meta.changes !== 1) throw new AppError(409, "stale", "This invoice changed since you opened it. Reload and try again.");
+  const route = await loadRoute(env.DB, invoiceId);
+  await notify(env, { type: "notify.invoice_approval", invoiceId, event: "requested", userIds: await stepRecipients(env.DB, route, 1, actorId) });
+  return loadInvoice(env.DB, invoiceId);
+}
+
+async function notify(env: Env, job: ApprovalNotifyJob): Promise<void> {
+  if (job.userIds.length === 0) return;
+  try {
+    await env.JOBS.send(job);
+  } catch (error) {
+    // The approval itself is saved; only the email is missed, and the Approvals list still shows it.
+    console.error(JSON.stringify({ level: "error", job: job.type, message: error instanceof Error ? error.message : String(error) }));
+  }
+}
+
+/**
+ * Approve the current step. When it was the last one, the invoice is numbered and delivered as the final
+ * approver, with the submitter's permission covering the seal.
+ */
+export async function approveInvoice(env: Env, invoiceId: string, actor: { id: string; name: string; email: string }, note: string): Promise<InvoiceRow> {
+  const invoice = await loadInvoice(env.DB, invoiceId);
+  if (invoice.status !== "awaiting_approval") throw new AppError(409, "not_waiting", "This invoice isn't waiting for approval.");
+  const route = await loadRoute(env.DB, invoiceId);
+  const row = await actionableRow(env.DB, invoice, route, actor.id);
+  if (!row) throw new AppError(403, "not_your_step", "This invoice isn't waiting for your approval.");
+  const now = nowIso();
+  const update = await env.DB.prepare("UPDATE route_recipients SET status = 'approved', acted_by = ?, note = ?, acted_at = ? WHERE id = ? AND status = 'waiting'")
+    .bind(actor.id, note, now, row.id)
+    .run();
+  // Someone else took the same "any approver" row a moment earlier: their approval stands.
+  if (update.meta.changes !== 1) throw new AppError(409, "already_done", "Someone approved this step a moment ago.");
+  await auditStatement(env.DB, { actorId: actor.id, action: "invoice.approved", objectType: "invoice", objectId: invoiceId, detail: { step: row.step } }).run();
+
+  const after = await loadRoute(env.DB, invoiceId);
+  const next = currentStep(after);
+  if (next !== null) {
+    if (next > row.step) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "requested", userIds: await stepRecipients(env.DB, after, next, invoice.submitted_by) });
+    return loadInvoice(env.DB, invoiceId);
+  }
+  const fresh = await loadInvoice(env.DB, invoiceId);
+  const { invoice: sent, viewToken } = await sendInvoice(env, invoiceId, fresh.version, actor.id, {
+    from: "awaiting_approval",
+    approvedBy: { name: actor.name || actor.email, at: now.slice(0, 10) },
+    sealUserId: invoice.submitted_by ?? actor.id,
+  });
+  await afterSend(env, sent, viewToken);
+  return sent;
+}
+
+/** Return with a comment: back to draft for the submitter to edit. Sending again starts the route over. */
+export async function returnInvoice(env: Env, invoiceId: string, actorId: string, note: string): Promise<InvoiceRow> {
+  const invoice = await loadInvoice(env.DB, invoiceId);
+  if (invoice.status !== "awaiting_approval") throw new AppError(409, "not_waiting", "This invoice isn't waiting for approval.");
+  const row = await actionableRow(env.DB, invoice, await loadRoute(env.DB, invoiceId), actorId);
+  if (!row) throw new AppError(403, "not_your_step", "This invoice isn't waiting for your approval.");
+  const now = nowIso();
+  const [update] = await env.DB.batch([
+    env.DB.prepare("UPDATE invoices SET status = 'draft', version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'awaiting_approval'").bind(now, actorId, invoiceId),
+    env.DB.prepare("UPDATE route_recipients SET status = 'returned', acted_by = ?, note = ?, acted_at = ? WHERE id = ? AND status = 'waiting' AND changes() = 1").bind(actorId, note, now, row.id),
+    env.DB.prepare("UPDATE route_recipients SET status = 'cancelled' WHERE subject_type = 'invoice' AND subject_id = ? AND status = 'waiting'").bind(invoiceId),
+  ]);
+  if (update!.meta.changes !== 1) throw new AppError(409, "not_waiting", "This invoice isn't waiting for approval.");
+  await auditStatement(env.DB, { actorId, action: "invoice.returned", objectType: "invoice", objectId: invoiceId, detail: { step: row.step } }).run();
+  if (invoice.submitted_by) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "returned", userIds: [invoice.submitted_by], note });
+  return loadInvoice(env.DB, invoiceId);
+}
