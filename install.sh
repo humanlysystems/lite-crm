@@ -6,8 +6,8 @@
 # run and who the first Admin is. Running it again updates the copy and deploys again.
 set -euo pipefail
 
-REPO="https://github.com/marirs/lite-crm"
-ARCHIVE="https://codeload.github.com/marirs/lite-crm/tar.gz/refs/heads/master"
+REPO="https://github.com/humanlysystems/lite-crm"
+ARCHIVE="https://codeload.github.com/humanlysystems/lite-crm/tar.gz/refs/heads/master"
 DIR="${LITE_CRM_DIR:-lite-crm}"
 
 die() { printf '[x] %s\n' "$*" >&2; exit 1; }

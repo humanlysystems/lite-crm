@@ -4,8 +4,8 @@
 # run and who the first Admin is. Running it again updates the copy and deploys again.
 $ErrorActionPreference = 'Stop'
 
-$Repo = 'https://github.com/marirs/lite-crm'
-$Archive = 'https://codeload.github.com/marirs/lite-crm/zip/refs/heads/master'
+$Repo = 'https://github.com/humanlysystems/lite-crm'
+$Archive = 'https://codeload.github.com/humanlysystems/lite-crm/zip/refs/heads/master'
 $Dir = if ($env:LITE_CRM_DIR) { $env:LITE_CRM_DIR } else { 'lite-crm' }
 
 function Fail($message) { Write-Host "[x] $message" -ForegroundColor Red; exit 1 }

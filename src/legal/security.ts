@@ -10,7 +10,7 @@ export function renderSecurityPage(companyName: string | null, securityEmail: st
   const email = escapeHtml(securityEmail);
   const body = `<p>How this CRM is hosted and protected, and whom to tell if you find a problem.</p>
 <h2>Reporting a problem</h2>
-<p>Email <a href="mailto:${email}">${email}</a> with what you found and how to reproduce it. Please don't access other people's data or disrupt the service while testing. A flaw in the Lite CRM software itself can also be reported to its maintainers, as described on <a href="https://litecrm.org/security" target="_blank" rel="noopener">litecrm.org/security</a>.</p>
+<p>Email <a href="mailto:${email}">${email}</a> with what you found and how to reproduce it. Please don't access other people's data or disrupt the service while testing. A flaw in the Lite CRM software itself can also be reported to its developer, Humanly Systems LLC, as described on <a href="https://litecrm.org/security" target="_blank" rel="noopener">litecrm.org/security</a>.</p>
 <h2>Hosting</h2>
 <p>The CRM runs in ${who}'s own Cloudflare account, on Cloudflare Workers, with no servers of its own. Records are in Cloudflare D1, files and PDFs in a private Cloudflare R2 bucket that is never public, background work on Cloudflare Queues, and email through Cloudflare Email Service. Traffic is HTTPS only, and Cloudflare's network filters attacks before they reach the app. D1 keeps point-in-time history, so the database can be restored to an earlier moment.</p>
 <h2>Signing in</h2>

@@ -14,7 +14,7 @@ One organisation per install. Sign-in by emailed link or passkey; only people an
 - **CSV import** (HubSpot and Pipedrive exports recognised; checked before anything is written) and **export**
 - **Reports** (win rate, days to win or lose, cost per won and lost deal, open pipeline) and an **audit log**
 
-Free and open source under MIT or Apache-2.0, at your choice.
+Free and open source under MIT or Apache-2.0, at your choice. Developed by [Humanly Systems LLC](https://humanly.is).
 
 ## Install
 
