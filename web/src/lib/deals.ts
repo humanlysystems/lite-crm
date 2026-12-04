@@ -1,0 +1,147 @@
+// Shapes the Worker's deal routes return (src/routes/deals.ts, stages.ts, settings.ts). Kept by hand.
+import { useEffect, useState } from "react";
+import { api } from "./api";
+import type { Owner, TimelineEntry } from "./crm";
+
+export interface Stage {
+  id: string;
+  name: string;
+  probability: number;
+  openDeals?: number;
+}
+
+export type Outcome = "open" | "won" | "lost";
+
+export interface Deal {
+  id: string;
+  name: string;
+  company: { id: string; name: string } | null;
+  primaryContact: { id: string; name: string } | null;
+  owner: Owner | null;
+  stage: { id: string; name: string; probability: number };
+  stageEnteredAt: string;
+  amount: number;
+  currency: string;
+  expectedClose: string | null;
+  nextStep: string;
+  sourceLeadId: string | null;
+  source: Record<string, string>;
+  outcome: Outcome;
+  closedAt: string | null;
+  closeReason: { id: string; label: string } | null;
+  closeNote: string;
+  lostTo: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  archivedAt: string | null;
+  /** Board only. */
+  nextTask?: { subject: string; dueAt: string | null } | null;
+}
+
+export type PocOutcome = "running" | "passed" | "failed" | "extended";
+
+export const POC_LABEL: Record<PocOutcome, string> = { running: "Running", passed: "Passed", failed: "Failed", extended: "Extended" };
+
+export interface Poc {
+  startDate: string;
+  plannedEnd: string;
+  actualEnd: string | null;
+  outcome: PocOutcome;
+  criteria: { text: string; met: boolean }[];
+  notes: string;
+  day: number;
+  plannedDays: number;
+  overdue: boolean;
+}
+
+export type DealRole = "champion" | "buyer" | "technical" | "other";
+export const DEAL_ROLE_LABEL: Record<DealRole, string> = { champion: "Champion", buyer: "Buyer", technical: "Technical", other: "Other" };
+
+export type CostCategory = "travel" | "infrastructure" | "people" | "other";
+export const COST_LABEL: Record<CostCategory, string> = { travel: "Travel", infrastructure: "Infrastructure", people: "People", other: "Other" };
+
+export interface DealDetail {
+  deal: Deal;
+  contacts: { id: string; name: string; email: string | null; title: string; role: DealRole; primary: boolean }[];
+  stageHistory: { id: string; from: { id: string; name: string } | null; to: { id: string; name: string }; at: string; actorName: string | null }[];
+  closures: {
+    id: string;
+    outcome: "won" | "lost";
+    reason: string | null;
+    note: string;
+    lostTo: string;
+    amount: number;
+    currency: string;
+    closedAt: string;
+    closedByName: string | null;
+    reopenedAt: string | null;
+    reopenedByName: string | null;
+    reopenNote: string;
+  }[];
+  poc: Poc | null;
+  costs: {
+    items: { id: string; date: string; category: CostCategory; amount: number; currency: string; note: string; createdByName: string | null }[];
+    totals: Record<string, number>;
+  };
+  cycle: { leadToDealDays: number | null; daysOpen: number; daysInStage: Record<string, number> };
+  timeline: TimelineEntry[];
+}
+
+export interface CloseReason {
+  id: string;
+  label: string;
+}
+
+export interface CurrencySettings {
+  enabled: string[];
+  default: string;
+  openDeals: Record<string, number>;
+}
+
+// Stages, close reasons and currencies change rarely; one fetch per page load, refreshed after Settings saves.
+const cache: { stages?: Promise<Stage[]>; reasons?: Promise<{ won: CloseReason[]; lost: CloseReason[] }>; currencies?: Promise<CurrencySettings> } = {};
+
+export const loadStages = () => (cache.stages ??= api<{ stages: Stage[] }>("GET", "/api/stages").then((r) => r.stages));
+export const loadCloseReasons = () => (cache.reasons ??= api<{ won: CloseReason[]; lost: CloseReason[] }>("GET", "/api/close-reasons"));
+export const loadCurrencies = () => (cache.currencies ??= api<CurrencySettings>("GET", "/api/settings/currencies"));
+
+export function forgetDealSettings(): void {
+  delete cache.stages;
+  delete cache.currencies;
+}
+
+/** The enabled currencies, default first, for pickers. Empty until loaded. */
+export function useCurrencies(): CurrencySettings | null {
+  const [value, setValue] = useState<CurrencySettings | null>(null);
+  useEffect(() => {
+    let live = true;
+    loadCurrencies()
+      .then((v) => live && setValue(v))
+      .catch(() => {
+        delete cache.currencies;
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+  return value;
+}
+
+/** Plain day count: "0 days", "1 day", "16 days". */
+export const days = (n: number) => `${n} ${n === 1 ? "day" : "days"}`;
+
+/**
+ * "28 Jan 2027" for a YYYY-MM-DD date, read as a calendar date (no time zone shift). With `short`, a date in
+ * the current year drops the year ("30 Nov"), as the mock's cost lines do.
+ */
+export function calendarDate(ymd: string, short = false): string {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const sameYear = y === new Date().getFullYear();
+  return new Date(y!, m! - 1, d!).toLocaleDateString(undefined, { day: "numeric", month: "short", ...(short && sameYear ? {} : { year: "numeric" }) });
+}
+
+export const todayYmd = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+};

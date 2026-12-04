@@ -8,6 +8,10 @@ const PERSIST = ".wrangler/e2e";
 export default defineConfig({
   testDir: "e2e",
   workers: 1,
+  // Tests seed rows by shelling out to `wrangler d1 execute` (e2e/support.ts), which takes several seconds a
+  // call and gets slower late in a full run. 30s left a few mobile tests timing out mid-step, never failing
+  // an assertion; 60s gives the seeding room without hiding a real hang.
+  timeout: 60_000,
   retries: process.env.CI ? 1 : 0,
   use: { baseURL: ORIGIN, trace: "retain-on-failure" },
   projects: [

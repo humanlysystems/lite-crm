@@ -1,0 +1,155 @@
+import { type FormEvent, useEffect, useState } from "react";
+import { Icon } from "../../components/Icon";
+import { Sheet } from "../../components/Sheet";
+import { ApiError, api } from "../../lib/api";
+import { type CloseReason, type Deal, loadCloseReasons } from "../../lib/deals";
+import { errorMessage } from "../../lib/errors";
+import { formatMoney, parseMoney, toInputValue } from "../../lib/money";
+
+interface CloseDialogProps {
+  deal: Deal;
+  outcome: "won" | "lost" | null;
+  /** True when the deal page knows a PoC is running or extended. The board learns it from the server's 409. */
+  pocLive: boolean;
+  onClose: () => void;
+  onClosed: (deal: Deal) => void;
+}
+
+/**
+ * Mark won / Mark lost. Lost needs a reason; won may set the signed value. A live PoC ends with the deal, so
+ * the dialog asks how it went (defaulting to Failed for lost and Passed for won).
+ */
+export function CloseDialog({ deal, outcome, pocLive, onClose, onClosed }: CloseDialogProps) {
+  const [reasons, setReasons] = useState<{ won: CloseReason[]; lost: CloseReason[] } | null>(null);
+  const [reasonId, setReasonId] = useState("");
+  const [note, setNote] = useState("");
+  const [lostTo, setLostTo] = useState("");
+  const [amount, setAmount] = useState("");
+  const [askPoc, setAskPoc] = useState(pocLive);
+  const [pocOutcome, setPocOutcome] = useState<"passed" | "failed">("passed");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!outcome) return;
+    void loadCloseReasons().then(setReasons, () => setError("Couldn't load the reasons. Close and try again."));
+    setReasonId("");
+    setNote("");
+    setLostTo("");
+    setAmount(toInputValue(deal.amount, deal.currency));
+    setAskPoc(pocLive);
+    setPocOutcome(outcome === "lost" ? "failed" : "passed");
+    setError("");
+  }, [outcome, deal, pocLive]);
+
+  if (!outcome) return null;
+  const lost = outcome === "lost";
+  const list = reasons?.[outcome] ?? [];
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (lost && !reasonId) {
+      setError("Pick why it was lost.");
+      return;
+    }
+    const signed = lost ? undefined : parseMoney(amount, deal.currency);
+    if (signed === null) {
+      setError(`Enter the signed value in ${deal.currency}, like 780000 or 780,000.`);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const body = lost
+        ? { version: deal.version, reasonId, note, lostTo, ...(askPoc ? { pocOutcome } : {}) }
+        : { version: deal.version, reasonId: reasonId || null, note, amount: signed, ...(askPoc ? { pocOutcome } : {}) };
+      const result = await api<{ deal: Deal }>("POST", `/api/deals/${deal.id}/${outcome}`, body);
+      onClosed(result.deal);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "poc_running") {
+        // The board doesn't load PoCs; now we know, ask and let them confirm again.
+        setAskPoc(true);
+        setError("This deal has a PoC still running. Say how it went, then confirm.");
+      } else setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Sheet open title={lost ? "Mark as lost" : "Mark as won"} sub={`${deal.name}. ${formatMoney(deal.amount, deal.currency)}.`} onClose={onClose}>
+      <form onSubmit={submit}>
+        {askPoc && (
+          <div className="dlg-warn">
+            <Icon name="alert" />
+            <div>
+              The PoC is still running and ends with this deal. How did it go?
+              <div className="seg" role="group" aria-label="PoC outcome" style={{ marginTop: 8, display: "flex", width: "fit-content" }}>
+                {(["passed", "failed"] as const).map((o) => (
+                  <button key={o} type="button" aria-pressed={pocOutcome === o} onClick={() => setPocOutcome(o)}>
+                    {o === "passed" ? "Passed" : "Failed"}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+        <fieldset className="reasons">
+          <legend>
+            {lost ? "Why was it lost?" : "Why did we win?"}
+            {!lost && (
+              <span className="faint" style={{ fontWeight: 400 }}>
+                {" "}
+                Optional
+              </span>
+            )}
+          </legend>
+          {list.map((r) => (
+            <label key={r.id}>
+              <input type="radio" name="reason" value={r.id} checked={reasonId === r.id} onChange={() => setReasonId(r.id)} />
+              <span>{r.label}</span>
+            </label>
+          ))}
+        </fieldset>
+        {lost ? (
+          <label className="dlg-field">
+            <span>
+              Lost to competitor <span className="faint">Optional</span>
+            </span>
+            <input value={lostTo} onChange={(e) => setLostTo(e.target.value)} maxLength={200} placeholder="Company name" />
+          </label>
+        ) : (
+          <label className="dlg-field">
+            Signed value ({deal.currency})
+            <input className="num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+          </label>
+        )}
+        <label className="dlg-field">
+          <span>
+            Note <span className="faint">Optional</span>
+          </span>
+          <textarea
+            rows={2}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            maxLength={2000}
+            placeholder={lost ? "What would have changed the outcome?" : "Anything worth remembering?"}
+          />
+        </label>
+        {error && (
+          <p className="err" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="dlg-actions">
+          <button className="btn" type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button className={lost ? "btn danger" : "btn primary"} type="submit" disabled={busy}>
+            {lost ? "Mark lost" : "Mark won"}
+          </button>
+        </div>
+      </form>
+    </Sheet>
+  );
+}

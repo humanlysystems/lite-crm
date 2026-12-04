@@ -67,6 +67,8 @@ export function ProfilePane({ me }: { me: Me }) {
         {me.user.name || me.user.email}, {me.user.email}. Role: {ROLE_LABEL[me.user.role]}.
       </p>
 
+      <ViewCurrency me={me} />
+
       <p className="section-title">
         Passkeys<span className="grow" />
         {browserSupportsWebAuthn() && (
@@ -181,5 +183,51 @@ export function ProfilePane({ me }: { me: Me }) {
         </div>
       </Sheet>
     </div>
+  );
+}
+
+/** Which currency the pipeline totals show first. Following the default means a later default change applies. */
+function ViewCurrency({ me }: { me: Me }) {
+  const [own, setOwn] = useState(me.ownViewCurrency);
+  const [error, setError] = useState("");
+  const { enabled, default: orgDefault } = me.currencies;
+  if (enabled.length < 2 && own === null) return null;
+
+  async function choose(value: string) {
+    const currency = value === "" ? null : value;
+    setError("");
+    try {
+      await api("PUT", "/api/me/view-currency", { currency });
+      setOwn(currency);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  return (
+    <>
+      <p className="section-title">View currency</p>
+      <div className="list" style={{ marginBottom: 22 }}>
+        <div className="item">
+          <span className="grow">
+            <b>Show pipeline totals in</b>
+            <span>Deals keep their own currency. Nothing is converted.</span>
+          </span>
+          <select className="inline" aria-label="View currency" value={own ?? ""} onChange={(e) => void choose(e.target.value)}>
+            <option value="">Company default ({orgDefault})</option>
+            {enabled.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+      {error && (
+        <p className="err" role="alert">
+          {error}
+        </p>
+      )}
+    </>
   );
 }

@@ -12,7 +12,12 @@ const TABS: { type: ActivityType; label: string; placeholder: string }[] = [
   { type: "task", label: "Task", placeholder: "What needs doing?" },
 ];
 
-const LINK_FIELD: Record<RecordKind, "leadId" | "contactId" | "companyId"> = { lead: "leadId", contact: "contactId", company: "companyId" };
+const LINK_FIELD: Record<RecordKind, "leadId" | "contactId" | "companyId" | "dealId"> = {
+  lead: "leadId",
+  contact: "contactId",
+  company: "companyId",
+  deal: "dealId",
+};
 
 /** Logs a note, call, meeting or email, or adds a task, on one record. */
 export function Composer({ kind, id, onSaved }: { kind: RecordKind; id: string; onSaved: () => void }) {

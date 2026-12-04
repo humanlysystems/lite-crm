@@ -12,4 +12,8 @@ export interface SessionUser {
 export interface Me {
   user: SessionUser;
   company: { name: string | null };
+  currencies: { enabled: string[]; default: string };
+  /** The person's own pick, or the org default when they haven't picked or their pick was turned off. */
+  viewCurrency: string;
+  ownViewCurrency: string | null;
 }

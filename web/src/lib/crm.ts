@@ -16,7 +16,7 @@ export const LEAD_STATUS_LABEL: Record<LeadStatus, string> = {
   converted: "Converted",
 };
 
-/** The statuses a person can pick by hand; `converted` comes only from conversion (Plan 4). */
+/** The statuses a person can pick by hand; `converted` comes only from conversion. */
 export const EDITABLE_STATUSES: LeadStatus[] = ["new", "working", "qualified", "disqualified"];
 
 export interface LeadSource {
@@ -105,12 +105,20 @@ export interface EventEntry {
     fields?: string[];
     status?: { from: LeadStatus; to: LeadStatus };
     owner?: { from: string | null; to: string | null; fromName?: string | null; toName?: string | null };
+    stage?: { from: string; to: string };
+    amount?: number;
+    currency?: string;
+    lostTo?: string;
+    note?: string;
+    from?: string;
+    poc?: { from: string; to: string };
+    dealId?: string | null;
   };
 }
 
 export type TimelineEntry = ActivityEntry | EventEntry;
 
-export type RecordKind = "lead" | "contact" | "company";
+export type RecordKind = "lead" | "contact" | "company" | "deal";
 
 export const contactName = (c: { firstName: string; lastName: string; email: string | null }) =>
   `${c.firstName} ${c.lastName}`.trim() || c.email || "Unnamed";

@@ -11,6 +11,7 @@ import { initials } from "../../lib/initials";
 import { Link } from "../../lib/router";
 import type { SessionUser } from "../../lib/types";
 import { useLoad } from "../../lib/use-load";
+import { ConvertSheet } from "./ConvertSheet";
 import { LeadForm } from "./LeadForm";
 
 interface LeadDetail {
@@ -46,6 +47,7 @@ function sourceRows(lead: Lead): [string, string][] {
 export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps) {
   const detail = useLoad(() => api<LeadDetail>("GET", `/api/leads/${id}`), [id]);
   const [editing, setEditing] = useState(false);
+  const [converting, setConverting] = useState(false);
   const [error, setError] = useState("");
 
   if (detail.error) return <p className="err">{detail.error}</p>;
@@ -109,7 +111,11 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
       )}
 
       <div className="actions">
-        {/* Plan 4: "Convert to deal" goes first here, as in the mock. */}
+        {editable && (
+          <button className="btn primary" type="button" onClick={() => setConverting(true)}>
+            Convert to deal
+          </button>
+        )}
         {lead.status === "converted" ? (
           <span className={`status ${lead.status}`}>{LEAD_STATUS_LABEL[lead.status]}</span>
         ) : (
@@ -187,6 +193,16 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
             </button>
           )}
         </div>
+      )}
+
+      {editable && (
+        <ConvertSheet
+          open={converting}
+          lead={lead}
+          matchedContact={matchedContact}
+          suggestedCompany={suggestedCompany}
+          onClose={() => setConverting(false)}
+        />
       )}
 
       {editing && (
