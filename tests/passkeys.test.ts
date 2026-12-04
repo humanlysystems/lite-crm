@@ -74,3 +74,14 @@ describe("passkey management", () => {
     expect((await call(env, "DELETE", "/api/passkeys/mine", { cookie })).status).toBe(200);
   });
 });
+
+describe("passkey registration algorithms", () => {
+  it("offers only algorithms the Workers runtime can verify (no ML-DSA until WebCrypto supports it)", async () => {
+    const { env, sent } = testEnv();
+    const u = await seedUser(env);
+    const cookie = await signIn(env, sent, u.email);
+    const res = await call(env, "POST", "/api/passkeys/register/options", { cookie });
+    const body = await res.json<{ options: { pubKeyCredParams: { alg: number }[] } }>();
+    expect(body.options.pubKeyCredParams.map((p) => p.alg)).toEqual([-8, -7, -257]);
+  });
+});

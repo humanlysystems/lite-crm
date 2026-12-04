@@ -18,6 +18,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ask, askSecret, askUntil, canAsk, choose, closeQuestions, confirm } from "./deploy/ask.mjs";
 import { listZones, turnstileWidget, whoami, workersSubdomain } from "./deploy/cloudflare.mjs";
+import { hardenDomains } from "./deploy/harden.mjs";
+import { r2DevUrlIsEnabled } from "./deploy/hardening-rules.mjs";
 import { npm, wrangler, wranglerOrFail } from "./deploy/run.mjs";
 import { deploySettings, firstSignInEmail, generateConfig, isHostLabel, parseEnvFile, placementOrigin, resourceNames, updateEnvFile } from "./deploy-config.mjs";
 
@@ -273,6 +275,7 @@ function ensureResources(names) {
     wranglerOrFail(["r2", "bucket", "create", names.bucket], "Creating the R2 bucket");
     ok(`R2 bucket ${names.bucket} created.`);
   }
+  keepBucketPrivate(names.bucket);
 
   const queues = wranglerOrFail(["queues", "list"], "Listing queues");
   for (const queue of [names.queue, names.deadLetterQueue]) {
@@ -285,6 +288,25 @@ function ensureResources(names) {
     }
   }
   return databaseId;
+}
+
+/**
+ * The bucket holds signed contracts and invoices; the Worker reads it through its binding and never needs a public
+ * URL. New buckets have the r2.dev URL off, but someone may have switched it on in the dashboard, so every deploy
+ * checks and turns it off again.
+ */
+function keepBucketPrivate(bucket) {
+  const status = wrangler(["r2", "bucket", "dev-url", "get", bucket], { capture: true });
+  if (!status.ok) {
+    warn(`Could not check ${bucket}'s public r2.dev URL. Make sure it is off (R2 > ${bucket} > Settings).`);
+    return;
+  }
+  if (!r2DevUrlIsEnabled(status.stdout)) {
+    ok(`R2 bucket ${bucket} has no public URL.`);
+    return;
+  }
+  wranglerOrFail(["r2", "bucket", "dev-url", "disable", bucket, "--force"], `Turning off ${bucket}'s public r2.dev URL`);
+  ok(`Turned off the public r2.dev URL of ${bucket}; its files were readable by anyone with the link.`);
 }
 
 // --- Secrets (values go through stdin only) ---------------------------------------------------------
@@ -441,6 +463,14 @@ async function main() {
 
   await setSecrets(config, { rotate: options.rotateSecrets, turnstileSecret, accountId, hostname: settings.rpId });
   welcomeFirstAdmin(config, adminEmail, settings);
+  await hardenDomains({
+    accountId,
+    appHostname: settings.rpId,
+    mailDomain: settings.mailFrom.split("@")[1],
+    zones: await listZones(accountId).catch(() => []),
+    interactive: canAsk() && !options.yes,
+  });
+  closeQuestions();
 
   info(`Smoke testing ${settings.origin}...`);
   const smoke = spawnSync(process.execPath, ["scripts/smoke.mjs", settings.origin], { stdio: "inherit" });

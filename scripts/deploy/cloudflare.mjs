@@ -81,3 +81,52 @@ export async function turnstileWidget(accountId, hostname) {
   const created = (await call("POST", base, { name, domains: [hostname], mode: "invisible" })).result;
   return { siteKey: created.sitekey, secret: created.secret };
 }
+
+// --- Domain hardening (scripts/deploy/harden.mjs) ------------------------------------------------------
+// These need more than `wrangler login` grants: reading works with its zone:read scope on most settings, but
+// changing them needs an API token with Zone Settings: Edit, DNS: Edit or the like. A 403 is passed up as
+// error.status so the caller can say which permission was missing.
+
+/** The id of one of the account's zones, by its name. */
+export async function zoneIdByName(accountId, zoneName) {
+  const json = await call("GET", `/zones?account.id=${encodeURIComponent(accountId)}&name=${encodeURIComponent(zoneName)}`);
+  const id = json.result?.[0]?.id;
+  if (!id) throw new Error(`No zone named ${zoneName} in this account.`);
+  return id;
+}
+
+/** A zone setting's value, such as "on" for always_use_https or "1.2" for min_tls_version. */
+export async function zoneSetting(zoneId, settingId) {
+  return (await call("GET", `/zones/${encodeURIComponent(zoneId)}/settings/${encodeURIComponent(settingId)}`)).result?.value;
+}
+
+export async function setZoneSetting(zoneId, settingId, value) {
+  await call("PATCH", `/zones/${encodeURIComponent(zoneId)}/settings/${encodeURIComponent(settingId)}`, { value });
+}
+
+/** DNSSEC status: "active", "pending", "disabled" and so on. */
+export async function dnssecStatus(zoneId) {
+  return (await call("GET", `/zones/${encodeURIComponent(zoneId)}/dnssec`)).result?.status ?? "unknown";
+}
+
+/** Turns DNSSEC on and returns the DS record the registrar needs (empty when Cloudflare is the registrar and adds it). */
+export async function enableDnssec(zoneId) {
+  const result = (await call("PATCH", `/zones/${encodeURIComponent(zoneId)}/dnssec`, { status: "active" })).result ?? {};
+  return result.ds ?? "";
+}
+
+/** The contents of the TXT records at one name. */
+export async function txtRecords(zoneId, name) {
+  const json = await call("GET", `/zones/${encodeURIComponent(zoneId)}/dns_records?type=TXT&name=${encodeURIComponent(name)}&per_page=50`);
+  return (json.result ?? []).map((r) => r.content);
+}
+
+export async function createTxtRecord(zoneId, name, content) {
+  // ttl 1 means "automatic" in Cloudflare's API.
+  await call("POST", `/zones/${encodeURIComponent(zoneId)}/dns_records`, { type: "TXT", name, content, ttl: 1 });
+}
+
+/** True when Bot Fight Mode is on. Read only: the deploy never changes bot settings. */
+export async function botFightModeOn(zoneId) {
+  return Boolean((await call("GET", `/zones/${encodeURIComponent(zoneId)}/bot_management`)).result?.fight_mode);
+}
