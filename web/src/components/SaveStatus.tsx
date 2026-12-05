@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
+import { SaveGroup } from "../lib/save-group";
 
 // One save indicator for every screen that saves as you go: an orange "Saving…" while a change is on its way,
 // then a green "Saved", at the top right of the page head or toolbar (as the approved settings mock draws it).
@@ -14,30 +15,25 @@ export interface SaveTracker {
 /** Owns one indicator's state. `track` is stable for the life of the component, so it is safe in effect deps. */
 export function useSaveState(): SaveTracker & { state: SaveState; reset: () => void } {
   const [state, setState] = useState<SaveState>("idle");
-  // Several saves can overlap (a switch flipped twice quickly): Saved only shows once the last one lands.
-  const pending = useRef(0);
-  // Bumped by reset (the person moved to another page): saves started before it no longer touch the indicator.
-  const generation = useRef(0);
+  // Overlapping saves settle together, and Saved shows only if none of them failed (see SaveGroup).
+  const group = useRef(new SaveGroup());
 
   const track = useCallback(<T,>(work: Promise<T>): Promise<T> => {
-    const startedIn = generation.current;
-    pending.current += 1;
+    const settle = group.current.start();
     setState("saving");
-    const settle = (next: SaveState) => {
-      if (startedIn !== generation.current) return;
-      pending.current -= 1;
-      if (pending.current === 0) setState(next);
+    const show = (settled: ReturnType<typeof settle>) => {
+      // A failed group shows nothing here: the screen shows its own error.
+      if (settled !== null) setState(settled === "saved" ? "saved" : "idle");
     };
     work.then(
-      () => settle("saved"),
-      () => settle("idle"),
+      () => show(settle(true)),
+      () => show(settle(false)),
     );
     return work;
   }, []);
 
   const reset = useCallback(() => {
-    generation.current += 1;
-    pending.current = 0;
+    group.current.reset();
     setState("idle");
   }, []);
 
