@@ -68,7 +68,7 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
     const [settings, counter, built, profile, printApprover] = await Promise.all([
       getInvoiceSettings(env.DB),
       getCounter(env.DB, invoice.kind),
-      buildSnapshot(env, invoice),
+      buildSnapshot(env, invoice, "send"),
       getBusinessProfile(env.DB),
       getPrintApproverName(env.DB),
     ]);

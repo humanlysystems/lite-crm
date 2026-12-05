@@ -55,6 +55,11 @@ export interface LineRow {
   unit_price_minor: number;
   tax_rate_ids: string;
   taxes: string;
+  /**
+   * JSON {rateId: label}, captured with `taxes` at save (migration 0019). A rate missing from it prints from its
+   * parts. NULL on lines saved before labels were recorded; see usedTaxLabels.
+   */
+  tax_labels: string | null;
   subtotal_minor: number;
   tax_minor: number;
   total_minor: number;
@@ -156,6 +161,9 @@ export async function replaceLinesStatements(
     if (!rates.has(id)) throw new AppError(400, "unknown_tax_rate", "One of the tax rates no longer exists. Pick another.");
   }
   const amounts: LineAmounts[] = input.map((l) => lineAmounts({ ...l, rates: l.taxRateIds.map((id) => rates.get(id)!) }));
+  // The labels come from the same rate rows as the amounts, so the paper never names a rate the amount wasn't
+  // worked out at, whatever happens to the rate before Send.
+  const labelsPerLine = input.map((l) => taxLabelsFor(l.taxRateIds, rates));
   const totals = invoiceTotals(amounts);
   const statements = [db.prepare(`DELETE FROM invoice_lines WHERE invoice_id = ? AND ${onlyIf.sql}`).bind(invoiceId, ...onlyIf.binds)];
   input.forEach((l, i) => {
@@ -163,8 +171,8 @@ export async function replaceLinesStatements(
     statements.push(
       db
         .prepare(
-          `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, subtotal_minor, tax_minor, total_minor)
-           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${onlyIf.sql}`,
+          `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, tax_labels, subtotal_minor, tax_minor, total_minor)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${onlyIf.sql}`,
         )
         .bind(
           `${invoiceId}-${i + 1}`,
@@ -175,6 +183,7 @@ export async function replaceLinesStatements(
           l.unitPriceMinor,
           JSON.stringify(l.taxRateIds),
           JSON.stringify(a.taxes),
+          JSON.stringify(labelsPerLine[i]),
           a.subtotalMinor,
           a.taxMinor,
           a.totalMinor,
@@ -188,6 +197,16 @@ export async function replaceLinesStatements(
       .bind(totals.subtotalMinor, totals.taxMinor, totals.totalMinor, JSON.stringify(totals.taxes), invoiceId, ...onlyIf.binds),
   );
   return statements;
+}
+
+/** Each rate's label by id, for the rates found; a missing rate gets no label and prints from its parts. */
+export function taxLabelsFor(taxRateIds: string[], rates: Map<string, TaxRateRef>): Record<string, string> {
+  const labels: Record<string, string> = {};
+  for (const id of taxRateIds) {
+    const rate = rates.get(id);
+    if (rate) labels[id] = taxRateLabel(rate);
+  }
+  return labels;
 }
 
 async function imageDataUrl(files: R2Bucket, key: string | null): Promise<string | null> {
@@ -241,8 +260,12 @@ export async function templateFor(db: D1Database, id: string): Promise<InvoiceSn
   return { name: row.name, layout: row.layout, title: row.title, options: parseTemplateOptions(row.options) };
 }
 
-/** Everything Send freezes, built from today's settings. Also what a draft preview shows. */
-export async function buildSnapshot(env: Env, invoice: InvoiceRow): Promise<InvoiceSnapshot> {
+/**
+ * Everything Send freezes, built from today's settings. Also what a draft preview shows. `purpose` only changes
+ * what happens to an old line whose tax rate changed since it was saved: Send refuses, a preview prints that
+ * line's tax from its stored parts (see usedTaxLabels).
+ */
+export async function buildSnapshot(env: Env, invoice: InvoiceRow, purpose: TaxLabelPurpose = "preview"): Promise<InvoiceSnapshot> {
   const billTo = JSON.parse(invoice.bill_to) as BillTo;
   const [seller, paymentMethods, template, credited] = await Promise.all([
     getBusinessProfile(env.DB).then((p) => sellerBlock(env, p)),
@@ -250,7 +273,7 @@ export async function buildSnapshot(env: Env, invoice: InvoiceRow): Promise<Invo
     templateFor(env.DB, invoice.template_id),
     invoice.credits_invoice_id ? env.DB.prepare("SELECT number FROM invoices WHERE id = ?").bind(invoice.credits_invoice_id).first<{ number: string | null }>() : null,
   ]);
-  const taxLabels = await usedTaxLabels(env.DB, invoice.id);
+  const taxLabels = await usedTaxLabels(env.DB, invoice.id, purpose);
   return {
     seller,
     billTo: { name: billTo.name, contactName: billTo.contactName, email: billTo.email, address: billTo.address, taxIds: billTo.taxIds },
@@ -261,12 +284,56 @@ export async function buildSnapshot(env: Env, invoice: InvoiceRow): Promise<Invo
   };
 }
 
-/** The label of every tax rate the invoice's lines use, by rate id (see InvoiceSnapshot.taxLabels). */
-async function usedTaxLabels(db: D1Database, invoiceId: string): Promise<Record<string, string>> {
-  const { results } = await db.prepare("SELECT tax_rate_ids FROM invoice_lines WHERE invoice_id = ?").bind(invoiceId).all<{ tax_rate_ids: string }>();
-  const ids = results.flatMap((row) => JSON.parse(row.tax_rate_ids) as string[]);
-  const rates = await taxRatesById(db, ids);
-  return Object.fromEntries([...rates].map(([id, rate]) => [id, taxRateLabel(rate)]));
+/**
+ * Labels for a credit note's lines, which copy the credited invoice's amounts: the labels that invoice was sent
+ * with (its snapshot), never today's rates. An invoice sent before labels were frozen gives none ({}), so the
+ * credit note prints its parts, as that invoice did, and Send has nothing to check against today's rates.
+ */
+export function creditNoteTaxLabels(credited: Pick<InvoiceRow, "snapshot">): (line: Pick<LineRow, "tax_rate_ids">) => Record<string, string> {
+  const sentLabels = credited.snapshot ? ((JSON.parse(credited.snapshot) as InvoiceSnapshot).taxLabels ?? {}) : {};
+  return (line) => {
+    const labels: Record<string, string> = {};
+    for (const id of JSON.parse(line.tax_rate_ids) as string[]) if (sentLabels[id] !== undefined) labels[id] = sentLabels[id];
+    return labels;
+  };
+}
+
+export type TaxLabelPurpose = "send" | "preview";
+
+export const taxRatesChangedSinceSave = () =>
+  new AppError(409, "tax_rates_changed", "A tax rate on this invoice changed after it was last saved. Open the draft and save it again to update its taxes, then send.");
+
+/**
+ * The label of every tax rate the invoice's lines use, by rate id (see InvoiceSnapshot.taxLabels): the labels each
+ * line stored with its amounts at save.
+ *
+ * A line saved before labels were stored (tax_labels NULL) has only today's rate to go by. Today's label is used
+ * when today's rate still works out the very amounts the line holds, so the label is true of them. When it doesn't
+ * (the rate was edited after the save), Send refuses rather than recompute amounts nobody looked at or print a
+ * label that contradicts them; saving the draft again works the taxes out afresh. A preview leaves that rate
+ * unlabelled, and the paper prints the line's stored parts instead.
+ */
+async function usedTaxLabels(db: D1Database, invoiceId: string, purpose: TaxLabelPurpose): Promise<Record<string, string>> {
+  const lines = await loadLines(db, invoiceId);
+  const labels: Record<string, string> = {};
+  const linesWithoutLabels = lines.filter((line) => line.tax_labels === null);
+  for (const line of lines) if (line.tax_labels !== null) Object.assign(labels, JSON.parse(line.tax_labels) as Record<string, string>);
+  if (linesWithoutLabels.length === 0) return labels;
+
+  const currentRates = await taxRatesById(db, linesWithoutLabels.flatMap((line) => JSON.parse(line.tax_rate_ids) as string[]));
+  for (const line of linesWithoutLabels) {
+    const rateIds = JSON.parse(line.tax_rate_ids) as string[];
+    // A rate row that is gone can't be checked or named: the paper prints that line's stored parts.
+    if (!rateIds.every((id) => currentRates.has(id))) continue;
+    if (currentRatesReproduceLine(line, rateIds, currentRates)) Object.assign(labels, taxLabelsFor(rateIds, currentRates));
+    else if (purpose === "send") throw taxRatesChangedSinceSave();
+  }
+  return labels;
+}
+
+function currentRatesReproduceLine(line: LineRow, rateIds: string[], currentRates: Map<string, TaxRateRef>): boolean {
+  const recomputed = lineAmounts({ quantityMilli: line.quantity_milli, unitPriceMinor: line.unit_price_minor, rates: rateIds.map((id) => currentRates.get(id)!) });
+  return JSON.stringify(recomputed.taxes) === JSON.stringify(JSON.parse(line.taxes)) && recomputed.taxMinor === line.tax_minor;
 }
 
 /**

@@ -18,6 +18,7 @@ import {
   type InvoiceRow,
   type PaymentMethodChoice,
   addDays,
+  creditNoteTaxLabels,
   invoiceJson,
   invoiceView,
   isOverdue,
@@ -534,6 +535,7 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const existing = await c.env.DB.prepare("SELECT id FROM invoices WHERE credits_invoice_id = ? AND status != 'void'").bind(invoice.id).first<{ id: string }>();
     if (existing) return c.json({ invoice: await fullJson(c, await loadInvoice(c.env.DB, existing.id)) });
     const lines = await loadLines(c.env.DB, invoice.id);
+    const creditedLabels = creditNoteTaxLabels(invoice);
     const actor = c.get("user");
     const id = newId();
     const now = nowIso();
@@ -546,9 +548,9 @@ export const invoiceRoutes = new Hono<AppEnv>()
       // Same lines with the tax rates they were sent with: the credit mirrors the invoice exactly.
       ...lines.map((l) =>
         c.env.DB.prepare(
-          `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, subtotal_minor, tax_minor, total_minor)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).bind(`${id}-${l.position}`, id, l.position, l.description, l.quantity_milli, l.unit_price_minor, l.tax_rate_ids, l.taxes, l.subtotal_minor, l.tax_minor, l.total_minor),
+          `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, tax_labels, subtotal_minor, tax_minor, total_minor)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(`${id}-${l.position}`, id, l.position, l.description, l.quantity_milli, l.unit_price_minor, l.tax_rate_ids, l.taxes, JSON.stringify(creditedLabels(l)), l.subtotal_minor, l.tax_minor, l.total_minor),
       ),
       c.env.DB.prepare("UPDATE invoices SET subtotal_minor = ?, tax_minor = ?, total_minor = ?, taxes = ? WHERE id = ?").bind(invoice.subtotal_minor, invoice.tax_minor, invoice.total_minor, invoice.taxes, id),
       auditStatement(c.env.DB, { actorId: actor.id, action: "credit_note.created", objectType: "invoice", objectId: id, detail: { credits: invoice.number } }),
