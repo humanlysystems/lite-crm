@@ -1,0 +1,36 @@
+# Publishes a release when a version tag (v1.2.0) is pushed, after the full Check passes on that commit.
+# The installers fetch the newest release (install.sh / install.ps1 resolve GitHub's /releases/latest), and
+# litecrm.org/install.sh redirects to /releases/latest/download/install.sh, so cutting a release is the whole
+# job: nothing on the site changes.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+
+  publish:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      # Only this job can write, and only to create the release.
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # A release must come from the main line, so a tag pushed on a side branch can't become "latest".
+      - name: Tag is on master
+        run: |
+          git fetch --no-tags origin master
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/master || { echo "::error::$GITHUB_REF_NAME is not on master"; exit 1; }
+
+      - name: Publish the release with the installers attached
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" install.sh install.ps1 --verify-tag --generate-notes --title "Lite CRM $GITHUB_REF_NAME"

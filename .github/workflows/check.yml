@@ -7,6 +7,8 @@ on:
   pull_request:
   push:
     branches: [master]
+  # release.yml runs the same checks on a release tag before publishing it.
+  workflow_call:
 
 permissions:
   contents: read

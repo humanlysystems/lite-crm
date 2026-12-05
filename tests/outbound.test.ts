@@ -334,7 +334,7 @@ describe("cleanup", () => {
       db.prepare("INSERT INTO login_tokens (token_hash, user_id, expires_at, created_at) VALUES ('cl-old', ?, ?, ?)").bind(user.id, ago(1), ago(1)),
       db.prepare("INSERT INTO login_tokens (token_hash, user_id, expires_at, created_at) VALUES ('cl-live', ?, ?, ?)").bind(user.id, later, ago(0)),
       db.prepare("INSERT INTO sessions (id_hash, user_id, created_at, last_seen_at, expires_at) VALUES ('cl-idle', ?, ?, ?, ?)").bind(user.id, ago(10), ago(8), later),
-      db.prepare("INSERT INTO sessions (id_hash, user_id, created_at, last_seen_at, expires_at) VALUES ('cl-live', ?, ?, ?, ?)").bind(user.id, ago(1), ago(1), later),
+      db.prepare("INSERT INTO sessions (id_hash, user_id, created_at, last_seen_at, expires_at) VALUES ('cl-live', ?, ?, ?, ?)").bind(user.id, ago(5 / 1440), ago(5 / 1440), later),
       db.prepare("INSERT INTO webauthn_challenges (id, challenge, purpose, expires_at) VALUES ('cl-old', 'c', 'authenticate', ?)").bind(ago(1)),
       ...["delivered", "dead", "retrying"].map((status) =>
         db
