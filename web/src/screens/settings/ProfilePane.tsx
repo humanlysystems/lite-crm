@@ -300,20 +300,25 @@ function NotifyEmail({ me, onError, onMeChanged }: RowProps) {
   // Quick toggles are sent one after another, never overlapping, so the server and the shared `me` both end on
   // the last choice: with overlapping requests a late "on" reply could leave `me` on while the database holds off.
   const pending = useRef<Promise<void>>(Promise.resolve());
+  // What the server holds after the writes so far, and which toggle is the newest. A failed write only puts the
+  // switch back when no newer choice is still on its way; otherwise that newer write decides.
+  const saved = useRef(me.notifyEmail);
+  const newest = useRef(0);
 
   function toggle(next: boolean) {
     onError("");
     setOn(next);
-    const write = pending.current.then(async () => {
+    const ticket = ++newest.current;
+    pending.current = pending.current.then(async () => {
       try {
         await track(api("PUT", "/api/me/notify-email", { on: next }));
+        saved.current = next;
         onMeChanged((current) => ({ ...current, notifyEmail: next }));
       } catch (e) {
-        setOn(!next);
         onError(errorMessage(e));
+        if (ticket === newest.current) setOn(saved.current);
       }
     });
-    pending.current = write;
   }
 
   return (
