@@ -137,6 +137,12 @@ describe("own records only: other reps' records on a rep's own pages", () => {
     )
       .bind(crypto.randomUUID(), otherRep.id, company.id, now, now, otherRep.id)
       .run();
+    // A note the other rep wrote before the company was reassigned: notes have no owner, only an author.
+    await env.DB.prepare(
+      "INSERT INTO activities (id, type, subject, body, owner_id, company_id, created_at, updated_at, created_by) VALUES (?, 'note', 'their note', '', NULL, ?, ?, ?, ?)",
+    )
+      .bind(crypto.randomUUID(), company.id, now, now, otherRep.id)
+      .run();
     expect((await json(env, admin.cookie, "POST", "/api/activities", { type: "note", body: "from the admin", companyId: company.id })).status).toBe(201);
     return { ...setup, company };
   }
@@ -160,6 +166,27 @@ describe("own records only: other reps' records on a rep's own pages", () => {
       ["Mine", true],
       ["Theirs", false],
     ]);
-    expect(notes(page).sort()).toEqual(["from the admin", "theirs"]);
+    expect(notes(page).sort()).toEqual(["from the admin", "their note", "theirs"]);
+  });
+});
+
+describe("own records only: a rep's contact linked to another rep's company", () => {
+  it("doesn't name the company while hidden, and saving the contact keeps the link", async () => {
+    const { env, admin, otherRep, rep } = await twoRepsWithOwnRecordsOnly();
+    const theirCompany = (await json<{ company: { id: string } }>(env, admin.cookie, "POST", "/api/companies", { name: "Their Secret Co", ownerId: otherRep.id })).body.company;
+    const contact = (await json<{ contact: { id: string } }>(env, admin.cookie, "POST", "/api/contacts", { firstName: "Mo", companyId: theirCompany.id, ownerId: rep.id })).body.contact;
+
+    type ContactOut = { company: { name: string } | null; companyHidden: boolean; version: number };
+    const detail = await json<{ contact: ContactOut }>(env, rep.cookie, "GET", `/api/contacts/${contact.id}`);
+    expect(detail.body.contact).toMatchObject({ company: null, companyHidden: true });
+    const list = await json<{ contacts: (ContactOut & { id: string })[] }>(env, rep.cookie, "GET", "/api/contacts");
+    expect(list.body.contacts.find((p) => p.id === contact.id)).toMatchObject({ company: null, companyHidden: true });
+
+    // The form leaves companyId out for a hidden company; the edit goes through and the link stays.
+    const saved = await json<{ contact: ContactOut }>(env, rep.cookie, "PATCH", `/api/contacts/${contact.id}`, { title: "CTO", version: detail.body.contact.version });
+    expect(saved.status).toBe(200);
+    expect(saved.body.contact).toMatchObject({ company: null, companyHidden: true });
+    const row = await env.DB.prepare("SELECT company_id FROM contacts WHERE id = ?").bind(contact.id).first<{ company_id: string }>();
+    expect(row?.company_id).toBe(theirCompany.id);
   });
 });

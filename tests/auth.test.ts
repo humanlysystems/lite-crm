@@ -111,6 +111,15 @@ describe("sessions", () => {
     expect((await call(env, "GET", "/api/me", { cookie })).status).toBe(401);
   });
 
+  it("a session made under the old 30-day limit still ends 24 hours after sign-in", async () => {
+    const { env, sent } = testEnv();
+    const { id, email } = await seedUser(env);
+    const cookie = await signIn(env, sent, email);
+    const daysAgo = (d: number) => new Date(Date.now() + d * 86_400_000).toISOString();
+    await env.DB.prepare("UPDATE sessions SET created_at = ?, expires_at = ? WHERE user_id = ?").bind(daysAgo(-2), daysAgo(28), id).run();
+    expect((await call(env, "GET", "/api/me", { cookie })).status).toBe(401);
+  });
+
   it("logout ends this session only", async () => {
     const { env, sent } = testEnv();
     const { email } = await seedUser(env);

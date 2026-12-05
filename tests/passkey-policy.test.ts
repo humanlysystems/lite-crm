@@ -118,6 +118,16 @@ describe("passkey requirement: losing a passkey", () => {
     expect(res.body.error.code).toBe("last_passkey");
   });
 
+  it("two removals at once can't take both of the last two passkeys", async () => {
+    await givePasskey(admin.env, admin.user.id);
+    const { passkeys } = (await json<{ passkeys: { id: string }[] }>(admin.env, admin.cookie, "GET", "/api/passkeys")).body;
+    expect(passkeys).toHaveLength(2);
+    const results = await Promise.all(passkeys.map((p) => json(admin.env, admin.cookie, "DELETE", `/api/passkeys/${p.id}`)));
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    const left = await admin.env.DB.prepare("SELECT COUNT(*) AS n FROM passkeys WHERE user_id = ?").bind(admin.user.id).first<{ n: number }>();
+    expect(left?.n).toBe(1);
+  });
+
   it("an Admin's reset removes the passkeys, signs them out and lets them back in by link to add one", async () => {
     const rep = await seedUser(admin.env, { role: "admin" });
     // Signed in before the passkey exists (links stop working after), so there is a live session to end.

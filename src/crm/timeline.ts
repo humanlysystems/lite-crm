@@ -60,8 +60,9 @@ const TIMELINE_LIMIT = 200;
 /**
  * Activities and audit events for one record, newest first. Owner ids inside event detail are
  * resolved to names here, so the client never needs the full user list to read a timeline.
- * `activityOwner` (relatedScope) leaves out activities owned by other Sales reps. A Manager's or Admin's note on
- * the rep's record stays (it is usually meant for the rep), and so do ones with no owner (intake notes).
+ * `activityOwner` (relatedScope) leaves out activities that belong to other Sales reps: their tasks, and the notes,
+ * calls, meetings and emails they wrote (those have no owner, so their author counts). A Manager's or Admin's note
+ * on the rep's record stays (it is usually meant for the rep), and so do entries with neither (intake notes).
  */
 export async function loadTimeline(db: D1Database, object: TimelineObject, id: string, activityOwner: string | null = null): Promise<TimelineEntry[]> {
   const [activities, events] = await db.batch([
@@ -70,8 +71,8 @@ export async function loadTimeline(db: D1Database, object: TimelineObject, id: s
         `SELECT a.id, a.type, a.subject, a.body, a.due_at, a.done_at, a.created_at, a.created_by, u.name AS actor_name
            FROM activities a LEFT JOIN users u ON u.id = a.created_by
           WHERE a.${LINK_COLUMN[object]} = ? AND a.archived_at IS NULL
-            AND (?2 IS NULL OR a.owner_id IS NULL OR a.owner_id = ?2
-                 OR NOT EXISTS (SELECT 1 FROM users o WHERE o.id = a.owner_id AND o.role = 'sales'))
+            AND (?2 IS NULL OR COALESCE(a.owner_id, a.created_by) IS NULL OR COALESCE(a.owner_id, a.created_by) = ?2
+                 OR NOT EXISTS (SELECT 1 FROM users o WHERE o.id = COALESCE(a.owner_id, a.created_by) AND o.role = 'sales'))
           ORDER BY a.created_at DESC LIMIT ${TIMELINE_LIMIT}`,
       )
       .bind(id, activityOwner),

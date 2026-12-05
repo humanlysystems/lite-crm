@@ -35,7 +35,9 @@ export function ContactForm({ open, contact, company, onClose, onSaved }: Contac
     }
     setBusy(true);
     setError("");
-    const body = { ...form, companyId: pick?.id ?? null };
+    // A company hidden from this reader (another rep's) is left as it is unless they pick a new one.
+    const keepHiddenCompany = contact?.companyHidden && pick === null;
+    const body = keepHiddenCompany ? form : { ...form, companyId: pick?.id ?? null };
     try {
       const { contact: saved } = contact
         ? await api<{ contact: Contact }>("PATCH", `/api/contacts/${contact.id}`, { ...body, version: contact.version })

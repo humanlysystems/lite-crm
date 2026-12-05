@@ -44,9 +44,11 @@ export async function readSession(db: D1Database, raw: string): Promise<LiveSess
               (SELECT value FROM settings WHERE key = ?) AS require_admins,
               (SELECT value FROM settings WHERE key = ?) AS require_everyone
          FROM sessions s JOIN users u ON u.id = s.user_id
-        WHERE s.id_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND s.last_seen_at > ? AND u.active = 1`,
+        WHERE s.id_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND s.created_at > ? AND s.last_seen_at > ? AND u.active = 1`,
     )
-    .bind(REQUIRE_PASSKEY_ADMINS_KEY, REQUIRE_PASSKEY_EVERYONE_KEY, hash, iso(now), iso(addMs(now, -IDLE_LIMIT_MS)))
+    // created_at as well as expires_at: sessions made before the limit dropped to 24 hours still carry a 30-day
+    // expires_at, and must end on the new limit too.
+    .bind(REQUIRE_PASSKEY_ADMINS_KEY, REQUIRE_PASSKEY_EVERYONE_KEY, hash, iso(now), iso(addMs(now, -ABSOLUTE_LIMIT_MS)), iso(addMs(now, -IDLE_LIMIT_MS)))
     .first<SessionUser & { session_created_at: string; passkey_count: number; require_admins: string | null; require_everyone: string | null }>();
   if (!row) return null;
   await db.prepare("UPDATE sessions SET last_seen_at = ? WHERE id_hash = ?").bind(iso(now), hash).run();

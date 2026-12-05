@@ -202,17 +202,26 @@ export const passkeyManageRoutes = new Hono<AppEnv>()
     const user = c.get("user");
     const id = c.req.param("id");
     // Under the passkey requirement the last passkey stays: without one, the account would drop back to emailed
-    // links. Losing a device is handled by an Admin's reset instead (users.ts).
-    if (passkeyRequiredFor(await getPasskeyPolicy(c.env.DB), user.role) && (await passkeyCount(c.env.DB, user.id)) <= 1) {
-      throw new AppError(409, "last_passkey", "Your account needs a passkey. Add another one before removing this one.");
-    }
+    // links. Losing a device is handled by an Admin's reset instead (users.ts). The "another one is left" check
+    // sits inside the DELETE itself, so two removals at the same moment can't both see two passkeys and take both.
+    const keepLast = passkeyRequiredFor(await getPasskeyPolicy(c.env.DB), user.role) ? 1 : 0;
     const [del] = await c.env.DB.batch<{ name: string }>([
       // RETURNING name: the notice email says which passkey went.
-      c.env.DB.prepare("DELETE FROM passkeys WHERE id = ? AND user_id = ? RETURNING name").bind(id, user.id),
+      c.env.DB.prepare(
+        `DELETE FROM passkeys WHERE id = ?1 AND user_id = ?2
+           AND (?3 = 0 OR (SELECT COUNT(*) FROM passkeys WHERE user_id = ?2) > 1)
+         RETURNING name`,
+      ).bind(id, user.id, keepLast),
       auditStatement(c.env.DB, { actorId: user.id, action: "passkey.removed", objectType: "passkey", objectId: id }),
     ]);
     const removedPasskey = del!.results[0];
-    if (!removedPasskey) throw new AppError(404, "not_found", "Not found.");
+    if (!removedPasskey) {
+      // Nothing removed: either no such passkey, or it is the last one the requirement keeps.
+      if (keepLast && (await passkeyCount(c.env.DB, user.id)) > 0) {
+        throw new AppError(409, "last_passkey", "Your account needs a passkey. Add another one before removing this one.");
+      }
+      throw new AppError(404, "not_found", "Not found.");
+    }
     notifyPasskeyChangeInBackground(c, user, "removed", removedPasskey.name);
     return c.json({ ok: true });
   });

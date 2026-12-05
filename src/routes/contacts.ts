@@ -41,16 +41,23 @@ interface ContactRow extends OwnerColumns {
   linkedin_url: string;
   company_id: string | null;
   company_name: string | null;
+  company_owner_id: string | null;
   version: number;
   created_at: string;
   updated_at: string;
   archived_at: string | null;
 }
 
-const SELECT = `SELECT p.*, o.name AS owner_name, o.email AS owner_email, co.name AS company_name
+const SELECT = `SELECT p.*, o.name AS owner_name, o.email AS owner_email, co.name AS company_name, co.owner_id AS company_owner_id
                   FROM contacts p LEFT JOIN users o ON o.id = p.owner_id LEFT JOIN companies co ON co.id = p.company_id`;
 
-export function contactJson(row: ContactRow) {
+/**
+ * `related` is relatedScope() of the reader. An Admin can link a rep's contact to another rep's company; with
+ * other reps' records hidden, the company isn't named, and companyHidden tells the form to leave the link alone
+ * rather than send it back as "no company".
+ */
+export function contactJson(row: ContactRow, related: string | null = null) {
+  const companyHidden = row.company_id !== null && !canSee(related, row.company_owner_id);
   return {
     id: row.id,
     firstName: row.first_name,
@@ -59,7 +66,8 @@ export function contactJson(row: ContactRow) {
     phone: row.phone,
     title: row.title,
     linkedinUrl: row.linkedin_url,
-    company: row.company_id ? { id: row.company_id, name: row.company_name ?? "" } : null,
+    company: row.company_id && !companyHidden ? { id: row.company_id, name: row.company_name ?? "" } : null,
+    companyHidden,
     owner: ownerJson(row),
     version: row.version,
     createdAt: row.created_at,
@@ -94,7 +102,8 @@ export const contactRoutes = new Hono<AppEnv>()
       .bind(...scope.binds, cursor ?? null, cursor ?? null)
       .all<ContactRow>();
     const page = pageOf(results);
-    return c.json({ contacts: page.items.map(contactJson), nextCursor: page.nextCursor });
+    const related = await relatedScope(c);
+    return c.json({ contacts: page.items.map((row) => contactJson(row, related)), nextCursor: page.nextCursor });
   })
 
   .post("/", requireWriter, async (c) => {
@@ -128,7 +137,7 @@ export const contactRoutes = new Hono<AppEnv>()
       ),
       auditStatement(c.env.DB, { actorId: actor.id, action: "contact.created", objectType: "contact", objectId: id }),
     ]);
-    return c.json({ contact: contactJson(await loadContact(c.env.DB, id)) }, 201);
+    return c.json({ contact: contactJson(await loadContact(c.env.DB, id), await relatedScope(c)) }, 201);
   })
 
   .get("/:id", async (c) => {
@@ -143,7 +152,7 @@ export const contactRoutes = new Hono<AppEnv>()
       .bind(id, related)
       .all<{ id: string; name: string; status: string; created_at: string; owner_id: string | null }>();
     return c.json({
-      contact: contactJson(row),
+      contact: contactJson(row, related),
       leads: leads.map((l) => ({ id: l.id, name: l.name, status: l.status, createdAt: l.created_at, canOpen: canSee(scope, l.owner_id) })),
       timeline: await loadTimeline(c.env.DB, "contact", id, related),
     });
@@ -178,7 +187,7 @@ export const contactRoutes = new Hono<AppEnv>()
       throw new AppError(400, "invalid_input", "A contact needs a name or an email.");
     }
     const changed = changedFields(current as unknown as ColumnValues, next);
-    if (Object.keys(changed).length === 0) return c.json({ contact: contactJson(current) });
+    if (Object.keys(changed).length === 0) return c.json({ contact: contactJson(current, await relatedScope(c)) });
 
     await versionedUpdate(c.env.DB, {
       table: "contacts",
@@ -189,7 +198,7 @@ export const contactRoutes = new Hono<AppEnv>()
       audit: { action: "contact.updated", objectType: "contact", detail: changeDetail(current.owner_id, changed) },
       extraWhere: "archived_at IS NULL",
     });
-    return c.json({ contact: contactJson(await loadContact(c.env.DB, id)) });
+    return c.json({ contact: contactJson(await loadContact(c.env.DB, id), await relatedScope(c)) });
   })
 
   .route("/", archiveRoutes({ table: "contacts", objectType: "contact" }));
