@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useState } from "react";
+import { useSaveTracker } from "../../components/SaveStatus";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
@@ -57,6 +58,7 @@ export function SitesPane({ tab }: { tab: SitesTab }) {
   const [editingSite, setEditingSite] = useState<Site | "new" | null>(null);
   const [editingForm, setEditingForm] = useState<{ site: Site; form?: IntakeForm } | null>(null);
   const [error, setError] = useState("");
+  const { track } = useSaveTracker();
 
   async function reload() {
     try {
@@ -76,7 +78,8 @@ export function SitesPane({ tab }: { tab: SitesTab }) {
   async function run(action: () => Promise<unknown>) {
     setError("");
     try {
-      await action();
+      // Every website and form change drives the page head's Saving… / Saved.
+      await track(action());
       await reload();
     } catch (e) {
       setError(errorMessage(e));
@@ -270,6 +273,7 @@ function SiteSheet({
   const [origins, setOrigins] = useState("");
   const [turnstile, setTurnstile] = useState(true);
   const [error, setError] = useState("");
+  const { track } = useSaveTracker();
 
   useEffect(() => {
     if (!site) return;
@@ -290,9 +294,9 @@ function SiteSheet({
     if (allowedOrigins.length === 0) return setError("Add the address the form is on.");
     try {
       const body = { name: name.trim(), allowedOrigins, turnstile };
-      if (site === "new") onSaved((await api<{ site: { id: string } }>("POST", "/api/intake/sites", body)).site.id);
+      if (site === "new") onSaved((await track(api<{ site: { id: string } }>("POST", "/api/intake/sites", body))).site.id);
       else if (site) {
-        await api("PATCH", `/api/intake/sites/${site.id}`, body);
+        await track(api("PATCH", `/api/intake/sites/${site.id}`, body));
         onSaved(site.id);
       }
     } catch (e) {
@@ -353,6 +357,7 @@ function FormSheet({ target, onClose, onSaved }: { target: { site: Site; form?: 
   const [redirectUrl, setRedirectUrl] = useState("");
   const [ownerId, setOwnerId] = useState("");
   const [error, setError] = useState("");
+  const { track } = useSaveTracker();
 
   useEffect(() => {
     if (!target) return;
@@ -368,8 +373,8 @@ function FormSheet({ target, onClose, onSaved }: { target: { site: Site; form?: 
     if (!name.trim()) return setError("Give the form a name, like “demo request”.");
     const body = { name: name.trim(), redirectUrl: redirectUrl.trim(), defaultOwnerId: ownerId || null };
     try {
-      if (target.form) await api("PATCH", `/api/intake/forms/${target.form.id}`, body);
-      else await api("POST", "/api/intake/forms", { ...body, siteId: target.site.id });
+      if (target.form) await track(api("PATCH", `/api/intake/forms/${target.form.id}`, body));
+      else await track(api("POST", "/api/intake/forms", { ...body, siteId: target.site.id }));
       onSaved();
     } catch (e) {
       setError(errorMessage(e));
