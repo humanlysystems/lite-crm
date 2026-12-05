@@ -218,6 +218,36 @@ interface RowProps {
   onMeChanged: MeChange;
 }
 
+/**
+ * One profile value's writes (a person's name, their view currency), shared by every mount of its field: they go
+ * one after another, and only the newest is sent and applied. Leaving Profile and reopening it mounts the field
+ * afresh, so without this an older save answering after a newer one would put the older value back in `me`.
+ * Keyed by person and field, so a save still on its way for someone who signed out never affects anyone else.
+ */
+const profileWrites = new Map<string, { chain: Promise<void>; newest: number }>();
+
+/** Resolves true when this write was sent and is still the newest when it lands: only then is its value applied. */
+function queueProfileWrite(key: string, send: () => Promise<unknown>): Promise<boolean> {
+  let state = profileWrites.get(key);
+  if (!state) {
+    state = { chain: Promise.resolve(), newest: 0 };
+    profileWrites.set(key, state);
+  }
+  const queue = state;
+  const ticket = ++queue.newest;
+  const write = queue.chain.then(async () => {
+    // A newer value is already queued behind this one: only the newest needs sending.
+    if (ticket !== queue.newest) return false;
+    await send();
+    return ticket === queue.newest;
+  });
+  queue.chain = write.then(
+    () => undefined,
+    () => undefined,
+  );
+  return write;
+}
+
 /** Which currency the pipeline totals show first. Following the default means a later default change applies. */
 function ViewCurrency({ me, onError, onMeChanged }: RowProps) {
   const [own, setOwn] = useState(me.ownViewCurrency);
@@ -232,7 +262,8 @@ function ViewCurrency({ me, onError, onMeChanged }: RowProps) {
     const currency = value === "" ? null : value;
     onError("");
     try {
-      await track(api("PUT", "/api/me/view-currency", { currency }));
+      const applied = await track(queueProfileWrite(`${userId}:view-currency`, () => api("PUT", "/api/me/view-currency", { currency })));
+      if (!applied) return;
       setOwn(currency);
       // The same rule /api/me uses (src/routes/auth.ts): an own pick that's enabled, else the organisation default.
       // Only for the person who chose it: another may have signed in here while the save was on its way.
@@ -293,7 +324,8 @@ function NameField({ me, onError, onMeChanged }: RowProps) {
     }
     onError("");
     try {
-      await track(api("PUT", "/api/me/name", { name: next }));
+      const applied = await track(queueProfileWrite(`${userId}:name`, () => api("PUT", "/api/me/name", { name: next })));
+      if (!applied) return;
       setSaved(next);
       setName(next);
       // Only for the person who saved it: another may have signed in here while the save was on its way.
