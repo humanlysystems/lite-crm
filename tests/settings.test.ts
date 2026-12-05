@@ -48,10 +48,10 @@ describe("company name", () => {
 });
 
 describe("GET /api/public-config", () => {
-  it("returns the Turnstile site key and nothing that names the company", async () => {
+  it("returns the Turnstile site key and the mail domain for the placeholder, nothing that names the company", async () => {
     const { env } = testEnv();
     const res = await call(env, "GET", "/api/public-config");
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ turnstileSiteKey: baseEnv.TURNSTILE_SITE_KEY });
+    expect(await res.json()).toEqual({ turnstileSiteKey: baseEnv.TURNSTILE_SITE_KEY, emailDomain: expect.any(String) });
   });
 });

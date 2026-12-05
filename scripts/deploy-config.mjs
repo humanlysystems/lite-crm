@@ -94,7 +94,7 @@ export function deploySettings(target, env) {
   const mailFrom = (env.MAIL_FROM ?? "").trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mailFrom)) problems.push("MAIL_FROM must be an address on a domain onboarded to Cloudflare Email Sending.");
   const turnstileSiteKey = (env.TURNSTILE_SITE_KEY ?? "").trim();
-  if (!turnstileSiteKey) problems.push("TURNSTILE_SITE_KEY is missing: create an invisible Turnstile widget for your hostname.");
+  if (!turnstileSiteKey) problems.push("TURNSTILE_SITE_KEY is missing: create a managed Turnstile widget for your hostname.");
   // Shown on /security and in /.well-known/security.txt, so people who find a flaw know whom to tell.
   const securityEmail = (env.SECURITY_EMAIL ?? "").trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(securityEmail)) problems.push("SECURITY_EMAIL must be the address that takes security reports for this install.");

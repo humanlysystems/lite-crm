@@ -26,7 +26,7 @@ function sections(page: LegalPage, who: string): string {
 <h2>Where it runs</h2>
 <p>This CRM runs entirely on Cloudflare: the app on Cloudflare Workers, records in Cloudflare D1, files in a private Cloudflare R2 bucket, background jobs on Cloudflare Queues, and email through Cloudflare Email Service. PDFs are drawn by Cloudflare Browser Run. Cloudflare processes this data on behalf of ${who}. How it is protected is on the <a href="/security">security page</a>.</p>
 <h2>Bot protection</h2>
-<p>The sign-in page uses Cloudflare Turnstile in invisible mode to check that requests come from a person, not a bot. Turnstile reads signals from your browser for that check only. It doesn't set tracking cookies, and you'll only see it if it needs you to confirm. Cloudflare's <a href="https://www.cloudflare.com/turnstile-privacy-policy/" target="_blank" rel="noopener">Turnstile privacy addendum</a> covers what it does with those signals.</p>
+<p>The sign-in page uses Cloudflare Turnstile, which is usually invisible, to check that requests come from a person, not a bot. Turnstile reads signals from your browser for that check only. It doesn't set tracking cookies, and you'll only see it if it needs you to confirm. Cloudflare's <a href="https://www.cloudflare.com/turnstile-privacy-policy/" target="_blank" rel="noopener">Turnstile privacy addendum</a> covers what it does with those signals.</p>
 <h2>Cookies</h2>
 <p>One cookie keeps you signed in. It's strictly necessary, expires after 15 minutes without use, and lasts 24 hours at most. People signing a document get a second one, for that document's page only, that lasts one hour. There are no analytics, advertising or tracking cookies.</p>
 <h2>People who use the CRM</h2>

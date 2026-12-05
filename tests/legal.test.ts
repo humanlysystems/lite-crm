@@ -38,7 +38,7 @@ describe("legal pages", () => {
   it("privacy covers signers, files, PDFs and the signer cookie, and links to /security", async () => {
     const { env } = testEnv();
     const html = await (await call(env, "GET", "/privacy")).text();
-    for (const phrase of ["Turnstile", "invisible", "People asked to sign", "IP address", "Browser Run", "one hour", "Stripe", 'href="/security"']) {
+    for (const phrase of ["Turnstile", "usually invisible", "People asked to sign", "IP address", "Browser Run", "one hour", "Stripe", 'href="/security"']) {
       expect(html).toContain(phrase);
     }
   });
@@ -51,7 +51,7 @@ describe("legal pages", () => {
     expect(res.headers.get("Content-Security-Policy")).toContain("default-src 'none'");
     const html = await res.text();
     expect(html).toContain("<h1>Security</h1>");
-    for (const phrase of ["Cloudflare Workers", "D1", "R2", "Turnstile", "passkey", "audit log", "Content-Security-Policy", "HMAC-SHA256", "AES-GCM"]) {
+    for (const phrase of ["Cloudflare Workers", "D1", "R2", "Turnstile", "passkey", "ML-DSA", "audit log", "Content-Security-Policy", "HMAC-SHA256", "AES-GCM"]) {
       expect(html).toContain(phrase);
     }
     expect(html).toContain('<a href="mailto:security@example.com">security@example.com</a>');

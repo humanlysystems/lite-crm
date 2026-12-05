@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
-import { issueSignInToken, redeemLoginToken } from "../auth/login-tokens";
+import { issueSignInToken, redeemLoginToken, voidUnsentSignInToken } from "../auth/login-tokens";
 import { mustUsePasskey } from "../auth/passkey-policy";
 import { requireUser } from "../auth/require-user";
 import { getSessionLimits } from "../auth/session-limits";
@@ -51,7 +51,16 @@ export const authRoutes = new Hono<AppEnv>()
       // address has an account or a passkey.
       const sending = (async () => {
         if (await mustUsePasskey(c.env.DB, user)) return sendUsePasskeyEmail(c.env, user.email);
-        return sendSignInEmail(c.env, { to: user.email, rawToken: await issueSignInToken(c.env.DB, user.id), purpose: "sign_in" });
+        // A link sent in the last 15 minutes that hasn't been used yet: nothing new is sent (issueSignInToken).
+        const rawToken = await issueSignInToken(c.env.DB, user.id);
+        if (!rawToken) return;
+        try {
+          await sendSignInEmail(c.env, { to: user.email, rawToken, purpose: "sign_in" });
+        } catch (err) {
+          // A link that never arrived must not hold back the next request.
+          await voidUnsentSignInToken(c.env.DB, rawToken);
+          throw err;
+        }
       })().catch((err: unknown) => {
         // Same answer either way, so the response never reveals whether the address exists.
         console.error(JSON.stringify({ level: "error", requestId: c.get("requestId"), message: "sign-in email failed", cause: String(err) }));

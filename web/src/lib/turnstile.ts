@@ -31,7 +31,7 @@ function loadTurnstile(): Promise<TurnstileApi> {
 }
 
 /**
- * The sign-in screen's invisible Turnstile widget. A token works once, so each call to token() runs a fresh check.
+ * The sign-in screen's Turnstile widget (managed mode, rendered interaction-only, so usually invisible). A token works once, so each call to token() runs a fresh check.
  * appearance "interaction-only": nothing shows unless Turnstile needs the person to confirm; then it appears in the container.
  */
 export class BotCheck {

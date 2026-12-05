@@ -188,7 +188,7 @@ async function turnstileFor(accountId, hostname) {
     return widget;
   } catch (error) {
     warn(`Could not create a Turnstile widget automatically (${error.message}).`);
-    console.log(`    In the Cloudflare dashboard: Turnstile > Add widget, hostname ${hostname}, mode Invisible.`);
+    console.log(`    In the Cloudflare dashboard: Turnstile > Add widget, hostname ${hostname}, mode Managed.`);
     const siteKey = await askUntil("Turnstile site key", (a) => (a ? "" : "Paste the site key."));
     const secret = await askSecret("Turnstile secret key (not shown)");
     return { siteKey, secret };
