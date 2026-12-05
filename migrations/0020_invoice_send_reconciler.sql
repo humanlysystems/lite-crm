@@ -8,6 +8,17 @@
 ALTER TABLE invoices ADD COLUMN delivery_pending_since TEXT;
 UPDATE invoices SET delivery_pending_since = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE delivery_status = 'pending';
 
+-- The view link (its view_token_hash) the current pending window was started for: written with
+-- delivery_pending_since by every statement that sets delivery 'pending' or replaces the link while pending. During
+-- the rollout the previous Worker can still Send or Email again without writing either column (it doesn't know them)
+-- and it queues the job in the same request; such a row is pending for a link other than delivery_pending_for, and
+-- the reconciler then starts its window and queued mark afresh (adoptRolloutDeliveries in
+-- src/jobs/invoice-reconciler.ts). Not done with a trigger: D1 counts trigger writes in a statement's meta.changes,
+-- and the previous Worker requires exactly 1 from its numbering UPDATE. Backfill: deliveries already pending own
+-- their current link.
+ALTER TABLE invoices ADD COLUMN delivery_pending_for TEXT;
+UPDATE invoices SET delivery_pending_for = view_token_hash WHERE delivery_status = 'pending';
+
 -- When the delivery job carrying the current view link was about to be handed to the queue: queueDelivery writes
 -- it just before JOBS.send, and if the queue refuses the job it marks the delivery failed instead. Cleared whenever
 -- the link changes, so it always speaks for the current link. A pending delivery with it set most likely has a job in
@@ -69,36 +80,6 @@ CREATE INDEX route_recipients_route_version ON route_recipients(subject_id, rout
 
 -- Rollout window: scripts/deploy.mjs applies migrations before it deploys the Worker, so for a while after the
 -- backfill above the previous Worker still submits invoices for approval, inserting route rows without
--- route_version. Left NULL, such a route would never count as approved (routeApprovedFor, the reconciler) and the
--- invoice would wait until withdrawn and resubmitted. The previous Worker inserted the rows in the same batch,
--- after the UPDATE that moved the invoice to its new version, so the invoice's version at insert time is the
--- route's. The current code always sets route_version explicitly, so for it this trigger never fires; it is kept
--- (rather than dropped in a later migration) because it costs nothing and covers any future rollback window too.
-CREATE TRIGGER route_recipients_invoice_route_version
-AFTER INSERT ON route_recipients
-FOR EACH ROW
-WHEN NEW.subject_type = 'invoice' AND NEW.route_version IS NULL
-BEGIN
-  UPDATE route_recipients
-     SET route_version = (SELECT i.version FROM invoices i WHERE i.id = NEW.subject_id)
-   WHERE id = NEW.id;
-END;
-
--- Rollout window: scripts/deploy.mjs applies migrations before the new Worker goes live, so for a short while the
--- previous Worker can Send or Email again without writing delivery_pending_since (it doesn't know the column), and
--- the backfill above has already run. Those writes always replace the view link and set delivery 'pending' and
--- the previous Worker queues the job in the same request, so this starts the window and the queued mark at that
--- moment, as the backfill does. The current code always writes a new delivery_pending_since in that same UPDATE, so
--- the trigger never fires for it (kept for the rollout; harmless after).
-CREATE TRIGGER invoices_delivery_pending_since_rollout
-AFTER UPDATE OF view_token_hash ON invoices
-FOR EACH ROW
-WHEN NEW.delivery_status = 'pending' AND NEW.view_token_hash IS NOT NULL AND NEW.delivery_pending_since IS OLD.delivery_pending_since
-BEGIN
-  UPDATE invoices
-     SET delivery_pending_since = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-         delivery_queued_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-         delivery_claim_id = NULL,
-         delivery_claimed_at = NULL
-   WHERE id = NEW.id;
-END;
+-- route_version. No trigger fills it in: D1 reports a statement's meta.changes including rows written by triggers,
+-- and the previous Worker checks that its writes changed exactly one row. Instead the reconciler, approveInvoice and
+-- sendApprovedInvoice adopt such rows (adoptRolloutRouteRows in src/invoices/approvals.ts), as the backfill does.

@@ -119,6 +119,34 @@ export async function approvalRequired(db: D1Database, invoice: Pick<InvoiceRow,
 }
 
 /**
+ * Rollout fix-up for migration 0020: the previous Worker, still serving after the migration, inserts route rows
+ * without route_version (it doesn't know the column), in the batch that moved the invoice to awaiting_approval at
+ * its new version. Left NULL, that route would never count as approved and the invoice would wait until withdrawn.
+ * As the migration's backfill does, the rows of an awaiting invoice's newest route (every row of one route shares
+ * its submit batch's created_at) take the invoice's current version: an invoice awaiting approval has not changed
+ * version since its newest route was submitted (withdraw, return and send all move it out of awaiting_approval).
+ * Rows of older routes stay NULL and never count toward a send. Not a trigger: D1 counts trigger writes in a
+ * statement's meta.changes, and the previous Worker requires exactly 1 from its writes.
+ *
+ * Run by the reconciler for every invoice, and by approveInvoice and sendApprovedInvoice for theirs before they
+ * read the route. The current code always sets route_version, so for its rows this changes nothing.
+ */
+export async function adoptRolloutRouteRows(db: D1Database, invoiceId?: string): Promise<number> {
+  const result = await db
+    .prepare(
+      `UPDATE route_recipients
+          SET route_version = (SELECT i.version FROM invoices i WHERE i.id = route_recipients.subject_id)
+        WHERE subject_type = 'invoice' AND route_version IS NULL
+          AND (?1 IS NULL OR subject_id = ?1)
+          AND EXISTS (SELECT 1 FROM invoices i WHERE i.id = route_recipients.subject_id AND i.status = 'awaiting_approval')
+          AND created_at = (SELECT MAX(r.created_at) FROM route_recipients r WHERE r.subject_type = 'invoice' AND r.subject_id = route_recipients.subject_id)`,
+    )
+    .bind(invoiceId ?? null)
+    .run();
+  return result.meta.changes;
+}
+
+/**
  * True when the route created for `version` exists and every one of its approve/sign rows is approved. Rows of
  * any other version (an earlier route, before a Return, Withdraw or refused send) are ignored: their approvals
  * were given for another revision of the invoice.
@@ -163,8 +191,8 @@ export async function submitForApproval(env: Env, invoiceId: string, version: nu
       .prepare("UPDATE invoices SET status = 'awaiting_approval', submitted_by = ?, version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'draft' AND version = ?")
       .bind(actorId, now, actorId, invoiceId, version),
   ];
-  // route_version is always set here. Migration 0020's trigger fills it only for rows inserted without one (the
-  // previous Worker, during the deploy window), so for these rows it never fires.
+  // route_version is always set here. adoptRolloutRouteRows fills it only for rows inserted without one (the
+  // previous Worker, during the deploy window), so it never touches these rows.
   steps.forEach((people, i) => {
     const users = people.length ? people : [null];
     for (const userId of users) {
@@ -207,6 +235,9 @@ async function notify(env: Env, job: ApprovalNotifyJob): Promise<void> {
 export async function approveInvoice(env: Env, invoiceId: string, actor: { id: string; name: string; email: string }, note: string): Promise<InvoiceRow> {
   const invoice = await loadInvoice(env.DB, invoiceId);
   if (invoice.status !== "awaiting_approval") throw new AppError(409, "not_waiting", "This invoice isn't waiting for approval.");
+  // A route the previous Worker submitted during the 0020 rollout has no route_version yet; the approval write
+  // below is guarded on it.
+  await adoptRolloutRouteRows(env.DB, invoiceId);
   const route = await loadRoute(env.DB, invoiceId);
   const row = await actionableRow(env.DB, invoice, route, actor.id);
   if (!row) throw new AppError(403, "not_your_step", "This invoice isn't waiting for your approval.");
@@ -278,6 +309,8 @@ export interface FinalApprover {
  * of an earlier route never stand in for a route that is missing or was cancelled.
  */
 export async function sendApprovedInvoice(env: Env, invoiceId: string, approvedVersion: number, approver: FinalApprover, approvedAt: string): Promise<InvoiceRow> {
+  // Before the route is read: a route the previous Worker submitted during the 0020 rollout counts only once adopted.
+  await adoptRolloutRouteRows(env.DB, invoiceId);
   const [fresh, route, role] = await Promise.all([loadInvoice(env.DB, invoiceId), loadRoute(env.DB, invoiceId), mainRoleLabel(env.DB, approver.id)]);
   // A concurrent last approver already delivered it: this approval is recorded and there is nothing left to do.
   if (fresh.status !== "awaiting_approval") return fresh;

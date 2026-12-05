@@ -517,12 +517,13 @@ export const invoiceRoutes = new Hono<AppEnv>()
     // Refused while the current email may be on its way (a live claim by its job), as for a new view link: that
     // email's link would die on arrival and the customer would get two. Checked in the same statement that replaces
     // it. A stale claim (its consumer can no longer be running) is cleared here instead.
+    const viewTokenHash = await sha256Hex(viewToken);
     const replaced = await c.env.DB.prepare(
-      `UPDATE invoices SET view_token_hash = ?, delivery_status = 'pending', delivery_error = '', delivery_pending_since = ?, delivery_queued_at = NULL,
-              delivery_claim_id = NULL, delivery_claimed_at = NULL
+      `UPDATE invoices SET view_token_hash = ?, delivery_status = 'pending', delivery_error = '', delivery_pending_since = ?, delivery_pending_for = ?,
+              delivery_queued_at = NULL, delivery_claim_id = NULL, delivery_claimed_at = NULL
         WHERE id = ? AND ${DELIVERY_NOT_IN_PROGRESS}`,
     )
-      .bind(await sha256Hex(viewToken), nowIso(), invoice.id, claimStaleCutoff())
+      .bind(viewTokenHash, nowIso(), viewTokenHash, invoice.id, claimStaleCutoff())
       .run();
     if (replaced.meta.changes === 0) throw deliveryInProgress();
     // A queue failure is recorded as "Email not delivered" (Email again stays available), as on Send. Unlike
@@ -553,12 +554,15 @@ export const invoiceRoutes = new Hono<AppEnv>()
     // Claimed or not, and pending or not, are read in the same statement that replaces the link: a job claiming
     // meanwhile makes this match nothing, and a job finishing meanwhile can't leave a pending delivery without a
     // job for the new link. The queued mark belongs to the old link. The audit row is written only on a change.
+    // The window (and the link it is for, delivery_pending_for) restarts only while pending.
+    const viewTokenHash = await sha256Hex(viewToken);
     const [rotated] = await c.env.DB.batch([
       c.env.DB.prepare(
         `UPDATE invoices SET view_token_hash = ?, delivery_queued_at = NULL, delivery_claim_id = NULL, delivery_claimed_at = NULL,
-                delivery_pending_since = CASE WHEN delivery_status = 'pending' THEN ? ELSE delivery_pending_since END
+                delivery_pending_since = CASE WHEN delivery_status = 'pending' THEN ? ELSE delivery_pending_since END,
+                delivery_pending_for = CASE WHEN delivery_status = 'pending' THEN ? ELSE delivery_pending_for END
           WHERE id = ? AND ${DELIVERY_NOT_IN_PROGRESS} RETURNING delivery_status`,
-      ).bind(await sha256Hex(viewToken), nowIso(), invoice.id, claimStaleCutoff()),
+      ).bind(viewTokenHash, nowIso(), viewTokenHash, invoice.id, claimStaleCutoff()),
       auditStatementAfterChange(c.env.DB, { actorId: actor.id, action: "invoice.view_link_created", objectType: "invoice", objectId: invoice.id }),
     ]);
     const rotatedRows = rotated!.results as { delivery_status: string | null }[];

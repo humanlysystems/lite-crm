@@ -198,14 +198,15 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
       env.DB
         .prepare(
           `UPDATE invoices SET number = ?, status = 'sent', snapshot = ?, issue_date = ?, sent_at = ?, view_token_hash = ?,
-                  delivery_status = 'pending', delivery_error = '', delivery_pending_since = ?, delivery_queued_at = NULL, delivery_claim_id = NULL, delivery_claimed_at = NULL,
+                  delivery_status = 'pending', delivery_error = '', delivery_pending_since = ?, delivery_pending_for = ?, delivery_queued_at = NULL,
+                  delivery_claim_id = NULL, delivery_claimed_at = NULL,
                   sent_event_owed = CASE WHEN kind = 'invoice' THEN 1 ELSE 0 END,
                   sent_event_payload = CASE WHEN kind = 'invoice' THEN ? ELSE NULL END,
                   version = version + 1, updated_at = ?, updated_by = ?
             WHERE id = ? AND status = ? AND version = ?
               AND (SELECT value FROM settings WHERE key = ?) = ?`,
         )
-        .bind(number, snapshotJson, today, now, viewTokenHash, now, sentEvent, now, actorId, invoiceId, from, version, counterKey, String(counter)),
+        .bind(number, snapshotJson, today, now, viewTokenHash, now, viewTokenHash, sentEvent, now, actorId, invoiceId, from, version, counterKey, String(counter)),
       env.DB.prepare("UPDATE settings SET value = ?, updated_at = ? WHERE key = ? AND value = ? AND changes() = 1").bind(String(counter + 1), now, counterKey, String(counter)),
     ];
     // A credit note voids the invoice it credits when it is sent, in the same transaction.

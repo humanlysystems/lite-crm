@@ -1,4 +1,4 @@
-import { RETURNED_TO_DRAFT, sendApprovedInvoice } from "../invoices/approvals";
+import { RETURNED_TO_DRAFT, adoptRolloutRouteRows, sendApprovedInvoice } from "../invoices/approvals";
 import type { InvoiceRow } from "../invoices/repo";
 import { DELIVERY_JOB_GAVE_UP, DELIVERY_NOT_IN_PROGRESS, DELIVERY_NOT_QUEUED, claimStaleCutoff, emitOwedSentEvent } from "../invoices/send";
 import { AppError } from "../lib/errors";
@@ -19,6 +19,11 @@ import { DAY, MINUTE, iso } from "../lib/time";
 //   2. an invoice awaiting approval whose every step is approved (the last approval was recorded, the send that
 //      should follow it was not): sent as the last approver, or back to draft if Send refuses;
 //   3. an invoice.sent webhook event still owed (sent_event_owed) after its request is long finished: emitted.
+//
+// Before those, two rollout fix-ups adopt what the previous Worker wrote while migration 0020 was already applied
+// (it doesn't know the new columns): route rows without route_version, and deliveries it set pending without
+// starting their window. Migration 0020 can't do this with triggers: D1 counts trigger writes in a statement's
+// meta.changes, and the previous Worker requires exactly 1 from its writes.
 
 /**
  * How long a delivery may stay 'pending' with no queued job recorded before it counts as having none. The window
@@ -61,6 +66,8 @@ export const OWED_EVENT_AFTER_MS = 15 * MINUTE;
 export const RECONCILE_BATCH = 25;
 
 export interface ReconcileResult {
+  rolloutRoutesAdopted: number;
+  rolloutDeliveriesAdopted: number;
   deliveriesMarkedFailed: number;
   approvalsSent: number;
   approvalsReturnedToDraft: number;
@@ -73,7 +80,23 @@ export interface ReconcileResult {
  * Stranded approvals go first, so an invoice they send starts its own (fresh) delivery and event windows.
  */
 export async function reconcileInvoices(env: Env, now = new Date()): Promise<ReconcileResult> {
-  const result: ReconcileResult = { deliveriesMarkedFailed: 0, approvalsSent: 0, approvalsReturnedToDraft: 0, approvalsLeftForNextRun: 0, sentEventsEmitted: 0 };
+  const result: ReconcileResult = {
+    rolloutRoutesAdopted: 0,
+    rolloutDeliveriesAdopted: 0,
+    deliveriesMarkedFailed: 0,
+    approvalsSent: 0,
+    approvalsReturnedToDraft: 0,
+    approvalsLeftForNextRun: 0,
+    sentEventsEmitted: 0,
+  };
+  // First, so the repairs below see the adopted rows: a stranded approval is found only by its route_version, and
+  // a delivery the previous Worker set pending has no window for the stale-delivery repairs to measure.
+  await isolated("rolloutRoutes", async () => {
+    result.rolloutRoutesAdopted = await adoptRolloutRouteRows(env.DB);
+  });
+  await isolated("rolloutDeliveries", async () => {
+    result.rolloutDeliveriesAdopted = await adoptRolloutDeliveries(env.DB, now);
+  });
   await isolated("strandedApprovals", async () => Object.assign(result, await finishStrandedApprovals(env, now)));
   await isolated("staleDeliveries", async () => {
     result.deliveriesMarkedFailed = await failStaleDeliveries(env.DB, now);
@@ -100,6 +123,31 @@ function logRepairFailure(repair: string, invoiceId: string | undefined, error: 
 }
 
 const cutoff = (now: Date, ageMs: number) => iso(new Date(now.getTime() - ageMs));
+
+/**
+ * Rollout fix-up: a delivery 'pending' for a link other than the one its window was started for
+ * (delivery_pending_for) was set pending by the previous Worker during the rollout, by Send, Email again or a new
+ * view link, none of which wrote delivery_pending_since, delivery_pending_for or the queued mark. Its Send and Email
+ * again queued the job in the same request, so, as migration 0020's backfill does, the window and the queued mark
+ * start now; the backstop still fails one whose job never arrived or carries an older link (that Worker's new view
+ * link queued no replacement job), so Email again shows. Any claim belongs to a job carrying an earlier link (every
+ * claim and outcome write is guarded on the link), so it is cleared. A revoked link (view_token_hash NULL) is left
+ * alone: no job can deliver it, and the reconciler must still be able to fail it so Email again shows.
+ *
+ * The current code always writes delivery_pending_for with the link in the same statement, so its rows never match.
+ */
+export async function adoptRolloutDeliveries(db: D1Database, now: Date): Promise<number> {
+  const at = iso(now);
+  const result = await db
+    .prepare(
+      `UPDATE invoices SET delivery_pending_since = ?, delivery_queued_at = ?, delivery_pending_for = view_token_hash,
+              delivery_claim_id = NULL, delivery_claimed_at = NULL
+        WHERE delivery_status = 'pending' AND view_token_hash IS NOT NULL AND delivery_pending_for IS NOT view_token_hash`,
+    )
+    .bind(at, at)
+    .run();
+  return result.meta.changes;
+}
 
 /**
  * Repair 1a: deliveries 'pending' for longer than DELIVERY_STALE_AFTER_MS whose job was never queued for the
