@@ -79,6 +79,8 @@ export interface ApprovalRule {
   mode: "off" | "all" | "above";
   thresholds: Record<string, number>;
   steps: string[][];
+  /** "Print approver name on invoice". Optional: older servers don't send it. */
+  printApproverName?: boolean;
 }
 
 export type SealMode = "never" | "always" | "choose";
@@ -90,11 +92,31 @@ export function needsApproval(rule: ApprovalRule, inv: Pick<Invoice, "currency" 
   return rule.mode === "above" && threshold !== undefined && inv.totalMinor > threshold;
 }
 
+/** One printed part of a tax rate: "CGST 9%". */
+export interface TaxPart {
+  name: string;
+  rateBp: number;
+}
+
 export interface TaxRate {
   id: string;
   name: string;
+  /** For a rate made of parts, the sum of its parts. */
   rateBp: number;
   isDefault: boolean;
+  /** null or absent: prints as "name rate%". [] prints no tax line; several print one line each. */
+  parts?: TaxPart[] | null;
+}
+
+/** The lines a rate prints as. Mirrors taxPartsOf in src/invoices/totals.ts. */
+export const taxPartsOf = (r: Pick<TaxRate, "name" | "rateBp" | "parts">): TaxPart[] => r.parts ?? [{ name: r.name, rateBp: r.rateBp }];
+
+export const percentText = (rateBp: number) => `${(rateBp / 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%`;
+
+/** "Prints as CGST 9% + SGST 9%", or "No tax line", as the mock words a rate's row. */
+export function printsAs(r: Pick<TaxRate, "name" | "rateBp" | "parts">): string {
+  const parts = taxPartsOf(r);
+  return parts.length ? `Prints as ${parts.map((p) => `${p.name} ${percentText(p.rateBp)}`).join(" + ")}` : "No tax line";
 }
 
 export interface BankAccount {
@@ -153,7 +175,8 @@ export function statusLabel(inv: Pick<Invoice, "status" | "overdue" | "kind" | "
 /** Class for the status dot (styles.css .status.inv-*). */
 export const statusClass = (inv: Pick<Invoice, "status" | "overdue">) => `status inv-${inv.status === "sent" && inv.overdue ? "overdue" : inv.status}`;
 
-export const rateLabel = (r: Pick<TaxRate, "name" | "rateBp">) => `${r.name} ${(r.rateBp / 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%`;
+/** What a rate is called in pickers: "VAT 5%" for a single-part rate, its own name ("GST 18%") when it has parts. */
+export const rateLabel = (r: Pick<TaxRate, "name" | "rateBp" | "parts">) => (r.parts ? r.name : `${r.name} ${percentText(r.rateBp)}`);
 
 /** "1.5" → 1500 thousandths; null when it isn't a number. */
 export function parseQuantity(text: string): number | null {
@@ -175,10 +198,13 @@ export function draftTotals(lines: { quantityMilli: number; unitPriceMinor: numb
     for (const id of line.taxRateIds) {
       const rate = byId.get(id);
       if (!rate) continue;
-      const key = `${rate.name}|${rate.rateBp}`;
-      const entry = taxes.get(key) ?? { name: rate.name, rateBp: rate.rateBp, amountMinor: 0 };
-      entry.amountMinor += roundHalfUp((lineSubtotal * rate.rateBp) / 10_000);
-      taxes.set(key, entry);
+      // One totals line per part, each rounded on its own, as the server does.
+      for (const part of taxPartsOf(rate)) {
+        const key = `${part.name}|${part.rateBp}`;
+        const entry = taxes.get(key) ?? { name: part.name, rateBp: part.rateBp, amountMinor: 0 };
+        entry.amountMinor += roundHalfUp((lineSubtotal * part.rateBp) / 10_000);
+        taxes.set(key, entry);
+      }
     }
   }
   const taxMinor = [...taxes.values()].reduce((sum, t) => sum + t.amountMinor, 0);

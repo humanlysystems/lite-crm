@@ -564,3 +564,44 @@ button.link:hover { text-decoration: underline; }
 .list button.item { width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); font: inherit; color: inherit; cursor: pointer; }
 .list button.item:hover { background: var(--hover); }
 .list .item .grow b, .list .item .grow span { display: block; }
+
+/* Settings panes, as in the approved mock (M:330-358, 405-436) */
+.pane > h3 { margin: 0 0 4px; font-size: 1.25rem; letter-spacing: -.018em; font-weight: 600; }
+.pane > p.section-title { max-width: none; margin-bottom: 10px; color: var(--ink); }
+/* Section buttons are quiet and short, so the title stays the loudest thing on the line. */
+.section-title .btn { height: 26px; font-weight: 500; font-size: .875rem; }
+/* Each list sets its own space below (22 between sections, 10 or 8 above a footnote), as in the mock. */
+.pane .list { margin-bottom: 0; }
+.pane .list.gap { margin-bottom: 22px; }
+.pane .list.gap-s { margin-bottom: 10px; }
+.pane .list.gap-xs { margin-bottom: 8px; }
+.pane .list .item { padding: 0 14px; }
+.pane .list .item.tall { padding: 10px 14px; gap: 14px; }
+.pane .list .item.media { padding: 12px 14px; gap: 14px; }
+.pane .list .item.empty-row { color: var(--ink-3); }
+.pane .list button.item:disabled { cursor: default; }
+/* A row's name opens its sheet; a plain button keeps the row's other controls separate. */
+.list .item button.row-open { border: 0; background: none; padding: 10px 0; margin: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.list .item button.row-open:hover b { text-decoration: underline; text-underline-offset: 2px; }
+.pane .note { font-size: .78rem; margin: 10px 0 0; color: var(--ink-3); }
+.pane .note.gap { margin: 0 0 22px; }
+.pane .switch-note { font-size: .75rem; display: flex; gap: 8px; align-items: center; color: var(--ink-3); }
+.pane .field-row { display: grid; grid-template-columns: 180px 1fr; gap: 10px 16px; align-items: center; margin-bottom: 22px; }
+.pane .field-row label { color: var(--ink-2); }
+.pane .field-row input, .pane .field-row select { height: 32px; border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 10px; background: var(--surface); font: inherit; min-width: 0; }
+.pane .field-row input:disabled { background: var(--surface-2); color: var(--ink-2); }
+.tpl-thumb { width: 54px; height: 70px; border-radius: 4px; border: 1px solid var(--line-strong); background: #fff; padding: 6px 5px; display: grid; gap: 3px; align-content: start; flex: none; }
+.tpl-thumb i { display: block; height: 3px; border-radius: 2px; background: var(--line-strong); }
+.tpl-thumb i.band { height: 12px; background: var(--ink); margin: -6px -5px 3px; border-radius: 3px 3px 0 0; }
+.tpl-thumb i.short { width: 55%; }
+.logo-box { width: 200px; height: 64px; border-radius: var(--r-m); border: 1px dashed var(--line-strong); display: grid; place-items: center; background: var(--surface); flex: none; overflow: hidden; }
+.logo-box img { max-width: 100%; max-height: 100%; display: block; }
+.upload { display: flex; align-items: center; gap: 14px; }
+.upload .thumb { width: 64px; height: 64px; border-radius: var(--r-m); border: 1px dashed var(--line-strong); display: grid; place-items: center; background: var(--surface); flex: none; overflow: hidden; }
+.upload .thumb img { max-width: 56px; max-height: 56px; display: block; }
+.sheet-body .dlg-field textarea { width: 100%; }
+@media (max-width: 760px) {
+  .pane .field-row { grid-template-columns: 1fr; gap: 6px; }
+  .pane .hide-m { display: none; }
+  .logo-box { width: 140px; }
+}

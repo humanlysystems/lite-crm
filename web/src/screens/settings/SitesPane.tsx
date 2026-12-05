@@ -4,6 +4,7 @@ import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
 import { type IntakeForm, type Site, leadsThisMonthText, plural } from "../../lib/intake";
 import { CopyButton, DefaultOwnerField } from "./intake-bits";
+import { ConfirmSheet, EmptyRow, PaneHead, PrimaryAdd, SectionTitle } from "./pane-bits";
 
 type Snippet = "html" | "embed" | "api";
 const SNIPPET_LABEL: Record<Snippet, string> = { html: "HTML form", embed: "Embed script", api: "Server API" };
@@ -76,43 +77,32 @@ export function SitesPane() {
 
   return (
     <div className="pane">
-      <div className="pane-head">
-        <h3>Websites and forms</h3>
-        <button className="btn primary" type="button" onClick={() => setEditingSite("new")}>
-          Add website
-        </button>
-      </div>
+      <PaneHead title="Websites and forms">
+        <PrimaryAdd label="Add website" onClick={() => setEditingSite("new")} />
+      </PaneHead>
       <p>Add any website, then connect a form. Leads arrive with the page, campaign and referrer they came from.</p>
       {error && (
         <p className="err" role="alert">
           {error}
         </p>
       )}
-      {sites && sites.length === 0 && (
-        <div className="empty">
-          <b>No websites yet</b>
-          Add the website your form is on. Leads can still come in by API, webhook or email.
-        </div>
-      )}
-      {sites && sites.length > 0 && (
-        <div className="list" role="list" aria-label="Websites">
+      {sites && (
+        <div className="list gap" role="list" aria-label="Websites">
+          {sites.length === 0 && <EmptyRow>No websites yet. Leads can still come in by API, webhook or email.</EmptyRow>}
           {sites.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              role="listitem"
-              className={`item${s.id === selected ? " selected" : ""}`}
-              aria-current={s.id === selected ? "true" : undefined}
-              onClick={() => setSelected(s.id)}
-            >
-              <span className="grow">
+            <div key={s.id} role="listitem" className={`item${s.id === selected ? " selected" : ""}`}>
+              {/* App-only: with more than one website, choosing a row shows its forms below. */}
+              <button className="grow row-open" type="button" aria-current={s.id === selected ? "true" : undefined} onClick={() => setSelected(s.id)}>
                 <b>{s.name}</b>
                 <span>
                   {plural(s.forms.length, "form")}, {leadsThisMonthText(s.leadsThisMonth)}
                 </span>
-              </span>
+              </button>
               <span className="pill">{s.turnstile ? "Bot check on" : "Bot check off"}</span>
-            </button>
+              <button className="btn quiet" type="button" aria-label={`Edit ${s.name}`} onClick={() => setEditingSite(s)}>
+                Edit
+              </button>
+            </div>
           ))}
         </div>
       )}
@@ -121,8 +111,6 @@ export function SitesPane() {
         <SiteDetail
           site={site}
           turnstileKey={site.turnstile ? turnstileKey : null}
-          onEdit={() => setEditingSite(site)}
-          onArchive={() => void run(() => api("POST", `/api/intake/sites/${site.id}/archive`)).then(() => setSelected(null))}
           onAddForm={() => setEditingForm({ site })}
           onEditForm={(form) => setEditingForm({ site, form })}
           onArchiveForm={(form) => void run(() => api("POST", `/api/intake/forms/${form.id}/archive`))}
@@ -130,7 +118,15 @@ export function SitesPane() {
         />
       )}
 
-      <SiteSheet site={editingSite} onClose={() => setEditingSite(null)} onSaved={(id) => (setEditingSite(null), setSelected(id), void reload())} />
+      <SiteSheet
+        site={editingSite}
+        onClose={() => setEditingSite(null)}
+        onSaved={(id) => (setEditingSite(null), setSelected(id), void reload())}
+        onArchive={(target) => {
+          setEditingSite(null);
+          void run(() => api("POST", `/api/intake/sites/${target.id}/archive`)).then(() => setSelected(null));
+        }}
+      />
       <FormSheet target={editingForm} onClose={() => setEditingForm(null)} onSaved={() => (setEditingForm(null), void reload())} />
     </div>
   );
@@ -139,15 +135,13 @@ export function SitesPane() {
 interface SiteDetailProps {
   site: Site;
   turnstileKey: string | null;
-  onEdit: () => void;
-  onArchive: () => void;
   onAddForm: () => void;
   onEditForm: (form: IntakeForm) => void;
   onArchiveForm: (form: IntakeForm) => void;
   onTest: (form: IntakeForm) => Promise<void>;
 }
 
-function SiteDetail({ site, turnstileKey, onEdit, onArchive, onAddForm, onEditForm, onArchiveForm, onTest }: SiteDetailProps) {
+function SiteDetail({ site, turnstileKey, onAddForm, onEditForm, onArchiveForm, onTest }: SiteDetailProps) {
   const [formId, setFormId] = useState<string | null>(null);
   const [snippet, setSnippet] = useState<Snippet>("html");
   const [tested, setTested] = useState("");
@@ -157,48 +151,36 @@ function SiteDetail({ site, turnstileKey, onEdit, onArchive, onAddForm, onEditFo
 
   return (
     <section aria-label={`${site.name} forms`}>
-      <p className="section-title">
-        <span className="grow">Forms on {site.name}</span>
-        <span className="row-actions">
-          <button className="btn quiet" type="button" onClick={onEdit}>
-            Edit website
-          </button>
-          <button className="btn quiet" type="button" onClick={onArchive}>
-            Archive website
-          </button>
-          <button className="btn" type="button" onClick={onAddForm}>
-            Add form
-          </button>
-        </span>
-      </p>
-      <p className="muted" style={{ margin: "0 0 10px", fontSize: ".8125rem" }}>
+      <SectionTitle addLabel="Add form" onAdd={onAddForm}>
+        Forms on {site.name}
+      </SectionTitle>
+      <p className="muted" style={{ margin: "0 0 10px" }}>
         Accepts submissions from {site.allowedOrigins.join(", ") || "no address yet: edit the website to add one"}.
         {site.turnstile && " Add these hostnames to your Turnstile widget in the Cloudflare dashboard."}
       </p>
-      {site.forms.length > 0 && (
-        <div className="list" role="list" aria-label="Forms">
-          {site.forms.map((f) => (
-            <div key={f.id} role="listitem" className={`item${f.id === form?.id ? " selected" : ""}`}>
-              <span className="grow">
-                <b>
-                  <button className="link" type="button" onClick={() => setFormId(f.id)} aria-pressed={f.id === form?.id}>
-                    {f.name}
-                  </button>
-                </b>
-                <span>
-                  {leadsThisMonthText(f.leadsThisMonth)}. New leads go to {f.defaultOwner ? f.defaultOwner.name || f.defaultOwner.email : "Unassigned"}.
-                </span>
+      <div className="list" role="list" aria-label="Forms">
+        {site.forms.length === 0 && <EmptyRow>No forms on {site.name} yet</EmptyRow>}
+        {site.forms.map((f) => (
+          <div key={f.id} role="listitem" className={`item${f.id === form?.id ? " selected" : ""}`}>
+            <span className="grow">
+              <b>
+                <button className="link" type="button" onClick={() => setFormId(f.id)} aria-pressed={f.id === form?.id}>
+                  {f.name}
+                </button>
+              </b>
+              <span>
+                {leadsThisMonthText(f.leadsThisMonth)}. New leads go to {f.defaultOwner ? f.defaultOwner.name || f.defaultOwner.email : "Unassigned"}.
               </span>
-              <button className="btn quiet" type="button" onClick={() => onEditForm(f)}>
-                Edit
-              </button>
-              <button className="btn quiet" type="button" aria-label={`Archive ${f.name}`} onClick={() => onArchiveForm(f)}>
-                Archive
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
+            </span>
+            <button className="btn quiet" type="button" onClick={() => onEditForm(f)}>
+              Edit
+            </button>
+            <button className="btn quiet" type="button" aria-label={`Archive ${f.name}`} onClick={() => onArchiveForm(f)}>
+              Archive
+            </button>
+          </div>
+        ))}
+      </div>
       {form && (
         <>
           <div className="tabs-inline" role="group" aria-label="Connect a form">
@@ -208,8 +190,8 @@ function SiteDetail({ site, turnstileKey, onEdit, onArchive, onAddForm, onEditFo
               </button>
             ))}
           </div>
-          <p className="muted" style={{ margin: "0 0 10px", fontSize: ".8125rem" }}>
-            {snippet === "html" && `Point any form on ${site.name} at this address. Field names are matched automatically; anything else is kept with the lead.`}
+          <p className="muted" style={{ margin: "0 0 10px" }}>
+            {snippet === "html" && `Point any form on ${site.name} at this address. Field names are matched automatically.`}
             {snippet === "embed" && "Paste where the form should appear. It brings its own fields, the bot check, and the page's campaign and referrer."}
             {snippet === "api" && "For your own server or a tool without a browser. Retries with the same Idempotency-Key never make a second lead."}
           </p>
@@ -237,7 +219,18 @@ function SiteDetail({ site, turnstileKey, onEdit, onArchive, onAddForm, onEditFo
   );
 }
 
-function SiteSheet({ site, onClose, onSaved }: { site: Site | "new" | null; onClose: () => void; onSaved: (id: string) => void }) {
+function SiteSheet({
+  site,
+  onClose,
+  onSaved,
+  onArchive,
+}: {
+  site: Site | "new" | null;
+  onClose: () => void;
+  onSaved: (id: string) => void;
+  onArchive: (site: Site) => void;
+}) {
+  const [confirmingArchive, setConfirmingArchive] = useState(false);
   const [name, setName] = useState("");
   const [origins, setOrigins] = useState("");
   const [turnstile, setTurnstile] = useState(true);
@@ -292,6 +285,13 @@ function SiteSheet({ site, onClose, onSaved }: { site: Site | "new" | null; onCl
             {error}
           </p>
         )}
+        {site && site !== "new" && (
+          <p className="sub" style={{ margin: "0 0 14px" }}>
+            <button className="btn quiet" type="button" onClick={() => setConfirmingArchive(true)}>
+              Archive website
+            </button>
+          </p>
+        )}
         <div className="dlg-actions">
           <button className="btn" type="button" onClick={onClose}>
             Cancel
@@ -301,6 +301,14 @@ function SiteSheet({ site, onClose, onSaved }: { site: Site | "new" | null; onCl
           </button>
         </div>
       </form>
+      <ConfirmSheet
+        open={confirmingArchive}
+        title={`Archive ${site && site !== "new" ? site.name : ""}?`}
+        sub="Its forms stop taking leads. Leads already in stay."
+        confirmLabel="Archive website"
+        onClose={() => setConfirmingArchive(false)}
+        onConfirm={() => site && site !== "new" && onArchive(site)}
+      />
     </Sheet>
   );
 }

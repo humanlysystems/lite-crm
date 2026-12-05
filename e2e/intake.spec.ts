@@ -27,7 +27,7 @@ async function addSiteAndForm(page: Page, siteName: string, formName: string): P
   await siteSheet.getByRole("button", { name: "Add website" }).click();
   await expect(siteSheet).toBeHidden();
 
-  await page.getByRole("listitem").filter({ hasText: siteName }).click();
+  await page.getByRole("listitem").filter({ hasText: siteName }).getByRole("button", { name: siteName }).click();
   await page.getByRole("button", { name: "Add form" }).click();
   const formSheet = page.getByRole("dialog", { name: "Add form" });
   await formSheet.getByLabel("Name").fill(formName);
@@ -115,8 +115,8 @@ test("an API key is shown once and can be revoked", async ({ page, request }) =>
   const created = await request.post("/v1/leads", { headers: { Authorization: `Bearer ${key}` }, data: { name: "Priya", email: `priya-${tag()}@arcadia.example` } });
   expect(created.status()).toBe(201);
 
-  page.once("dialog", (d) => void d.accept());
   await page.getByRole("button", { name: `Revoke ${name}` }).click();
+  await page.getByRole("dialog", { name: `Revoke ${name}?` }).getByRole("button", { name: "Revoke key" }).click();
   await expect(page.getByText(name)).toHaveCount(0);
   const refused = await request.post("/v1/leads", { headers: { Authorization: `Bearer ${key}` }, data: { name: "Priya" } });
   expect(refused.status()).toBe(401);

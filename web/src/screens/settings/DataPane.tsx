@@ -167,7 +167,7 @@ function ImportSection() {
           <p className="muted" style={{ fontSize: ".8125rem" }}>
             {PRESET_NOTE[preview.preset]}
           </p>
-          <div className="list" aria-label="Columns">
+          <div className="list gap" aria-label="Columns">
             {preview.headers.map((h) => (
               <div className="item" key={h}>
                 <span className="grow">

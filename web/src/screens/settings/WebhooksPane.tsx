@@ -5,6 +5,7 @@ import { errorMessage } from "../../lib/errors";
 import { type HookPreset, type InboundHook, PRESET_LABEL, leadsThisMonthText } from "../../lib/intake";
 import { CopyButton, DefaultOwnerField, ShowOnce, whenUsed } from "./intake-bits";
 import { OutgoingWebhooks } from "./OutgoingWebhooks";
+import { ConfirmSheet, EmptyRow, PaneHead, SectionTitle } from "./pane-bits";
 
 /**
  * Admin: webhooks. Incoming hooks take leads from Zapier, Make, n8n and Google Ads lead forms; outgoing
@@ -14,6 +15,7 @@ export function WebhooksPane() {
   const [hooks, setHooks] = useState<InboundHook[] | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
+  const [turningOff, setTurningOff] = useState<InboundHook | null>(null);
 
   async function reload() {
     try {
@@ -28,7 +30,6 @@ export function WebhooksPane() {
   }, []);
 
   async function archive(hook: InboundHook) {
-    if (!window.confirm(`Turn off “${hook.name}”? Leads sent to it will be refused.`)) return;
     try {
       await api("POST", `/api/intake/hooks/${hook.id}/archive`);
       await reload();
@@ -39,9 +40,7 @@ export function WebhooksPane() {
 
   return (
     <div className="pane">
-      <div className="pane-head">
-        <h3>Webhooks</h3>
-      </div>
+      <PaneHead title="Webhooks" />
       <p>
         Incoming webhooks take leads from no-code tools and ad platforms. Outgoing webhooks tell another system when a lead comes in or a deal moves. Each has
         its own address and secret, so you can turn one off without touching the rest.
@@ -51,20 +50,12 @@ export function WebhooksPane() {
           {error}
         </p>
       )}
-      <p className="section-title">
-        <span className="grow">Incoming</span>
-        <button className="btn" type="button" onClick={() => setCreating(true)}>
-          Add incoming webhook
-        </button>
-      </p>
-      {hooks && hooks.length === 0 && (
-        <div className="empty">
-          <b>No incoming webhooks</b>
-          Add one for Zapier, Make, n8n, or a Google Ads lead form.
-        </div>
-      )}
-      {hooks && hooks.length > 0 && (
-        <div className="list">
+      <SectionTitle addLabel="Add incoming webhook" onAdd={() => setCreating(true)}>
+        Incoming
+      </SectionTitle>
+      {hooks && (
+        <div className="list gap">
+          {hooks.length === 0 && <EmptyRow>No incoming webhooks yet. Add one for Zapier, Make, n8n, or a Google Ads lead form.</EmptyRow>}
           {hooks.map((h) => (
             <div className="item" key={h.id}>
               <span className="grow">
@@ -74,7 +65,7 @@ export function WebhooksPane() {
                 </span>
               </span>
               <CopyButton text={h.url} label="Copy address" />
-              <button className="btn quiet" type="button" aria-label={`Turn off ${h.name}`} onClick={() => void archive(h)}>
+              <button className="btn quiet" type="button" aria-label={`Turn off ${h.name}`} onClick={() => setTurningOff(h)}>
                 Turn off
               </button>
             </div>
@@ -83,6 +74,14 @@ export function WebhooksPane() {
       )}
       <OutgoingWebhooks />
       <NewHookSheet open={creating} onClose={() => setCreating(false)} onCreated={() => void reload()} />
+      <ConfirmSheet
+        open={turningOff !== null}
+        title={`Turn off ${turningOff?.name ?? ""}?`}
+        sub="Leads sent to it will be refused. To take leads again, add a new webhook."
+        confirmLabel="Turn off"
+        onClose={() => setTurningOff(null)}
+        onConfirm={() => turningOff && void archive(turningOff)}
+      />
     </div>
   );
 }

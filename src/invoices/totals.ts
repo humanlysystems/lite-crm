@@ -2,11 +2,28 @@
 // rounded half-up to the minor unit on its own; the invoice totals are plain sums of those rounded figures,
 // so what the customer can add up on paper always matches the printed totals.
 
+/** One named part of a tax rate, printed on its own totals line: "CGST 9%". */
+export interface TaxPart {
+  name: string;
+  /** Basis points: 900 = 9%. */
+  rateBp: number;
+}
+
 export interface TaxRateRef {
   id: string;
   name: string;
-  /** Basis points: 500 = 5%. */
+  /** Basis points: 500 = 5%. For a rate made of parts, the sum of the parts. */
   rateBp: number;
+  /**
+   * What the rate prints as. null (every rate made before parts existed): one part, `name` at `rateBp`.
+   * An empty array prints no tax line ("No tax"); several parts print one line each (CGST + SGST).
+   */
+  parts?: TaxPart[] | null;
+}
+
+/** The lines a rate prints as. A rate without parts is its own single part, so older rates print as before. */
+export function taxPartsOf(rate: Pick<TaxRateRef, "name" | "rateBp" | "parts">): TaxPart[] {
+  return rate.parts ?? [{ name: rate.name, rateBp: rate.rateBp }];
 }
 
 export interface TaxAmount {
@@ -38,7 +55,8 @@ export function roundHalfUp(value: number): number {
 
 export function lineAmounts(line: { quantityMilli: number; unitPriceMinor: number; rates: TaxRateRef[] }): LineAmounts {
   const subtotalMinor = roundHalfUp((line.quantityMilli * line.unitPriceMinor) / 1000);
-  const taxes = line.rates.map((rate) => ({ name: rate.name, rateBp: rate.rateBp, amountMinor: roundHalfUp((subtotalMinor * rate.rateBp) / 10_000) }));
+  // Each part is rounded on its own, like each separate rate: CGST and SGST each print their own rounded amount.
+  const taxes = line.rates.flatMap(taxPartsOf).map((part) => ({ name: part.name, rateBp: part.rateBp, amountMinor: roundHalfUp((subtotalMinor * part.rateBp) / 10_000) }));
   const taxMinor = taxes.reduce((sum, t) => sum + t.amountMinor, 0);
   return { subtotalMinor, taxes, taxMinor, totalMinor: subtotalMinor + taxMinor };
 }

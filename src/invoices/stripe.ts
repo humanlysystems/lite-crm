@@ -13,8 +13,12 @@ const SIGNATURE_TOLERANCE_SECONDS = 300;
 
 export const stripeEnabled = (env: Env) => Boolean(env.STRIPE_SECRET_KEY && env.STRIPE_WEBHOOK_SECRET);
 
-/** Whether the public view offers Pay for this invoice. */
-export const canPayOnline = (env: Env, invoice: Pick<InvoiceRow, "kind" | "status">) => stripeEnabled(env) && invoice.kind === "invoice" && invoice.status === "sent";
+/**
+ * Whether the public view offers Pay for this invoice: the secrets are set, the switch in Settings › Payment
+ * methods is on, and the invoice is a sent (unpaid) invoice.
+ */
+export const canPayOnline = (env: Env, invoice: Pick<InvoiceRow, "kind" | "status">, stripeSwitchOn: boolean) =>
+  stripeEnabled(env) && stripeSwitchOn && invoice.kind === "invoice" && invoice.status === "sent";
 
 /**
  * A Checkout Session for the invoice's full total. The invoice id travels in metadata so the webhook can
