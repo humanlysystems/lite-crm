@@ -121,6 +121,13 @@ export function InvoicePage({ me, id }: { me: Me; id: string }) {
       void act(async () => {
         setViewUrl((await api<{ url: string }>("POST", `/api/invoices/${current.id}/view-link`)).url);
         setDialog("link");
+        // A new link replaces a pending email's job; if that replacement could not be queued the server marked the
+        // delivery failed. Reload so "Email not delivered" and Email again show now. Best effort: the link stands.
+        try {
+          replace((await api<{ invoice: Invoice }>("GET", `/api/invoices/${current.id}`)).invoice);
+        } catch {
+          // The link was made; a failed reload leaves the page as it was until the next one.
+        }
       }),
     onCreditNote: () => void act(async () => navigate(`/invoices/${(await api<{ invoice: Invoice }>("POST", `/api/invoices/${current.id}/credit-note`)).invoice.id}`)),
     onEmailAgain: () =>
