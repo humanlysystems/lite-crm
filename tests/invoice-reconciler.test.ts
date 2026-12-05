@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { sendApprovedInvoice } from "../src/invoices/approvals";
 import { SENT_NOT_QUEUED, SendCommittedError, deliverCommittedSend, sentEventId } from "../src/invoices/send";
 import { DELIVERY_STALE_AFTER_MS, OWED_EVENT_AFTER_MS, STRANDED_APPROVAL_AFTER_MS, reconcileInvoices } from "../src/jobs/invoice-reconciler";
 import { handleSchedule } from "../src/jobs/queue";
 import { MINUTE } from "../src/lib/time";
 import { json, sessionAs } from "./helpers";
-import { type Err, type Invoice, newInvoice, runJobs, wonDeal } from "./invoice-fixtures";
+import { type Err, type Invoice, draftBody, newInvoice, runJobs, wonDeal } from "./invoice-fixtures";
 
 // The cron's invoice reconciler (src/jobs/invoice-reconciler.ts). Each test builds the state a run of failures
 // would leave, then checks that one reconciler run repairs it and leaves live work alone.
@@ -37,6 +38,39 @@ function failingDb(env: Env, fails: (sql: string) => boolean, overrides: Partial
     },
   });
   return { ...env, ...overrides, DB };
+}
+
+/**
+ * An Env whose stranded-approval selection (findStrandedApprovals) runs `race` once, after reading its rows and
+ * before the reconciler acts on them: the window in which a person can still change the invoice.
+ */
+function afterSelection(env: Env, race: () => Promise<void>): Env {
+  let raced = false;
+  const DB = new Proxy(env.DB, {
+    get(target, key) {
+      if (key === "prepare") {
+        return (sql: string) => {
+          const statement = target.prepare(sql);
+          if (!sql.includes("JOIN route_recipients last")) return statement;
+          return {
+            bind: (...values: unknown[]) => ({
+              all: async () => {
+                const selected = await statement.bind(...values).all();
+                if (!raced) {
+                  raced = true;
+                  await race();
+                }
+                return selected;
+              },
+            }),
+          };
+        };
+      }
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { ...env, DB };
 }
 
 const invoiceRow = (env: Env, id: string) =>
@@ -133,6 +167,48 @@ describe("stranded final approvals", () => {
     const audit = await env.DB.prepare("SELECT detail FROM audit_log WHERE action = 'invoice.send_refused' AND object_id = ?").bind(inv.id).all<{ detail: string }>();
     expect(audit.results.map((r) => JSON.parse(r.detail))).toEqual([{ code: "no_lines" }]);
     expect(jobs).toContainEqual(expect.objectContaining({ type: "notify.invoice_approval", invoiceId: inv.id, event: "returned", userIds: [user.id] }));
+  });
+
+  it("sends nothing when the submitter withdraws, edits and resubmits between selection and send", async () => {
+    const { env, cookie, inv, jobs } = await strandedApproval(STRANDED_APPROVAL_AFTER_MS + MINUTE);
+    // Right after the reconciler has selected the stranded invoice, the submitter takes it back, changes it and
+    // sends it for approval again: a new route, waiting for approvals nobody has given.
+    const resubmitted = { done: false };
+    const racing = afterSelection(env, async () => {
+      const withdrawn = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${inv.id}/withdraw`);
+      expect(withdrawn.status).toBe(200);
+      const edited = await json<{ invoice: Invoice }>(env, cookie, "PUT", `/api/invoices/${inv.id}`, draftBody(withdrawn.body.invoice, { notes: "Changed after approval." }));
+      expect(edited.status).toBe(200);
+      expect((await send(env, cookie, edited.body.invoice)).body.invoice.status).toBe("awaiting_approval");
+      resubmitted.done = true;
+    });
+
+    const result = await reconcileInvoices(racing);
+    expect(resubmitted.done).toBe(true);
+    expect(result.approvalsSent).toBe(0);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ status: "awaiting_approval", number: null, delivery_status: null });
+    expect(jobs.some((j) => j.type === "invoice.deliver")).toBe(false);
+    // The new route is untouched: its step still waits, and nothing was returned or cancelled by the reconciler.
+    const route = await env.DB.prepare("SELECT status FROM route_recipients WHERE subject_type = 'invoice' AND subject_id = ? ORDER BY created_at, status").bind(inv.id).all<{ status: string }>();
+    expect(route.results.map((r) => r.status).sort()).toEqual(["approved", "waiting"]);
+    const refused = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'invoice.send_refused' AND object_id = ?").bind(inv.id).first<{ n: number }>();
+    expect(refused!.n).toBe(0);
+  });
+
+  it("never sends a resubmitted revision under the approval of the route before it", async () => {
+    const { env, cookie, inv, approver, jobs } = await strandedApproval(STRANDED_APPROVAL_AFTER_MS + MINUTE);
+    const approvedVersion = (await env.DB.prepare("SELECT version FROM invoices WHERE id = ?").bind(inv.id).first<{ version: number }>())!.version;
+    const withdrawn = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${inv.id}/withdraw`);
+    const edited = await json<{ invoice: Invoice }>(env, cookie, "PUT", `/api/invoices/${inv.id}`, draftBody(withdrawn.body.invoice, { notes: "Changed after approval." }));
+    expect((await send(env, cookie, edited.body.invoice)).body.invoice.status).toBe("awaiting_approval");
+    // Even once the new route has no step waiting, the old approval's version no longer matches.
+    await env.DB.prepare("UPDATE route_recipients SET status = 'approved', acted_by = ?, acted_at = ? WHERE subject_type = 'invoice' AND subject_id = ? AND status = 'waiting'")
+      .bind(approver.user.id, new Date().toISOString(), inv.id)
+      .run();
+
+    const after = await sendApprovedInvoice(env, inv.id, approvedVersion, { id: approver.user.id, name: "Nadia Saleh", email: "nadia@example.com" }, ago(MINUTE));
+    expect(after).toMatchObject({ status: "awaiting_approval", number: null });
+    expect(jobs.some((j) => j.type === "invoice.deliver")).toBe(false);
   });
 
   it("leaves a just-approved invoice to the request still sending it, and an invoice with a step still waiting", async () => {

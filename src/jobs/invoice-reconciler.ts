@@ -92,6 +92,8 @@ export async function failStaleDeliveries(db: D1Database, now: Date): Promise<nu
 
 interface StrandedApproval {
   id: string;
+  /** The invoice version the completed route was approved at; the send is guarded on it (sendApprovedInvoice). */
+  version: number;
   approver_id: string;
   approver_name: string;
   approver_email: string;
@@ -106,7 +108,7 @@ interface StrandedApproval {
 async function findStrandedApprovals(db: D1Database, now: Date): Promise<StrandedApproval[]> {
   const { results } = await db
     .prepare(
-      `SELECT i.id, last.acted_by AS approver_id, u.name AS approver_name, u.email AS approver_email, last.acted_at AS approved_at
+      `SELECT i.id, i.version, last.acted_by AS approver_id, u.name AS approver_name, u.email AS approver_email, last.acted_at AS approved_at
          FROM invoices i
          JOIN route_recipients last ON last.id = (
                 SELECT r.id FROM route_recipients r
@@ -138,8 +140,12 @@ export async function finishStrandedApprovals(
   for (const stranded of await findStrandedApprovals(env.DB, now)) {
     const approver = { id: stranded.approver_id, name: stranded.approver_name, email: stranded.approver_email };
     try {
-      const after = await sendApprovedInvoice(env, stranded.id, approver, stranded.approved_at);
-      if (after.status === "awaiting_approval") outcome.approvalsLeftForNextRun++;
+      // Carries the selected version: a withdrawal, edit and resubmission after this selection makes the send a
+      // no-op, and sendApprovedInvoice re-checks that every step of the current route is approved.
+      const after = await sendApprovedInvoice(env, stranded.id, stranded.version, approver, stranded.approved_at);
+      // Not sent: still stranded (tried again next run), or superseded since it was selected (then nothing
+      // changed and the next run no longer selects it).
+      if (after.status === "awaiting_approval" || after.status === "draft") outcome.approvalsLeftForNextRun++;
       else outcome.approvalsSent++;
     } catch (error) {
       if (error instanceof AppError && error.code === RETURNED_TO_DRAFT) {

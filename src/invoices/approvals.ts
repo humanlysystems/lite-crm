@@ -196,7 +196,9 @@ export async function approveInvoice(env: Env, invoiceId: string, actor: { id: s
     if (next > row.step) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "requested", userIds: await stepRecipients(env.DB, after, next, invoice.submitted_by) });
     return loadInvoice(env.DB, invoiceId);
   }
-  return sendApprovedInvoice(env, invoiceId, actor, now);
+  // The version this approver acted on. Approving changes no invoice version, so a different one at send time
+  // means the submitter withdrew (and perhaps resubmitted) it meanwhile, and this route decides nothing any more.
+  return sendApprovedInvoice(env, invoiceId, invoice.version, actor, now);
 }
 
 /** The person whose approval completed the route, as printed on the invoice ("Approved by …"). */
@@ -213,14 +215,24 @@ export interface FinalApprover {
  * Called by the last approval, and by the cron's reconciler (src/jobs/invoice-reconciler.ts) for an invoice
  * whose last approval was recorded but whose send never finished, so a request that failed part way through
  * never leaves an invoice that nobody can approve, return or send.
+ *
+ * `approvedVersion` is the invoice version the completed route was given for, and every write here is guarded on
+ * it. If the submitter withdrew, edited and resubmitted the invoice since, its version moved on and it has a new
+ * route with its own approvers: this call then sends nothing and changes nothing. The version doubles as the
+ * route's generation, because route rows are inserted only by submitForApproval, in the batch that bumps the
+ * version, so a route other than the one approved always comes with a different version.
  */
-export async function sendApprovedInvoice(env: Env, invoiceId: string, approver: FinalApprover, approvedAt: string): Promise<InvoiceRow> {
-  const [fresh, role] = await Promise.all([loadInvoice(env.DB, invoiceId), mainRoleLabel(env.DB, approver.id)]);
+export async function sendApprovedInvoice(env: Env, invoiceId: string, approvedVersion: number, approver: FinalApprover, approvedAt: string): Promise<InvoiceRow> {
+  const [fresh, route, role] = await Promise.all([loadInvoice(env.DB, invoiceId), loadRoute(env.DB, invoiceId), mainRoleLabel(env.DB, approver.id)]);
   // A concurrent last approver already delivered it: this approval is recorded and there is nothing left to do.
   if (fresh.status !== "awaiting_approval") return fresh;
+  // Superseded by a newer submission, or a route with someone still to act: never adopt it, its own route decides.
+  if (fresh.version !== approvedVersion || currentStep(route) !== null) return fresh;
   let sendResult: Awaited<ReturnType<typeof sendInvoice>>;
   try {
-    sendResult = await sendInvoice(env, invoiceId, fresh.version, approver.id, {
+    // sendInvoice's numbering UPDATE is conditioned on this same version, so a resubmission that lands between the
+    // checks above and the commit still makes it refuse ("stale") instead of sending the newer revision.
+    sendResult = await sendInvoice(env, invoiceId, approvedVersion, approver.id, {
       from: "awaiting_approval",
       approvedBy: { name: approver.name || approver.email, at: approvedAt.slice(0, 10), ...(role ? { role } : {}) },
       sealUserId: fresh.submitted_by ?? approver.id,
@@ -228,7 +240,7 @@ export async function sendApprovedInvoice(env: Env, invoiceId: string, approver:
   } catch (error) {
     // This request committed the send itself: deliver it, never mistake it for another approver's send.
     if (error instanceof SendCommittedError) return deliverCommittedSend(env, error);
-    return recoverRefusedSend(env, invoiceId, fresh.version, approver.id, error);
+    return recoverRefusedSend(env, invoiceId, approvedVersion, approver.id, error);
   }
   // Outside the recovery on purpose: once numbered, a queue failure is a delivery problem on a sent invoice,
   // which afterSend records as "Email not delivered" (with Email again), as on the ordinary Send path.
@@ -264,6 +276,9 @@ async function recoverRefusedSend(env: Env, invoiceId: string, version: number, 
     if (current.status === "sent") return current;
     throw error;
   }
+  // Resubmitted since the route was approved (Send refused it as "stale"): the new submission and its route are
+  // not this approval's to settle, and returning it to draft would cancel approvals nobody has given yet.
+  if (current.version !== version) return current;
   const reason = error instanceof AppError ? error : new AppError(500, "send_failed", "It could not be sent.");
   const now = nowIso();
   // One batch, so the return to draft and its audit row commit together or not at all: a failure between two
@@ -274,9 +289,9 @@ async function recoverRefusedSend(env: Env, invoiceId: string, version: number, 
       .bind(now, actorId, invoiceId, version),
     auditStatementAfterChange(env.DB, { actorId, action: "invoice.send_refused", objectType: "invoice", objectId: invoiceId, detail: { code: reason.code } }),
   ]);
-  if (update!.meta.changes === 1) {
-    if (current.submitted_by) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "returned", userIds: [current.submitted_by], note: reason.message });
-  }
+  // Lost to a withdrawal or resubmission between the read above and this write: nothing went back to draft here.
+  if (update!.meta.changes !== 1) return loadInvoice(env.DB, invoiceId);
+  if (current.submitted_by) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "returned", userIds: [current.submitted_by], note: reason.message });
   // One code for every refusal (the reason's own code is in the audit row): the app reloads the invoice on it,
   // since its status and version changed under the open page (web/src/screens/invoices/InvoicePage.tsx).
   throw new AppError(409, RETURNED_TO_DRAFT, `Approved, but it could not be sent: ${reason.message} It is back in draft so it can be fixed and sent again.`);
