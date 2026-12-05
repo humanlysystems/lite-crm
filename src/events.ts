@@ -29,16 +29,27 @@ interface WebhookTarget {
   events: string;
 }
 
+export interface EmitOptions {
+  /** Send to this webhook alone (test events), subscribed or not. */
+  onlyWebhookId?: string;
+  /**
+   * A fixed event id instead of a fresh one, for an event that may be emitted again after a partial failure
+   * (invoice.sent, src/invoices/send.ts): a receiver that has seen the id can drop the repeat.
+   */
+  eventId?: string;
+}
+
 /**
  * Records one delivery per subscribed webhook and queues it. Call after the change it reports has been
- * written. `onlyWebhookId` sends to that webhook alone (test events), subscribed or not.
+ * written.
  */
-export async function emitEvent(env: Env, type: EventType, data: unknown, onlyWebhookId?: string): Promise<number> {
+export async function emitEvent(env: Env, type: EventType, data: unknown, options: EmitOptions = {}): Promise<number> {
+  const { onlyWebhookId } = options;
   const { results } = await env.DB.prepare("SELECT id, events FROM webhooks WHERE active = 1 AND archived_at IS NULL").all<WebhookTarget>();
   const targets = results.filter((w) => (onlyWebhookId ? w.id === onlyWebhookId : (JSON.parse(w.events) as string[]).includes(type)));
   if (targets.length === 0) return 0;
 
-  const eventId = `evt_${newId()}`;
+  const eventId = options.eventId ?? `evt_${newId()}`;
   const at = nowIso();
   const payload = JSON.stringify({ id: eventId, type, createdAt: at, data });
   const deliveries = targets.map((w) => ({ id: newId(), webhookId: w.id }));
