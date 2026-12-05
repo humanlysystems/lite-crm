@@ -4,7 +4,7 @@ import { api } from "../../lib/api";
 import { avatarStyle } from "../../lib/avatar";
 import { initials } from "../../lib/initials";
 import { EXTRA_ROLES, type ExtraRole, type Me, ROLE_LABEL, type Role } from "../../lib/types";
-import { ConfirmSheet, PaneHead, type PaneRun, PrimaryAdd, SheetActions, useLoadOnOpen, usePaneActions } from "./pane-bits";
+import { ConfirmSheet, PaneHead, type PaneRun, PrimaryAdd, SectionTitle, SheetActions, useLoadOnOpen, usePaneActions } from "./pane-bits";
 
 export interface Person {
   id: string;
@@ -92,6 +92,7 @@ export function PeoplePane({ me, tab }: { me: Me; tab: PeopleTab }) {
     return (
       <div className="pane">
         <PaneHead />
+        <SectionTitle>What each role can do</SectionTitle>
         <div className="list">
           {ROLES.map((r) => (
             <div className="item" key={r}>
