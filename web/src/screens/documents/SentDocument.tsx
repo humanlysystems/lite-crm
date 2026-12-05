@@ -34,6 +34,13 @@ function openStep(rows: TrackerRow[]): number | null {
   return waiting.length ? Math.min(...waiting.map((r) => r.step)) : null;
 }
 
+/** The company seal goes on with our first signer's signature when the document needs it (as the draft says). */
+function sealSignerId(detail: DocumentDetail): string | null {
+  if (!detail.document.options.needsSeal) return null;
+  return detail.tracker.find((r) => r.role === "sign" && r.userId !== null)?.userId ?? null;
+}
+const sealIsMine = (detail: DocumentDetail, meId: string) => sealSignerId(detail) === meId;
+
 /** The mock's progress line under the title ("Aisha Khan is checking it.", "Everyone has signed."). */
 function progressLine(detail: DocumentDetail, meId: string): string {
   const doc = detail.document;
@@ -50,13 +57,14 @@ function progressLine(detail: DocumentDetail, meId: string): string {
   const step = openStep(rows);
   const open = rows.filter((r) => r.role !== "copy" && r.status === "waiting" && r.step === step);
   if (open.some((r) => r.role === "approve")) return `${joinNames(open.filter((r) => r.role === "approve").map(routeRowName))} ${open.length > 1 ? "are" : "is"} checking it.`;
-  if (open.some((r) => r.userId === meId)) return "Your turn: countersign with the link we emailed you.";
+  // The mock's words (M:1588). The countersigner signs through the link we email them, like everyone else.
+  if (open.some((r) => r.userId === meId)) return sealIsMine(detail, meId) ? "Your turn: countersign and apply the seal." : "Your turn: countersign.";
   const opened = open.filter((r) => r.viewedAt).sort((a, b) => (b.viewedAt ?? "").localeCompare(a.viewedAt ?? ""))[0];
   if (opened?.viewedAt) return `${routeRowName(opened)} opened it at ${shortWhen(opened.viewedAt)}.`;
   return `Waiting for ${joinNames(open.map(routeRowName))} to sign.`;
 }
 
-/** App-only detail under a card's name: when they were emailed, opened it or acted. */
+/** When they were emailed, opened it or acted. The mock's cards don't show it, so it sits in the card's tooltip. */
 function rowState(r: TrackerRow): string {
   if (r.status === "signed" && r.actedAt) return `signed ${shortWhen(r.actedAt)}`;
   if (r.status === "approved" && r.actedAt) return `approved ${shortWhen(r.actedAt)}`;
@@ -68,23 +76,31 @@ function rowState(r: TrackerRow): string {
   return "";
 }
 
-function TrackerCards({ rows, completed, meId }: { rows: TrackerRow[]; completed: boolean; meId: string }) {
+/** The card's second line as the mock writes it (M:1536-1539): "You", "Manager, Acme Labs", or the client's email. */
+function rowAbout(r: TrackerRow, meId: string, companyName: string, appliesSeal: boolean): string {
+  if (r.userId === meId) return appliesSeal ? "You, applies company seal" : "You";
+  if (r.role === "approve" && !r.userId) return "Anyone who can approve documents";
+  if (r.userId) return [r.roleLabel, companyName].filter(Boolean).join(", ") || r.email;
+  return r.email;
+}
+
+function TrackerCards({ rows, completed, meId, companyName, sealSigner }: { rows: TrackerRow[]; completed: boolean; meId: string; companyName: string; sealSigner: string | null }) {
   const step = openStep(rows);
   return (
     <ol className="route" aria-label="Route">
       {rows.map((r) => {
         const done = r.status === "approved" || r.status === "signed" || (r.role === "copy" && completed);
         const now = !done && r.role !== "copy" && r.status === "waiting" && r.step === step;
-        const who = r.userId === meId ? "You" : r.role === "approve" && !r.userId ? "Anyone who can approve documents" : r.email;
+        const about = rowAbout(r, meId, companyName, r.role === "sign" && r.userId !== null && r.userId === sealSigner);
         const state = rowState(r);
         return (
-          <li key={r.id} className={done ? "ok" : now ? "now" : ""}>
+          <li key={r.id} className={done ? "ok" : now ? "now" : ""} title={state ? `${state.charAt(0).toUpperCase()}${state.slice(1)}` : undefined}>
             <span className="step" title={r.role === "copy" ? "Gets the signed copy at the end" : undefined}>
               {done ? "✓" : r.role === "copy" ? "–" : r.step}
             </span>
             <span className="who2">
               <b>{routeRowName(r)}</b>
-              <span>{[who, state].filter(Boolean).join(", ")}</span>
+              <span>{about}</span>
             </span>
             <span className="pill">{ROUTE_ROLE_WORD[r.role]}</span>
           </li>
@@ -157,7 +173,14 @@ export function SentDocument({ me, detail, onChange }: { me: Me; detail: Documen
 
   const columns = detail.tracker
     .filter((r) => r.role === "sign")
-    .map((r) => ({ key: r.id, name: routeRowName(r), ours: r.userId !== null, typedName: r.typedName || null, signedAt: r.status === "signed" ? r.actedAt : null }));
+    .map((r) => ({
+      key: r.id,
+      name: routeRowName(r),
+      jobTitle: detail.signerTitles[r.email.toLowerCase()] ?? "",
+      ours: r.userId !== null,
+      typedName: r.typedName || null,
+      signedAt: r.status === "signed" ? r.actedAt : null,
+    }));
   const footer =
     completed && doc.originalSha256 ? (
       <div className="foot" style={{ borderTop: "1px solid var(--line)", paddingTop: 14 }}>
@@ -213,7 +236,7 @@ export function SentDocument({ me, detail, onChange }: { me: Me; detail: Documen
               </p>
             )}
             <p className="section-title">Who gets it, in what order</p>
-            <TrackerCards rows={detail.tracker} completed={completed} meId={me.user.id} />
+            <TrackerCards rows={detail.tracker} completed={completed} meId={me.user.id} companyName={me.company.name ?? ""} sealSigner={sealSignerId(detail)} />
             {detail.canApprove && (
               <div className="box" style={{ borderStyle: "dashed" }}>
                 <p className="section-title" style={{ marginBottom: 6 }}>

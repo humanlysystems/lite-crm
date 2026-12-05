@@ -295,3 +295,22 @@ export async function documentOffersInvoice(db: D1Database, dealId: string): Pro
   const { results } = await db.prepare("SELECT options FROM documents WHERE subject_type = 'deal' AND subject_id = ? AND status = 'completed'").bind(dealId).all<{ options: string }>();
   return results.some((r) => parseOptions(r.options).onComplete.offerInvoice === true);
 }
+
+/**
+ * Signers' job titles for the paper's signature block (mock sigBlock: "Halima Rahman, Head of Risk"), keyed by
+ * lowercase email. From the contact with that email, else a lead's. People who use the CRM have no job title,
+ * so our own signers print their name alone.
+ */
+export async function signerJobTitles(db: D1Database, emails: readonly string[]): Promise<Map<string, string>> {
+  const wanted = [...new Set(emails.map((email) => email.trim().toLowerCase()).filter(Boolean))];
+  const titles = new Map<string, string>();
+  if (wanted.length === 0) return titles;
+  const marks = wanted.map(() => "?").join(", ");
+  const [leads, contacts] = await Promise.all([
+    db.prepare(`SELECT email, title FROM leads WHERE email IN (${marks}) AND title != '' ORDER BY created_at`).bind(...wanted).all<{ email: string; title: string }>(),
+    db.prepare(`SELECT email, title FROM contacts WHERE email IN (${marks}) AND title != ''`).bind(...wanted).all<{ email: string; title: string }>(),
+  ]);
+  // Contacts last, so a contact's title wins over a lead's with the same email.
+  for (const row of [...leads.results, ...contacts.results]) titles.set(row.email, row.title);
+  return titles;
+}

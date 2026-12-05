@@ -231,7 +231,14 @@ export function DraftDocument({ me, detail, onChange }: DraftDocumentProps) {
                 columns={fields.route
                   .map((r, i) => ({ r, i }))
                   .filter(({ r }) => r.role === "sign")
-                  .map(({ r, i }) => ({ key: String(i), name: routeRowName(r), ours: r.userId !== null, typedName: null, signedAt: null }))}
+                  .map(({ r, i }) => ({
+                    key: String(i),
+                    name: routeRowName(r),
+                    jobTitle: detail.signerTitles[r.email.toLowerCase()] ?? "",
+                    ours: r.userId !== null,
+                    typedName: null,
+                    signedAt: null,
+                  }))}
                 sealImage={null}
               />
             )}

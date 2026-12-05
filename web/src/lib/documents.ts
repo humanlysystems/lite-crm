@@ -58,6 +58,8 @@ export interface TrackerRow {
   actedAt: string | null;
   /** The name they typed when signing, shown in the paper's signature block. */
   typedName: string;
+  /** Our people's role ("Manager"), for the card's "Manager, Acme Labs"; null for the client's people. */
+  roleLabel: string | null;
   notifiedAt: string | null;
   viewedAt: string | null;
 }
@@ -83,6 +85,8 @@ export interface DocumentDetail {
   /** The seal completion applied, as a data URL, for the paper's supplier signature. */
   sealImage: string | null;
   afterCompletion: AfterCompletionItem[];
+  /** Signers' job titles by lowercase email ("Head of Risk"), printed after their name under the signature. */
+  signerTitles: Record<string, string>;
 }
 
 /** Who fills a default-route row: the record's client contact, its owner, any approver, or a named person. */

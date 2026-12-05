@@ -130,7 +130,8 @@ test("an NDA goes from a deal through approval and two signatures to a verified 
   await page.getByRole("table", { name: "Approvals" }).getByText(`Document: ${title}`).click();
   await page.getByRole("button", { name: "Approve", exact: true }).click();
   await page.getByRole("dialog", { name: "Approve this document?" }).getByRole("button", { name: "Approve" }).click();
-  await expect(page.getByLabel("Route").getByText(/approved/)).toBeVisible();
+  // The card ticks; when it was approved sits in its tooltip, as the mock shows no times on the cards.
+  await expect(page.getByLabel("Route").locator("li.ok[title^=\"Approved\"]")).toBeVisible();
   await expect(page.locator(".toolbar .status")).toHaveText("Signing");
 
   // The client signs, then our director countersigns, each through their own link and code.

@@ -9,6 +9,8 @@ import { signedWhen } from "../../lib/format";
 export interface SignatureColumn {
   key: string;
   name: string;
+  /** Printed after the name, as the mock's "Halima Rahman, Head of Risk". Empty when unknown. */
+  jobTitle: string;
   /** Ours (a user who countersigns) prints "For the Supplier"; the client's people "For the Customer". */
   ours: boolean;
   typedName: string | null;
@@ -37,6 +39,7 @@ export function SignatureBlock({ columns, sealImage }: { columns: SignatureColum
           <div className="lbl">{c.ours ? "For the Supplier" : "For the Customer"}</div>
           <SignatureLine typedName={c.signedAt ? c.typedName || c.name : null} />
           <b>{c.name}</b>
+          {c.jobTitle ? `, ${c.jobTitle}` : ""}
           <br />
           <span className="faint">{c.signedAt ? `Signed ${signedWhen(c.signedAt)}` : "Not signed yet"}</span>
           {c === sealColumn && sealImage && <img className="seal" src={sealImage} alt="Company seal" style={{ position: "absolute", right: -6, top: -34, width: 96, height: 96 }} />}

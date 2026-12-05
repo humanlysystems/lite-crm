@@ -30,6 +30,8 @@ import {
   loadDocument,
   mergeValuesFor,
   parseOptions,
+  parseRouteDraft,
+  signerJobTitles,
   subjectFacts,
 } from "../documents/repo";
 import { dataUrl } from "../invoices/images";
@@ -123,6 +125,9 @@ async function routeFromTemplate(db: D1Database, raw: string, signer: { name: st
   return out;
 }
 
+/** Role names as the app shows them, for the tracker's second line. */
+const ROLE_WORD: Record<Role, string> = { admin: "Admin", manager: "Manager", sales: "Sales", accounts: "Accounts", viewer: "Viewer" };
+
 /** The live route for the tracker: each row with when it was emailed, opened and acted on. */
 async function trackerJson(db: D1Database, doc: DocumentRow, route: DocRouteSummaryRow[]) {
   const events = await db
@@ -130,6 +135,15 @@ async function trackerJson(db: D1Database, doc: DocumentRow, route: DocRouteSumm
     .bind(doc.id, doc.sent_at ?? "")
     .all<{ recipient_id: string; kind: string; at: string }>();
   const first = (id: string, kind: string) => events.results.find((e) => e.recipient_id === id && e.kind === kind)?.at ?? null;
+  const userIds = [...new Set(route.map((r) => r.user_id).filter((id): id is string => id !== null))];
+  const roles = new Map<string, string>();
+  if (userIds.length) {
+    const { results } = await db
+      .prepare(`SELECT id, role FROM users WHERE id IN (${userIds.map(() => "?").join(", ")})`)
+      .bind(...userIds)
+      .all<{ id: string; role: Role }>();
+    for (const u of results) roles.set(u.id, ROLE_WORD[u.role]);
+  }
   return route.map((r) => ({
     id: r.id,
     step: r.step,
@@ -142,6 +156,8 @@ async function trackerJson(db: D1Database, doc: DocumentRow, route: DocRouteSumm
     actedAt: r.acted_at,
     // The name they typed, for the paper's signature block (the drawn image stays in the PDF only).
     typedName: r.typed_name,
+    // About this person, for the route card's second line (the mock's "Legal, Acme Labs"): our people's role.
+    roleLabel: r.user_id ? (roles.get(r.user_id) ?? null) : null,
     notifiedAt: first(r.id, "sent"),
     viewedAt: first(r.id, "viewed"),
   }));
@@ -298,6 +314,7 @@ async function fullJson(c: Context<AppEnv>, doc: DocumentRow, facts: SubjectFact
   // A draft's preview fills its fields the way Send will; the viewer stands in for {{sender.name}}.
   const fieldValues = isDraft ? await mergeValuesFor(db, facts, viewerName) : null;
   const missing = fieldValues ? remainingPlaceholders(fillMergeFields(doc.body_markdown, fieldValues)) : undefined;
+  const signerEmails = (isDraft ? parseRouteDraft(doc.route_draft) : route).filter((r) => r.role === "sign").map((r) => r.email);
   return {
     document: documentJson(doc, { subjectName: facts.info.name, senderName, phase: documentPhase(doc.status, route), missing }),
     tracker: isDraft ? [] : await trackerJson(db, doc, route),
@@ -308,6 +325,8 @@ async function fullJson(c: Context<AppEnv>, doc: DocumentRow, facts: SubjectFact
     completionTask: await completionTaskPreview(db, doc, facts, viewerName),
     sealImage: await appliedSealImage(c.env, doc),
     afterCompletion: await afterCompletion(db, doc, route),
+    /** Signers' job titles by lowercase email, for the paper's signature block. */
+    signerTitles: Object.fromEntries(await signerJobTitles(db, signerEmails)),
   };
 }
 
