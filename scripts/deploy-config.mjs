@@ -101,14 +101,21 @@ export function deploySettings(target, env) {
   const route = (env.ROUTE ?? "").trim();
   if (route && target !== "production") problems.push("ROUTE (a custom domain) is for production only; staging stays on workers.dev.");
   if (route && origin && route !== origin.host) problems.push(`ROUTE must be the host of APP_ORIGIN (${origin.host}).`);
+  // Workers Logs and traces are billed per event past the included amount, which adds up on a busy install, so
+  // they are a choice: "on" or "off". Unset (an env file from before this question) reads as null: the deploy
+  // asks once, and deploys off when it can't ask.
+  const observabilityValue = (env.OBSERVABILITY ?? "").trim().toLowerCase();
+  if (observabilityValue && observabilityValue !== "on" && observabilityValue !== "off") problems.push('OBSERVABILITY must be "on" or "off".');
+  const observability = observabilityValue === "" ? null : observabilityValue === "on";
   if (problems.length) throw new Error(problems.join("\n"));
-  return { origin: origin.origin, rpId: origin.hostname, mailFrom, turnstileSiteKey, securityEmail, route: route || null };
+  return { origin: origin.origin, rpId: origin.hostname, mailFrom, turnstileSiteKey, securityEmail, route: route || null, observability };
 }
 
 /**
  * The deployable config: the tracked wrangler.jsonc with this target's names, its real D1 id and its vars, the
  * EMAIL binding locked to MAIL_FROM and, for staging, its own rate limiter namespaces. Everything else (other
- * bindings, limits, cron, observability, assets) is carried over unchanged.
+ * bindings, limits, cron, assets) is carried over unchanged. Observability follows settings.observability: the
+ * tracked config's logs and traces when on, everything off otherwise (unset included).
  */
 export function generateConfig(baseConfigText, target, databaseId, settings) {
   assertTarget(target);
@@ -131,6 +138,7 @@ export function generateConfig(baseConfigText, target, databaseId, settings) {
   config.d1_databases = config.d1_databases.map((d) => (d.binding === "DB" ? { ...d, database_name: names.database, database_id: databaseId } : d));
   config.r2_buckets = config.r2_buckets.map((b) => (b.binding === "FILES" ? { ...b, bucket_name: names.bucket } : b));
 
+  config.observability = settings.observability === true ? config.observability : { enabled: false, logs: { enabled: false }, traces: { enabled: false } };
   config.send_email = restrictEmailSenders(config.send_email, settings.mailFrom);
   config.ratelimits = rateLimitersForTarget(config.ratelimits, target);
 

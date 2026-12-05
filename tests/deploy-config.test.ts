@@ -32,6 +32,7 @@ const BASE = `{
     { "name": "API_LIMITER", "namespace_id": "2003", "simple": { "limit": 120, "period": 60 } },
   ],
   "workers_dev": true,
+  "observability": { "enabled": true, "logs": { "enabled": true }, "traces": { "enabled": true } },
 }`;
 
 const DB_ID = "3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f";
@@ -71,6 +72,7 @@ describe("deploy config", () => {
       turnstileSiteKey: "0x4AAAAAAAexample",
       securityEmail: "security@acme.example",
       route: null,
+      observability: null,
     });
     expect(() => deploySettings("staging", { ...settings, APP_ORIGIN: "http://crm.acme.example" })).toThrow(/https/);
     expect(() => deploySettings("staging", { ...settings, APP_ORIGIN: "https://crm.acme.example/app" })).toThrow(/origin only/);
@@ -81,6 +83,16 @@ describe("deploy config", () => {
     expect(() => deploySettings("staging", { ...settings, ROUTE: "crm.acme.example" })).toThrow(/production only/);
     expect(() => deploySettings("production", { ...settings, ROUTE: "other.acme.example" })).toThrow(/host of APP_ORIGIN/);
     expect(deploySettings("production", { ...settings, ROUTE: "crm.acme.example" }).route).toBe("crm.acme.example");
+  });
+
+  it("Workers Logs and traces follow OBSERVABILITY: on keeps the tracked config's, off or unset turns them off", () => {
+    const observabilityOf = (value: string | undefined) =>
+      JSON.parse(stripJsonComments(generateConfig(BASE, "production", DB_ID, deploySettings("production", { ...settings, OBSERVABILITY: value })))).observability;
+    const off = { enabled: false, logs: { enabled: false }, traces: { enabled: false } };
+    expect(observabilityOf("off")).toEqual(off);
+    expect(observabilityOf(undefined)).toEqual(off);
+    expect(observabilityOf("on")).toEqual({ enabled: true, logs: { enabled: true }, traces: { enabled: true } });
+    expect(() => deploySettings("production", { ...settings, OBSERVABILITY: "maybe" })).toThrow(/OBSERVABILITY/);
   });
 
   it("generates a staging config with its names, the real D1 id and its vars", () => {
