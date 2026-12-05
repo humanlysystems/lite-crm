@@ -339,12 +339,21 @@ describe("the route and the signer", () => {
       const finalMail = mailTo(s, to).find((m) => m.subject?.startsWith("Signed:"));
       expect(finalMail?.attachments?.[0]).toMatchObject({ type: "application/pdf" });
     }
-    const audit = await s.env.DB.prepare("SELECT 1 FROM audit_log WHERE action = 'document.seal_applied' AND object_id = ?").bind(docId).first();
-    expect(audit).not.toBeNull();
+    const audit = await s.env.DB.prepare("SELECT detail FROM audit_log WHERE object_type = 'document' AND action = 'document.seal_applied' AND object_id = ?").bind(docId).first<{ detail: string }>();
+    expect(JSON.parse(audit!.detail)).toEqual({ sealKey: "business/seal-test.png" });
     // The paper in the app shows the applied seal, and the signers' typed names for the signature block.
     const completed = await json<{ sealImage: string | null; tracker: { typedName: string; role: string }[] }>(s.env, s.cookie, "GET", `/api/documents/${docId}`);
     expect(completed.body.sealImage).toMatch(/^data:image\/png;base64,/);
     expect(completed.body.tracker.filter((r) => r.role === "sign").map((r) => r.typedName)).toEqual(["Hank Scorpio", "Dana Director"]);
+    // A new seal uploaded later doesn't change the paper of a copy already sealed.
+    await s.env.FILES.put("business/seal-new.png", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    await s.env.DB.prepare("UPDATE settings SET value = ? WHERE key = 'business_profile'").bind(JSON.stringify({ legalName: "Acme Labs Ltd", sealKey: "business/seal-new.png" })).run();
+    const sealNow = async () => (await json<{ sealImage: string | null }>(s.env, s.cookie, "GET", `/api/documents/${docId}`)).body.sealImage;
+    expect(await sealNow()).toBe(completed.body.sealImage);
+    // A copy sealed before the key was recorded shows the current seal, as before.
+    await s.env.DB.prepare("UPDATE audit_log SET detail = '{}' WHERE object_type = 'document' AND action = 'document.seal_applied' AND object_id = ?").bind(docId).run();
+    expect(await sealNow()).not.toBe(completed.body.sealImage);
+    expect(await sealNow()).toMatch(/^data:image\/png;base64,/);
 
     // Both hashes verify; anything else doesn't.
     const verify = async (hash: string) => (await app.request("/verify", { method: "POST", headers: { Origin: ORIGIN, "Content-Type": "application/x-www-form-urlencoded" }, body: `hash=${hash}` }, s.env)).text();

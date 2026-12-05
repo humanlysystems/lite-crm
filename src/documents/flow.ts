@@ -469,13 +469,22 @@ const logEmail = (error: unknown) => console.error(JSON.stringify({ level: "erro
 
 // --- Completion ------------------------------------------------------------------------------------------
 
-async function sealFor(env: Env, doc: DocumentRow, row: DocRouteRow): Promise<string | null> {
-  if (!parseOptions(doc.options).needsSeal || !row.user_id) return null;
-  const user = await env.DB.prepare("SELECT can_apply_seal FROM users WHERE id = ? AND active = 1").bind(row.user_id).first<{ can_apply_seal: number }>();
-  if (user?.can_apply_seal !== 1) return null;
+/** The company seal as it is now: its R2 key (recorded with the completion) and the image for the paper. */
+interface SealImage {
+  key: string;
+  image: string;
+}
+
+async function currentSeal(env: Env): Promise<SealImage | null> {
   const { sealKey } = await getBusinessProfile(env.DB);
   const object = sealKey ? await env.FILES.get(sealKey) : null;
-  return object ? dataUrl("image/png", await object.arrayBuffer()) : null;
+  return sealKey && object ? { key: sealKey, image: dataUrl("image/png", await object.arrayBuffer()) } : null;
+}
+
+async function sealFor(env: Env, doc: DocumentRow, row: DocRouteRow, seal: SealImage | null): Promise<string | null> {
+  if (!seal || !parseOptions(doc.options).needsSeal || !row.user_id) return null;
+  const user = await env.DB.prepare("SELECT can_apply_seal FROM users WHERE id = ? AND active = 1").bind(row.user_id).first<{ can_apply_seal: number }>();
+  return user?.can_apply_seal === 1 ? seal.image : null;
 }
 
 /** Every event of this round (since the latest Send), oldest first: the certificate's rows. */
@@ -496,8 +505,10 @@ export async function completeDocument(env: Env, documentId: string): Promise<vo
   if (doc.status !== "completed" || doc.final_key || !doc.original_sha256) return;
   const route = await loadDocRoute(env.DB, documentId);
   const signatures: SignatureBlock[] = [];
+  // Read once: every sealed signature carries the same seal, and its key is recorded below.
+  const seal = parseOptions(doc.options).needsSeal ? await currentSeal(env) : null;
   for (const r of route.filter((x) => x.role === "sign" && x.status === "signed")) {
-    signatures.push({ name: r.name, email: r.email, typedName: r.typed_name, signedAt: (r.acted_at ?? "").replace("T", " ").slice(0, 19), image: r.signature_image, seal: await sealFor(env, doc, r) });
+    signatures.push({ name: r.name, email: r.email, typedName: r.typed_name, signedAt: (r.acted_at ?? "").replace("T", " ").slice(0, 19), image: r.signature_image, seal: await sealFor(env, doc, r, seal) });
   }
   const [view, fontCss, certificate] = await Promise.all([documentView(env, doc), embeddedFontCss(env), certificateEntries(env.DB, doc)]);
   const html = renderDocumentHtml(view, {
@@ -510,8 +521,9 @@ export async function completeDocument(env: Env, documentId: string): Promise<vo
   await env.FILES.put(key, bytes, { httpMetadata: { contentType: "application/pdf" }, customMetadata: { sha256: hash } });
   const saved = await env.DB.prepare("UPDATE documents SET final_key = ?, final_sha256 = ? WHERE id = ? AND final_key IS NULL").bind(key, hash, doc.id).run();
   if (saved.meta.changes !== 1) return; // another run finished first and did the rest
-  if (signatures.some((s) => s.seal)) {
-    await auditStatement(env.DB, { actorId: null, action: "document.seal_applied", objectType: "document", objectId: doc.id }).run();
+  if (seal && signatures.some((s) => s.seal)) {
+    // The key of the seal on this PDF: the app's paper shows this one even after the seal is replaced.
+    await auditStatement(env.DB, { actorId: null, action: "document.seal_applied", objectType: "document", objectId: doc.id, detail: { sealKey: seal.key } }).run();
   }
 
   const recipients = [...new Set(route.filter((r) => r.role === "sign" || r.role === "copy").map((r) => r.email).filter(Boolean))];

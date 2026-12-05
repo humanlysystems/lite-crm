@@ -147,14 +147,19 @@ async function returnedNote(db: D1Database, route: DocRouteRow[]): Promise<{ by:
 }
 
 /**
- * The seal on a completed copy's paper, only when completion actually applied it (audited then). Staff who can
- * open the document can already download the signed PDF that carries it.
+ * The seal on a completed copy's paper, only when completion actually applied it (audited then), and the very
+ * seal it applied: the audit row records its key, so replacing the seal later doesn't change old papers.
+ * Copies completed before the key was recorded fall back to the current seal. Staff who can open the document
+ * can already download the signed PDF that carries it.
  */
 async function appliedSealImage(env: Env, doc: DocumentRow): Promise<string | null> {
   if (doc.status !== "completed") return null;
-  const applied = await env.DB.prepare("SELECT 1 FROM audit_log WHERE action = 'document.seal_applied' AND object_id = ? LIMIT 1").bind(doc.id).first();
+  const applied = await env.DB.prepare("SELECT detail FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.seal_applied' LIMIT 1")
+    .bind(doc.id)
+    .first<{ detail: string }>();
   if (!applied) return null;
-  const { sealKey } = await getBusinessProfile(env.DB);
+  const recordedKey = (JSON.parse(applied.detail || "{}") as { sealKey?: string }).sealKey;
+  const sealKey = recordedKey ?? (await getBusinessProfile(env.DB)).sealKey;
   const object = sealKey ? await env.FILES.get(sealKey) : null;
   return object ? dataUrl("image/png", await object.arrayBuffer()) : null;
 }
