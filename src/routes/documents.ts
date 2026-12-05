@@ -32,7 +32,6 @@ import {
   parseOptions,
   subjectFacts,
 } from "../documents/repo";
-import { getBusinessProfile } from "../invoices/billing-settings";
 import { dataUrl } from "../invoices/images";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
@@ -171,19 +170,37 @@ async function returnedNote(db: D1Database, route: DocRouteSummaryRow[]): Promis
 /**
  * The seal on a completed copy's paper, only when completion actually applied it (audited then), and the very
  * seal it applied: the audit row records its key, so replacing the seal later doesn't change old papers.
- * Copies completed before the key was recorded fall back to the current seal. Staff who can open the document
- * can already download the signed PDF that carries it.
+ * Staff who can open the document can already download the signed PDF that carries it.
  */
 async function appliedSealImage(env: Env, doc: DocumentRow): Promise<string | null> {
   if (doc.status !== "completed") return null;
-  const applied = await env.DB.prepare("SELECT detail FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.seal_applied' LIMIT 1")
+  const applied = await env.DB.prepare("SELECT at, detail FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.seal_applied' LIMIT 1")
     .bind(doc.id)
-    .first<{ detail: string }>();
+    .first<{ at: string; detail: string }>();
   if (!applied) return null;
   const recordedKey = (JSON.parse(applied.detail || "{}") as { sealKey?: string }).sealKey;
-  const sealKey = recordedKey ?? (await getBusinessProfile(env.DB)).sealKey;
+  const sealKey = recordedKey ?? (await sealKeyInEffectAt(env.DB, applied.at));
   const object = sealKey ? await env.FILES.get(sealKey) : null;
   return object ? dataUrl("image/png", await object.arrayBuffer()) : null;
+}
+
+/**
+ * For copies sealed before `document.seal_applied` recorded the key: the seal that was current when the seal was
+ * applied, from the latest seal upload or removal audited up to then (billing.ts writes both, and uploads record
+ * the R2 key; replaced seal files are never deleted from R2). Null when no upload is on record by then, or the
+ * seal had been removed: the paper then shows no seal rather than today's, and the signed PDF stays the record.
+ */
+async function sealKeyInEffectAt(db: D1Database, at: string): Promise<string | null> {
+  const latest = await db
+    .prepare(
+      `SELECT action, detail FROM audit_log
+        WHERE object_type = 'settings' AND action IN ('billing.seal_uploaded', 'billing.seal_removed') AND at <= ?
+        ORDER BY at DESC, id DESC LIMIT 1`,
+    )
+    .bind(at)
+    .first<{ action: string; detail: string }>();
+  if (latest?.action !== "billing.seal_uploaded") return null;
+  return (JSON.parse(latest.detail || "{}") as { key?: string }).key ?? null;
 }
 
 type AfterCompletionItem =

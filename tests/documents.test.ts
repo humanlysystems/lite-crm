@@ -372,10 +372,22 @@ describe("the route and the signer", () => {
     await s.env.DB.prepare("UPDATE settings SET value = ? WHERE key = 'business_profile'").bind(JSON.stringify({ legalName: "Acme Labs Ltd", sealKey: "business/seal-new.png" })).run();
     const sealNow = async () => (await json<{ sealImage: string | null }>(s.env, s.cookie, "GET", `/api/documents/${docId}`)).body.sealImage;
     expect(await sealNow()).toBe(completed.body.sealImage);
-    // A copy sealed before the key was recorded shows the current seal, as before.
+    // A copy sealed before the key was recorded: the seal uploaded last before it was applied, from the audit
+    // trail, never today's.
     await s.env.DB.prepare("UPDATE audit_log SET detail = '{}' WHERE object_type = 'document' AND action = 'document.seal_applied' AND object_id = ?").bind(docId).run();
-    expect(await sealNow()).not.toBe(completed.body.sealImage);
-    expect(await sealNow()).toMatch(/^data:image\/png;base64,/);
+    // No upload on record by then (the test put the seal in settings directly): no seal on the paper.
+    expect(await sealNow()).toBeNull();
+    const appliedAt = (await s.env.DB.prepare("SELECT at FROM audit_log WHERE object_type = 'document' AND action = 'document.seal_applied' AND object_id = ?").bind(docId).first<{ at: string }>())!.at;
+    const sealAudit = (action: string, at: string, detail: object) =>
+      s.env.DB.prepare("INSERT INTO audit_log (id, at, actor_id, action, object_type, object_id, detail) VALUES (?, ?, NULL, ?, 'settings', NULL, ?)")
+        .bind(crypto.randomUUID(), at, action, JSON.stringify(detail))
+        .run();
+    await sealAudit("billing.seal_uploaded", "2000-01-01T00:00:00.000Z", { key: "business/seal-test.png", type: "image/png" });
+    await sealAudit("billing.seal_uploaded", "9999-01-01T00:00:00.000Z", { key: "business/seal-new.png", type: "image/png" });
+    expect(await sealNow()).toBe(completed.body.sealImage);
+    // Removed before it was applied: no seal on the paper.
+    await sealAudit("billing.seal_removed", appliedAt, {});
+    expect(await sealNow()).toBeNull();
 
     // Both hashes verify; anything else doesn't.
     const verify = async (hash: string) => (await app.request("/verify", { method: "POST", headers: { Origin: ORIGIN, "Content-Type": "application/x-www-form-urlencoded" }, body: `hash=${hash}` }, s.env)).text();
