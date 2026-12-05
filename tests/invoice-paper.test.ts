@@ -54,6 +54,14 @@ describe("the invoice paper", () => {
     expect(renderInvoiceHtml(sentView({ seal: null }, true))).toContain("Approved by <b>Nadia Saleh</b>");
   });
 
+  it("keeps the payment section, empty, when no payment method is chosen, as the mock does", () => {
+    expect(renderInvoiceHtml(sentView())).toContain('<div class="pay"></div>');
+    const withLink = renderInvoiceHtml(sentView({ paymentMethods: { bankAccounts: [], paymentLinks: [{ name: "Pay here", url: "https://pay.example.com/x" }] } }));
+    expect(withLink).toContain('<div class="pay"><div><div class="lbl">Pay online</div><a href="https://pay.example.com/x"');
+    // Credit notes are not paid: no section at all.
+    expect(renderInvoiceHtml(sentView({ kind: "credit_note" }))).not.toContain('class="pay"');
+  });
+
   it("says Pay online only while Stripe is set up and switched on", async () => {
     const base = await sessionAs("admin");
     const env = { ...base.env, STRIPE_SECRET_KEY: "sk_test_only", STRIPE_WEBHOOK_SECRET: "whsec_test_only" };

@@ -247,7 +247,10 @@ function bankAccountLines(account: BankAccountBlock): string {
   return rows.join("<br>");
 }
 
-/** "Pay by bank transfer" | "Pay online", two columns. Credit notes are not paid, so they have neither. */
+/**
+ * "Pay by bank transfer" | "Pay online", two columns. Credit notes are not paid, so they have neither. With no
+ * method chosen the section is empty but present, as in the mock.
+ */
 function payBlock(view: InvoiceView): string {
   const pay = view.paymentMethods;
   if (!view.template.options.showPaymentMethods || view.kind !== "invoice") return "";
@@ -260,7 +263,8 @@ function payBlock(view: InvoiceView): string {
     ...pay.paymentLinks.map((l) => `<a href="${e(l.url)}" rel="noopener noreferrer">${e(l.name)}</a>`),
   ].filter(Boolean);
   const online = onlineParts.length ? `<div><div class="lbl">Pay online</div>${onlineParts.join("<br>")}</div>` : "";
-  return bank || online ? `<div class="pay">${bank}${online}</div>` : "";
+  // With nothing ticked the section still prints empty, keeping its top rule and spacing as the mock does (A:1444).
+  return `<div class="pay">${bank}${online}</div>`;
 }
 
 /** Notes are app-only; they print under the payment block in the paper's own label style. */

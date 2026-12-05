@@ -382,7 +382,8 @@ function PaperSums({ kind, currency, totals }: { kind: Invoice["kind"]; currency
 function PaperPay({ draft, lists, payOnline, currency }: { draft: InvoiceDraft; lists: BillingLists; payOnline: boolean; currency: string }) {
   const banks = lists.bankAccounts.filter((b) => draft.bankAccountIds.includes(b.id) && b.currency === currency);
   const links = lists.paymentLinks.filter((l) => draft.paymentLinkIds.includes(l.id));
-  if (banks.length === 0 && links.length === 0 && !payOnline) return null;
+  // With nothing ticked the section stays, empty, keeping its top rule and spacing as the mock does (A:1444) and
+  // as render.ts payBlock prints it on the preview, public page and PDF.
   return (
     <div className="pay">
       {banks.length > 0 && (
@@ -410,8 +411,14 @@ function PaperPay({ draft, lists, payOnline, currency }: { draft: InvoiceDraft; 
         <div>
           <div className="lbl">Pay online</div>
           {payOnline && <div>Card or bank debit through Stripe, from the Pay button on this invoice's page.</div>}
+          {/* Links as render.ts payBlock prints them (accent-coloured, underlined), so editing looks like viewing.
+              A new tab keeps the open draft in place. */}
           {links.map((l) => (
-            <div key={l.id}>{l.name}</div>
+            <div key={l.id}>
+              <a href={l.url} target="_blank" rel="noopener noreferrer">
+                {l.name}
+              </a>
+            </div>
           ))}
         </div>
       )}
