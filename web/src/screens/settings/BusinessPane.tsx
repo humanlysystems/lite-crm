@@ -4,7 +4,7 @@ import { ApiError, api } from "../../lib/api";
 import type { TaxId } from "../../lib/invoices";
 import { type Me, hasAnyRole } from "../../lib/types";
 import type { Person } from "./PeoplePane";
-import { FaintNote, PaneHead, PrimaryAdd, SheetActions, useLoadOnOpen, usePaneActions } from "./pane-bits";
+import { FaintNote, PaneHead, SectionTitle, SheetActions, useLoadOnOpen, usePaneActions } from "./pane-bits";
 
 interface Profile {
   legalName: string;
@@ -123,10 +123,8 @@ export function BusinessPane({ me, tab }: { me: Me; tab: BusinessTab }) {
 
   return (
     <div className="pane">
-      <PaneHead>{tab === "tax-ids" && <PrimaryAdd label="Add ID" onClick={() => setEditingId("new")} />}</PaneHead>
+      <PaneHead />
       {tab === "details" && <p>Printed on invoices and filled into documents. Only Admins can change it, and every change is logged.</p>}
-      {tab === "tax-ids" && <p>Tax and company registrations, such as TRN, GSTIN, VAT number or trade licence. Switch on the ones invoices should print.</p>}
-      {tab === "branding" && <p>Your logo, icon and company seal, and who may apply the seal.</p>}
       {errorNote}
       {tab === "details" && (
         <div className="field-row">
@@ -197,6 +195,10 @@ export function BusinessPane({ me, tab }: { me: Me; tab: BusinessTab }) {
 
       {tab === "tax-ids" && (
         <>
+          {/* A:1861: the section heading with its quiet Add ID, as in the mock's Business profile. */}
+          <SectionTitle addLabel="Add ID" onAdd={() => setEditingId("new")}>
+            Tax and company IDs
+          </SectionTitle>
           <div className="list">
             {taxIds.length === 0 && (
               <div className="item empty-row">
