@@ -158,3 +158,36 @@ test("an NDA goes from a deal through approval and two signatures to a verified 
   await expect(signerPage.getByText(/Matched\./)).toBeVisible();
   await visitor.close();
 });
+
+test("a draft whose save fails isn't sent, and only template editors change the seal on a copy", async ({ page }) => {
+  const sender = seedUser("sales", "Sal Sales");
+  const director = seedUser("admin", "Dana Director");
+  const leadId = `lead-${tag()}${tag()}`;
+  const docId = `doc-${tag()}${tag()}`;
+  const now = new Date().toISOString();
+  const route = JSON.stringify([{ role: "sign", step: 1, userId: director.id, email: director.email, name: "Dana Director" }]);
+  sql(`INSERT INTO leads (id, name, owner_id, created_at, updated_at) VALUES ('${leadId}', 'Lou Lead', '${sender.id}', '${now}', '${now}')`);
+  sql(
+    `INSERT INTO documents (id, subject_type, subject_id, title, type_label, status, body_markdown, route_draft, options, created_at, updated_at, created_by, updated_by)
+     VALUES ('${docId}', 'lead', '${leadId}', 'Plain NDA', 'NDA', 'draft', 'Plain text.', '${route}', '{"remindEveryDays":3,"needsSeal":true,"onComplete":{}}', '${now}', '${now}', '${sender.id}', '${sender.id}')`,
+  );
+
+  await signInAs(page, sender.id);
+  await page.goto(`/documents/${docId}`);
+  await expect(page.locator(".toolbar .status")).toHaveText("Draft");
+  // Sales send documents but the seal is the template's rule: shown, not changeable.
+  await expect(page.getByLabel(/Apply company seal when Dana Director signs/)).toBeChecked();
+  await expect(page.getByLabel(/Apply company seal when Dana Director signs/)).toBeDisabled();
+
+  // The save before Send fails: Send stops there and says why, instead of sending the older saved copy.
+  await page.route(`**/api/documents/${docId}`, (route) =>
+    route.request().method() === "PUT"
+      ? route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: { code: "stale", message: "This document changed since you opened it. Reload and try again." } }) })
+      : route.fallback(),
+  );
+  await page.getByLabel("Title").fill("Plain NDA, changed");
+  await page.getByRole("button", { name: "Send for signing" }).click();
+  await expect(page.getByText("This document changed since you opened it. Reload and try again.")).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Send for signing?" })).toHaveCount(0);
+  expect(query<{ status: string; title: string }>(`SELECT status, title FROM documents WHERE id = '${docId}'`)[0]).toEqual({ status: "draft", title: "Plain NDA" });
+});

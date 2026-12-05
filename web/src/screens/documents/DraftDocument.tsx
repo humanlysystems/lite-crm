@@ -21,7 +21,7 @@ import {
 } from "../../lib/documents";
 import { errorMessage } from "../../lib/errors";
 import { Link, navigate } from "../../lib/router";
-import type { Me } from "../../lib/types";
+import { type Me, hasAnyRole } from "../../lib/types";
 import { DocumentPaper } from "./DocumentPaper";
 import { RouteEditor } from "./RouteEditor";
 
@@ -143,6 +143,7 @@ export function DraftDocument({ me, detail, onChange }: DraftDocumentProps) {
   // The stage shown in "Move the deal to" while the box is unticked, so ticking it uses what's shown.
   const [stagePick, setStagePick] = useState<string>("");
   const autosave = useDraftAutosave(detail, fields, onChange, setError);
+  const editsTemplates = hasAnyRole(me.user, "admin", "manager");
 
   useEffect(() => {
     void api<{ templates: DocTemplate[] }>("GET", "/api/doc-templates").then((r) => setTemplates(r.templates), () => setTemplates([]));
@@ -285,7 +286,8 @@ export function DraftDocument({ me, detail, onChange }: DraftDocumentProps) {
             />
             {ourSigner && (
               <label className="check">
-                <input type="checkbox" checked={fields.options.needsSeal} onChange={(e) => setOptions({ needsSeal: e.target.checked })} /> Apply company seal when {routeRowName(ourSigner)} signs
+                {/* The seal is the template's rule: only its editors (Admin, Manager) change it per copy; the server enforces it too. */}
+                <input type="checkbox" checked={fields.options.needsSeal} disabled={!editsTemplates} onChange={(e) => setOptions({ needsSeal: e.target.checked })} /> Apply company seal when {routeRowName(ourSigner)} signs
                 {template?.options.needsSeal && <span className="faint">&nbsp;template needs it</span>}
               </label>
             )}

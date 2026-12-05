@@ -204,8 +204,17 @@ describe("drafts and merge fields", () => {
     const options = { remindEveryDays: 0, needsSeal: false, onComplete: { stageId: "stage-negotiation", createTask: true, offerInvoice: true } };
     const saved = await json<DocResponse & { document: { options: unknown } }>(s.env, s.cookie, "PUT", `/api/documents/${doc.id}`, { version: doc.version, title: "SOW", body: doc.body, route: doc.route, options });
     expect(saved.status).toBe(200);
-    expect(saved.body.document.options).toEqual(options);
+    // Sales sets reminders and completion, but the seal is the template's rule: only Admins and Managers change it.
+    expect(saved.body.document.options).toEqual({ ...options, needsSeal: true });
     doc = saved.body.document;
+    const manager = await person(s, "manager");
+    const byManager = await json<DocResponse & { document: { options: unknown } }>(s.env, manager.cookie, "PUT", `/api/documents/${doc.id}`, { version: doc.version, title: "SOW", body: doc.body, route: doc.route, options });
+    expect(byManager.body.document.options).toEqual(options);
+    doc = byManager.body.document;
+    // ...and Sales saving again keeps the Manager's choice rather than putting it back.
+    const again = await json<DocResponse & { document: { options: unknown } }>(s.env, s.cookie, "PUT", `/api/documents/${doc.id}`, { version: doc.version, title: "SOW", body: doc.body, route: doc.route, options: { ...options, needsSeal: true } });
+    expect(again.body.document.options).toEqual(options);
+    doc = again.body.document;
     // A stage that doesn't exist is refused.
     const badStage = await json<Err>(s.env, s.cookie, "PUT", `/api/documents/${doc.id}`, { version: doc.version, title: "SOW", body: doc.body, route: doc.route, options: { ...options, onComplete: { stageId: "nope" } } });
     expect(badStage.body.error.code).toBe("bad_stage");

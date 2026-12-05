@@ -29,6 +29,7 @@ import {
   loadDocRouteSummary,
   loadDocument,
   mergeValuesFor,
+  parseOptions,
   subjectFacts,
 } from "../documents/repo";
 import { getBusinessProfile } from "../invoices/billing-settings";
@@ -38,7 +39,7 @@ import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
 import { currentStep, openRows } from "../routing/engine";
 import { jsonCapForText, parseJson } from "../lib/validate";
-import type { AppEnv } from "../types";
+import type { AppEnv, Role } from "../types";
 import { loadTemplate } from "./doc-templates";
 import { INVOICE_HTML_HEADERS } from "./invoices";
 
@@ -88,6 +89,16 @@ async function visibleDocument(c: Context<AppEnv>): Promise<{ doc: DocumentRow; 
   const doc = await loadDocument(c.env.DB, c.req.param("id")!);
   const facts = await assertSubjectVisible(c, doc.subject_type, doc.subject_id);
   return { doc, subjectName: facts.info.name, facts };
+}
+
+/**
+ * Whether a copy's signature carries the company seal is the template's rule, set by Admins and Managers (the
+ * template editors, doc-templates.ts). Only they may change it on one copy; for anyone else the copy keeps the
+ * value it has, which is the template's unless an Admin or Manager changed it here.
+ */
+function keepSealUnlessTemplateEditor<T extends { needsSeal: boolean }>(actor: { roles: readonly Role[] }, requested: T, doc: DocumentRow): T {
+  if (hasAnyRole(actor, "admin", "manager")) return requested;
+  return { ...requested, needsSeal: parseOptions(doc.options).needsSeal };
 }
 
 /** A stage picked for "Move the deal to" must be a live stage; completion checks again before moving. */
@@ -335,7 +346,7 @@ export const documentRoutes = new Hono<AppEnv>()
     if (doc.status !== "draft") throw new AppError(409, "not_draft", "Only a draft can be edited.");
     await assertLiveStage(c.env.DB, body.options?.onComplete.stageId);
     const actor = c.get("user");
-    const options = body.options ? JSON.stringify(body.options) : doc.options;
+    const options = body.options ? JSON.stringify(keepSealUnlessTemplateEditor(actor, body.options, doc)) : doc.options;
     const update = await c.env.DB.prepare(
       "UPDATE documents SET title = ?, body_markdown = ?, route_draft = ?, options = ?, version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'draft' AND version = ?",
     )
