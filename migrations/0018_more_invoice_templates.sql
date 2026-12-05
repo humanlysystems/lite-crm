@@ -1,11 +1,21 @@
 -- Seven more built-in invoice templates, from the approved mock's template cards (mocks/settings-regroup.html):
 -- Minimal, Ledger, Executive, Sidebar, Accent, Amount first and Boxed.
--- SQLite can't change a CHECK in place, so invoice_templates is rebuilt with the ten layouts: create the new
--- table, copy every row as it is, drop, rename, then the one-default index again. invoices.template_id refers to
--- the table by name, so it points at the renamed table; foreign-key checks are deferred to the end.
-PRAGMA defer_foreign_keys = true;
+-- SQLite can't change a CHECK in place, so invoice_templates is rebuilt with the ten layouts.
+--
+-- invoices.template_id references invoice_templates, and D1 runs a migration in one transaction with foreign keys
+-- ON (PRAGMA foreign_keys = OFF does nothing inside a transaction). DROP TABLE does an implicit DELETE, so every
+-- invoice row becomes a deferred violation. Creating a differently named table and renaming it never clears those
+-- counts and the commit fails. So: keep the rows aside, drop, create the table again under its real name, and insert
+-- the rows back into invoice_templates itself; each insert into the referenced table finds its invoices and SQLite
+-- clears the deferred count. Nothing else (no trigger, view or other table) refers to invoice_templates.
+-- tests/migration-0018-upgrade.test.ts runs this on a populated database with foreign keys on.
+PRAGMA defer_foreign_keys = on;
 
-CREATE TABLE invoice_templates_new (
+CREATE TABLE invoice_templates_keep AS SELECT * FROM invoice_templates;
+DROP TABLE invoice_templates;
+
+-- Columns, defaults and the one-default index exactly as 0006, with the wider layout CHECK.
+CREATE TABLE invoice_templates (
   id           TEXT PRIMARY KEY,
   name         TEXT NOT NULL CHECK (name != ''),
   layout       TEXT NOT NULL DEFAULT 'standard' CHECK (layout IN ('standard', 'modern', 'compact', 'minimal', 'ledger', 'executive', 'sidebar', 'accent', 'due', 'boxed')),
@@ -16,11 +26,10 @@ CREATE TABLE invoice_templates_new (
   updated_at   TEXT NOT NULL,
   archived_at  TEXT
 );
-INSERT INTO invoice_templates_new (id, name, layout, title, options, is_default, created_at, updated_at, archived_at)
-  SELECT id, name, layout, title, options, is_default, created_at, updated_at, archived_at FROM invoice_templates;
-DROP TABLE invoice_templates;
-ALTER TABLE invoice_templates_new RENAME TO invoice_templates;
 CREATE UNIQUE INDEX invoice_templates_one_default ON invoice_templates(is_default) WHERE is_default = 1 AND archived_at IS NULL;
+INSERT INTO invoice_templates (id, name, layout, title, options, is_default, created_at, updated_at, archived_at)
+  SELECT id, name, layout, title, options, is_default, created_at, updated_at, archived_at FROM invoice_templates_keep;
+DROP TABLE invoice_templates_keep;
 
 -- As 0014: an install that already has a live template of a layout keeps it and gets no second one, and the id
 -- guard covers an archived built-in row. Options as the built-ins have them after 0017 (footer, approver shown).
