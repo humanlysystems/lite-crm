@@ -40,7 +40,7 @@ export function ApiKeysPane() {
 
   return (
     <div className="pane">
-      <PaneHead title="API keys">
+      <PaneHead>
         <PrimaryAdd label="New key" onClick={() => setCreating(true)} />
       </PaneHead>
       <p>

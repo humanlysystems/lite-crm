@@ -5,7 +5,7 @@ import { type Me, hasAnyRole } from "../../lib/types";
 import { type Approver, ApprovalSection } from "./ApprovalSection";
 import { InvoiceTemplatesSection } from "./InvoiceTemplatesSection";
 import { TaxRatesSection } from "./TaxRatesSection";
-import { useLoadOnOpen, usePaneActions } from "./pane-bits";
+import { PaneHead, type PaneRun, useLoadOnOpen, usePaneActions } from "./pane-bits";
 
 interface Numbering {
   prefix: string;
@@ -64,11 +64,14 @@ async function loadApprovalSetup(): Promise<ApprovalSetup> {
   return { rule, approvers: approvers.approvers, seal };
 }
 
+export type InvoicesTab = "numbering" | "templates" | "tax-rates" | "approval";
+
 /**
- * Settings › Invoices (M:1872-1903): numbering, templates and tax rates for Admin and Accounts; approval and
- * the seal for Admin and Manager. Each person sees the sections they can change; the server checks every call.
+ * Settings › Invoices (M:1872-1903), one tab per section: Numbering, Templates and Tax rates for Admin and
+ * Accounts; Approval (and the seal rule) for Admin and Manager. The shell only offers the tabs a person can
+ * open; the server checks every call.
  */
-export function InvoicesPane({ me }: { me: Me }) {
+export function InvoicesPane({ me, tab }: { me: Me; tab: InvoicesTab }) {
   const managesBilling = hasAnyRole(me.user, "admin", "accounts");
   const setsApproval = hasAnyRole(me.user, "admin", "manager");
   const [billing, setBilling] = useState<BillingSetup | null>(null);
@@ -83,27 +86,35 @@ export function InvoicesPane({ me }: { me: Me }) {
   useLoadOnOpen(run);
 
   const ready = (!managesBilling || billing) && (!setsApproval || approval);
-  if (!ready) return <div className="pane">{errorNote}</div>;
+  if (!ready) {
+    return (
+      <div className="pane">
+        <PaneHead />
+        {errorNote}
+      </div>
+    );
+  }
 
   return (
     <div className="pane">
-      <h3>Invoices</h3>
-      <p>Numbers are given when an invoice is sent, one after another with no gaps. A sent invoice can't be edited; issue a credit note instead.</p>
-      {errorNote}
-      {billing && (
-        <>
-          <NumberingRows numbering={billing.numbering} run={run} />
-          <InvoiceTemplatesSection templates={billing.templates} run={run} />
-          <TaxRatesSection rates={billing.taxRates} preset={billing.taxPreset} run={run} />
-        </>
+      {/* Tax rates draws its own head, with its Add rate beside the title. */}
+      {tab !== "tax-rates" && <PaneHead />}
+      {tab === "numbering" && (
+        <p>Numbers are given when an invoice is sent, one after another with no gaps. A sent invoice can't be edited; issue a credit note instead.</p>
       )}
-      {approval && <ApprovalSection rule={approval.rule} approvers={approval.approvers} seal={approval.seal} isAdmin={hasAnyRole(me.user, "admin")} run={run} />}
+      {tab !== "tax-rates" && errorNote}
+      {billing && tab === "numbering" && <NumberingRows numbering={billing.numbering} run={run} />}
+      {billing && tab === "templates" && <InvoiceTemplatesSection templates={billing.templates} run={run} />}
+      {billing && tab === "tax-rates" && <TaxRatesSection rates={billing.taxRates} preset={billing.taxPreset} run={run} errorNote={errorNote} />}
+      {approval && tab === "approval" && (
+        <ApprovalSection rule={approval.rule} approvers={approval.approvers} seal={approval.seal} isAdmin={hasAnyRole(me.user, "admin")} run={run} />
+      )}
     </div>
   );
 }
 
 /** Three field rows that save when left (M:1874-1878). Numbers only go up; the server refuses going back. */
-function NumberingRows({ numbering, run }: { numbering: Numbering; run: (action: () => Promise<unknown>) => Promise<boolean> }) {
+function NumberingRows({ numbering, run }: { numbering: Numbering; run: PaneRun }) {
   const [invoiceText, setInvoiceText] = useState("");
   const [creditText, setCreditText] = useState("");
   const [termsInput, setTermsInput] = useState("");

@@ -66,7 +66,7 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
         </div>
         <div className="spacer" />
         {canWrite && (
-          <Link to="/settings/data" className="btn hide-m">
+          <Link to="/settings/data/import" className="btn hide-m">
             Import CSV
           </Link>
         )}

@@ -67,7 +67,7 @@ export function DocumentTemplatesPane() {
 
   return (
     <div className="pane">
-      <PaneHead title="Document templates">
+      <PaneHead>
         {!editing && <PrimaryAdd label="New template" onClick={() => setEditing({ ...BLANK })} />}
       </PaneHead>
       <p>Write each template once, with fields like {"{{client.company}}"} filled from the deal. Editing a template saves a new version; documents already sent keep theirs.</p>

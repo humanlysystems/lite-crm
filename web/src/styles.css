@@ -124,7 +124,9 @@ svg.i { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-widt
 
 /* settings */
 .settings { display: grid; grid-template-columns: 220px 1fr; height: 100%; }
-.settings nav { border-right: 1px solid var(--line); padding: 16px 10px; background: var(--surface-2); }
+.settings nav { border-right: 1px solid var(--line); padding: 16px 10px; background: var(--surface-2); display: flex; flex-direction: column; }
+.settings nav .spacer-v { flex: 1; }
+.settings nav .rail-foot { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
 .settings nav a { display: flex; align-items: center; height: 30px; padding: 0 10px; border-radius: 6px; font-weight: 500; color: inherit; text-decoration: none; }
 .settings nav a:hover { background: var(--hover); }
 .settings nav a[aria-current="page"] { background: var(--selected); color: var(--accent); }
@@ -141,7 +143,7 @@ svg.i { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-widt
 .list .item:last-child { border: 0; }
 .list .item .grow { flex: 1; min-width: 0; }
 .list .item .grow b { font-weight: 550; display: block; overflow: hidden; text-overflow: ellipsis; }
-.list .item .grow span { font-size: .78rem; color: var(--ink-2); overflow-wrap: anywhere; }
+.list .item .grow span { font-size: .78rem; color: var(--ink-2); overflow-wrap: break-word; }
 .pill { font-size: .72rem; padding: 2px 8px; border-radius: 20px; background: var(--hover); color: var(--ink-2); border: 1px solid var(--line); white-space: nowrap; }
 select.inline { border: 1px solid var(--line-strong); background: var(--surface); border-radius: 6px; height: 28px; padding: 0 6px; }
 .row-actions { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -465,8 +467,10 @@ dl.cycle dd { margin: 0; font-weight: 600; letter-spacing: -.01em; }
   .tabbar [aria-current="page"] { color: var(--accent); }
   .toolbar { padding: 0 14px; }
   .settings { grid-template-columns: 1fr; grid-template-rows: max-content 1fr; }
-  .settings nav { display: flex; overflow: auto; gap: 4px; padding: 8px; border-right: 0; border-bottom: 1px solid var(--line); }
-  .settings nav a { white-space: nowrap; }
+  .settings nav { display: flex; flex-direction: row; overflow: auto; gap: 4px; padding: 8px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .settings nav a { white-space: nowrap; flex: none; }
+  .settings nav .spacer-v { display: none; }
+  .settings nav .rail-foot { display: flex; gap: 4px; margin: 0; padding: 0 0 0 4px; border-top: 0; border-left: 1px solid var(--line); }
   .pane { padding: 20px 16px 96px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -483,6 +487,15 @@ pre.snippet .k { color: #8CB8FF; } pre.snippet .s { color: #9BE3B4; }
 .tabs-inline { display: flex; gap: 18px; border-bottom: 1px solid var(--line); margin: 18px 0 14px; overflow-x: auto; }
 .tabs-inline button { border: 0; background: transparent; padding: 0 0 9px; color: var(--ink-2); font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
 .tabs-inline button[aria-pressed="true"] { color: var(--ink); border-color: var(--ink); }
+.tabs-inline a { padding: 0 0 9px; color: var(--ink-2); font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; text-decoration: none; }
+.tabs-inline a:hover { color: var(--ink); }
+.tabs-inline a[aria-current="page"] { color: var(--ink); border-color: var(--ink); }
+/* A page's tabs sit 14px under its head (M: .pane .tabs-inline); a page with one tab keeps the same gap. */
+.pane .tabs-inline { margin-top: 14px; }
+.pane .tabs-gap { height: 14px; }
+/* Saving… / Saved, at the right of a page head or toolbar. Empty, the live region stays mounted at no width. */
+.save-status { display: inline-flex; }
+.pane-head .save-status { color: var(--ink-2); }
 .secret { display: flex; gap: 8px; align-items: center; margin: 0 0 14px; }
 .secret code { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 8px 10px; border-radius: 8px; background: var(--hover); border: 1px solid var(--line); font: .78rem/1.4 ui-monospace, "SF Mono", Menlo, monospace; }
 .list .item.selected { background: var(--hover); }
@@ -658,7 +671,7 @@ textarea.doc-body { width: 100%; min-height: 320px; font: inherit; font-size: .8
 .pane .list .item.empty-row { color: var(--ink-3); }
 .pane .list button.item:disabled { cursor: default; }
 /* A row's name opens its sheet; a plain button keeps the row's other controls separate. */
-.list .item button.row-open { border: 0; background: none; padding: 10px 0; margin: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.list .item button.row-open { border: 0; background: none; padding: 0; margin: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; align-self: stretch; display: flex; flex-direction: column; justify-content: center; }
 .list .item button.row-open:hover b { text-decoration: underline; text-underline-offset: 2px; }
 .pane .note { font-size: .78rem; margin: 10px 0 0; color: var(--ink-3); }
 .pane .note.gap { margin: 0 0 22px; }
@@ -683,9 +696,17 @@ textarea.doc-body { width: 100%; min-height: 320px; font: inherit; font-size: .8
 /* The mock's .field-row inside a sheet (M:405-408, 1905-1909): label left, field right. */
 .field-row.sheet-rows { grid-template-columns: 180px 1fr; gap: 10px 16px; align-items: center; margin: 14px 0; }
 .field-row.sheet-rows label { color: var(--ink-2); }
-.field-row.sheet-rows input, .field-row.sheet-rows select { height: 32px; min-width: 0; border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 10px; background: var(--surface); }
+.field-row.sheet-rows input { height: 32px; min-width: 0; border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 10px; background: var(--surface); }
+.field-row.sheet-rows select { min-width: 0; justify-self: start; }
+/* Label-and-field rows inside a list (settings-regroup mock: General › Regional). */
+.pane .list .field { display: grid; grid-template-columns: 200px 1fr; gap: 12px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.pane .list .field:last-child { border: 0; }
+.pane .list .field label { font-weight: 550; }
+.pane .list .field input, .pane .list .field select { height: 32px; border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 10px; font: inherit; background: #fff; max-width: 320px; min-width: 0; }
+.section-title select.site-pick { margin-left: 6px; font-weight: 500; }
 @media (max-width: 760px) {
-  .pane .field-row { grid-template-columns: 1fr; gap: 6px; }
+  .pane .field-row, .field-row.sheet-rows { grid-template-columns: 1fr; gap: 6px; }
+  .pane .list .field { grid-template-columns: 1fr; gap: 6px; }
   .pane .hide-m { display: none; }
   .logo-box { width: 140px; }
 }

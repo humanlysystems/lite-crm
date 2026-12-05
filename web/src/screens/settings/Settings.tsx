@@ -1,90 +1,282 @@
-import { Fragment, useEffect } from "react";
+import { Fragment, type ReactNode, useEffect, useMemo } from "react";
+import { SaveTrackerContext, useSaveState, useTrackerValue } from "../../components/SaveStatus";
 import { Link, navigate } from "../../lib/router";
 import type { Me, Role } from "../../lib/types";
 import { ApiKeysPane } from "./ApiKeysPane";
 import { AuditPane } from "./AuditPane";
-import { BusinessPane } from "./BusinessPane";
+import { type BusinessTab, BusinessPane } from "./BusinessPane";
 import { CurrenciesPane } from "./CurrenciesPane";
-import { DataPane } from "./DataPane";
+import { type DataTab, DataPane } from "./DataPane";
 import { DocumentTemplatesPane } from "./DocumentTemplatesPane";
 import { EmailIntakePane } from "./EmailIntakePane";
-import { GeneralPane } from "./GeneralPane";
-import { InvoicesPane } from "./InvoicesPane";
-import { PaymentMethodsPane } from "./PaymentMethodsPane";
-import { PeoplePane } from "./PeoplePane";
-import { ProfilePane } from "./ProfilePane";
-import { SitesPane } from "./SitesPane";
-import { StagesPane } from "./StagesPane";
-import { WebhooksPane } from "./WebhooksPane";
+import { RegionalTab, VisibilityTab } from "./GeneralPane";
+import { type InvoicesTab, InvoicesPane } from "./InvoicesPane";
+import { type PaymentTab, PaymentMethodsPane } from "./PaymentMethodsPane";
+import { type PeopleTab, PeoplePane } from "./PeoplePane";
+import { type ProfileTab, ProfilePane } from "./ProfilePane";
+import { LegalTab, SessionLimitsTab, SigningInTab } from "./SecurityPane";
+import { type SitesTab, SitesPane } from "./SitesPane";
+import { type StagesTab, StagesPane } from "./StagesPane";
+import { type WebhooksTab, WebhooksPane } from "./WebhooksPane";
+import { type SettingsPageInfo, SettingsPageContext } from "./pane-bits";
 
-type NavGroup = "Workspace" | "Lead capture" | "Billing and documents";
+// Settings as the approved settings-regroup mock: a rail of groups and pages, and on each page a row of tabs,
+// every tab with its own URL (/settings/security/sessions). Your profile is pinned under the rail's rule.
 
-interface PaneRoute {
-  path: string;
-  label: string;
-  /** Who can open the pane (design §4). The server checks the same roles on every call the pane makes. */
-  roles: Role[] | "all";
-  /** Heading the link sits under in the nav, as in the mock. Absent: the pane has a route but no nav link. */
-  group?: NavGroup;
-}
+type NavGroup = "Workspace" | "Lead capture" | "Billing and documents" | "Data";
 
 const ADMIN: Role[] = ["admin"];
 const WRITERS: Role[] = ["admin", "manager", "sales"];
 /** Business profile: Admins change it; Accounts open it for the tax and company IDs they manage. */
 const BUSINESS_READERS: Role[] = ["admin", "accounts"];
+/** Numbering, templates, tax rates, bank accounts and online payment: Admin and Accounts. */
 const BILLING: Role[] = ["admin", "accounts"];
-/** Invoices holds numbering, templates and tax (Admin, Accounts) and approval and the seal (Admin, Manager). */
-const INVOICE_SETUP: Role[] = ["admin", "accounts", "manager"];
-/** Document templates carry approval routes, so they're kept from the people those routes apply to. */
+/** Invoice approval and the seal rule, and document templates (they carry approval routes): Admin and Manager. */
 const APPROVAL_SETUP: Role[] = ["admin", "manager"];
 
-// Nav exactly as the mock (M:869-885). The routes without a group are app-only pages the mock has no link
-// for: Your profile opens from the sidebar, the audit log from General, import from Leads › Import CSV.
-const PANES: PaneRoute[] = [
-  { path: "/settings/general", label: "General", roles: ADMIN, group: "Workspace" },
-  { path: "/settings/currencies", label: "Currencies", roles: ADMIN, group: "Workspace" },
-  { path: "/settings/stages", label: "Pipeline stages", roles: ADMIN, group: "Workspace" },
-  { path: "/settings/people", label: "People", roles: ADMIN, group: "Workspace" },
-  { path: "/settings/sites", label: "Websites and forms", roles: ADMIN, group: "Lead capture" },
-  { path: "/settings/api-keys", label: "API keys", roles: ADMIN, group: "Lead capture" },
-  { path: "/settings/webhooks", label: "Webhooks", roles: ADMIN, group: "Lead capture" },
-  { path: "/settings/email", label: "Email to lead", roles: ADMIN, group: "Lead capture" },
-  { path: "/settings/business", label: "Business profile", roles: BUSINESS_READERS, group: "Billing and documents" },
-  { path: "/settings/invoices", label: "Invoices", roles: INVOICE_SETUP, group: "Billing and documents" },
-  { path: "/settings/payment-methods", label: "Payment methods", roles: BILLING, group: "Billing and documents" },
-  { path: "/settings/documents", label: "Document templates", roles: APPROVAL_SETUP, group: "Billing and documents" },
-  { path: "/settings/profile", label: "Your profile", roles: "all" },
-  { path: "/settings/data", label: "Import and export", roles: WRITERS },
-  { path: "/settings/audit", label: "Audit log", roles: ADMIN },
+interface BodyProps {
+  me: Me;
+  /** The open tab's slug ("" on a page with one tab). */
+  tab: string;
+  onCompanySaved?: (name: string) => void;
+}
+
+interface TabDef {
+  /** The last part of the URL. "" only on a page with a single tab, whose URL is the page's own. */
+  slug: string;
+  label: string;
+  /** Who can open the tab, exactly as the pane or section it came from (design §4). The server checks too. */
+  roles: Role[] | "all";
+}
+
+interface PageDef {
+  slug: string;
+  label: string;
+  /** Rail heading. null: Your profile, pinned at the foot of the rail. */
+  group: NavGroup | null;
+  tabs: TabDef[];
+  /**
+   * Draws the open tab. One element per page, so switching tabs keeps the page's state (the website picked,
+   * a sheet's draft) and its loaded data.
+   */
+  body: (props: BodyProps) => ReactNode;
+}
+
+const PAGES: PageDef[] = [
+  {
+    slug: "general",
+    label: "General",
+    group: "Workspace",
+    tabs: [
+      { slug: "regional", label: "Regional", roles: ADMIN },
+      { slug: "currencies", label: "Currencies", roles: ADMIN },
+      { slug: "visibility", label: "Visibility", roles: ADMIN },
+    ],
+    body: ({ tab, onCompanySaved }) =>
+      tab === "currencies" ? <CurrenciesPane /> : tab === "visibility" ? <VisibilityTab /> : <RegionalTab onCompanySaved={onCompanySaved} />,
+  },
+  {
+    slug: "people",
+    label: "People",
+    group: "Workspace",
+    tabs: [
+      { slug: "people", label: "People", roles: ADMIN },
+      { slug: "roles", label: "Roles", roles: ADMIN },
+    ],
+    body: ({ me, tab }) => <PeoplePane me={me} tab={tab as PeopleTab} />,
+  },
+  {
+    slug: "security",
+    label: "Security",
+    group: "Workspace",
+    tabs: [
+      { slug: "sign-in", label: "Signing in", roles: ADMIN },
+      { slug: "sessions", label: "Session limits", roles: ADMIN },
+      { slug: "legal", label: "Legal", roles: ADMIN },
+      { slug: "audit", label: "Audit log", roles: ADMIN },
+    ],
+    body: ({ me, tab }) =>
+      tab === "sessions" ? <SessionLimitsTab /> : tab === "legal" ? <LegalTab /> : tab === "audit" ? <AuditPane /> : <SigningInTab me={me} />,
+  },
+  {
+    slug: "crm",
+    label: "CRM",
+    group: "Workspace",
+    tabs: [
+      { slug: "stages", label: "Pipeline stages", roles: ADMIN },
+      { slug: "close-reasons", label: "Close reasons", roles: ADMIN },
+    ],
+    body: ({ tab }) => <StagesPane tab={tab as StagesTab} />,
+  },
+  {
+    slug: "sites",
+    label: "Websites and forms",
+    group: "Lead capture",
+    tabs: [
+      { slug: "websites", label: "Websites", roles: ADMIN },
+      { slug: "forms", label: "Forms", roles: ADMIN },
+    ],
+    body: ({ tab }) => <SitesPane tab={tab as SitesTab} />,
+  },
+  { slug: "email", label: "Email to lead", group: "Lead capture", tabs: [{ slug: "", label: "Email to lead", roles: ADMIN }], body: () => <EmailIntakePane /> },
+  {
+    slug: "webhooks",
+    label: "Webhooks",
+    group: "Lead capture",
+    tabs: [
+      { slug: "incoming", label: "Incoming", roles: ADMIN },
+      { slug: "outgoing", label: "Outgoing", roles: ADMIN },
+    ],
+    body: ({ tab }) => <WebhooksPane tab={tab as WebhooksTab} />,
+  },
+  { slug: "api-keys", label: "API keys", group: "Lead capture", tabs: [{ slug: "", label: "API keys", roles: ADMIN }], body: () => <ApiKeysPane /> },
+  {
+    slug: "business",
+    label: "Business profile",
+    group: "Billing and documents",
+    tabs: [
+      { slug: "details", label: "Details", roles: BUSINESS_READERS },
+      { slug: "tax-ids", label: "Tax IDs", roles: BUSINESS_READERS },
+      { slug: "branding", label: "Branding", roles: BUSINESS_READERS },
+    ],
+    body: ({ me, tab }) => <BusinessPane me={me} tab={tab as BusinessTab} />,
+  },
+  {
+    slug: "invoices",
+    label: "Invoices",
+    group: "Billing and documents",
+    tabs: [
+      { slug: "numbering", label: "Numbering", roles: BILLING },
+      { slug: "templates", label: "Templates", roles: BILLING },
+      { slug: "tax-rates", label: "Tax rates", roles: BILLING },
+      { slug: "approval", label: "Approval", roles: APPROVAL_SETUP },
+    ],
+    body: ({ me, tab }) => <InvoicesPane me={me} tab={tab as InvoicesTab} />,
+  },
+  {
+    slug: "payment-methods",
+    label: "Payment methods",
+    group: "Billing and documents",
+    tabs: [
+      { slug: "bank-accounts", label: "Bank accounts", roles: BILLING },
+      { slug: "online", label: "Online", roles: BILLING },
+    ],
+    body: ({ tab }) => <PaymentMethodsPane tab={tab as PaymentTab} />,
+  },
+  {
+    slug: "documents",
+    label: "Document templates",
+    group: "Billing and documents",
+    tabs: [{ slug: "", label: "Document templates", roles: APPROVAL_SETUP }],
+    body: () => <DocumentTemplatesPane />,
+  },
+  {
+    slug: "data",
+    label: "Import and export",
+    group: "Data",
+    tabs: [
+      { slug: "import", label: "Import", roles: WRITERS },
+      { slug: "export", label: "Export", roles: WRITERS },
+    ],
+    body: ({ tab }) => <DataPane tab={tab as DataTab} />,
+  },
+  {
+    slug: "profile",
+    label: "Your profile",
+    group: null,
+    tabs: [
+      { slug: "profile", label: "Profile", roles: "all" },
+      { slug: "passkeys", label: "Passkeys", roles: "all" },
+      { slug: "sessions", label: "Sessions", roles: "all" },
+    ],
+    body: ({ me, tab }) => <ProfilePane me={me} tab={tab as ProfileTab} />,
+  },
 ];
 
-/** Panes that moved when Settings followed the mock. Old links and bookmarks land on the new home. */
+/**
+ * Old Settings URLs whose page or tab now has another name. A page's old URL that is still a page
+ * (/settings/general, /settings/people, /settings/invoices…) needs no entry: it opens its first tab.
+ */
 const MOVED: Record<string, string> = {
-  "/settings/security": "/settings/people",
-  "/settings/close-reasons": "/settings/stages",
-  "/settings/legal": "/settings/general",
-  "/settings/tax": "/settings/invoices",
-  "/settings/invoice-templates": "/settings/invoices",
-  "/settings/numbering": "/settings/invoices",
-  "/settings/approval": "/settings/invoices",
+  "/settings/currencies": "/settings/general/currencies",
+  "/settings/stages": "/settings/crm/stages",
+  "/settings/close-reasons": "/settings/crm/close-reasons",
+  "/settings/legal": "/settings/security/legal",
+  "/settings/audit": "/settings/security/audit",
+  "/settings/tax": "/settings/invoices/tax-rates",
+  "/settings/invoice-templates": "/settings/invoices/templates",
+  "/settings/numbering": "/settings/invoices/numbering",
+  "/settings/approval": "/settings/invoices/approval",
   "/settings/payment-details": "/settings/payment-methods",
 };
 
-const canOpen = (me: Me, pane: PaneRoute) => pane.roles === "all" || me.user.roles.some((r) => pane.roles.includes(r));
+const tabPath = (page: PageDef, tab: TabDef) => (tab.slug ? `/settings/${page.slug}/${tab.slug}` : `/settings/${page.slug}`);
+const canOpenTab = (me: Me, tab: TabDef) => tab.roles === "all" || me.user.roles.some((r) => tab.roles.includes(r));
+
+/** A page as one person sees it: only the tabs they can open. Pages with none are left out. */
+interface OpenablePage {
+  page: PageDef;
+  tabs: TabDef[];
+}
+
+function openablePages(me: Me): OpenablePage[] {
+  return PAGES.map((page) => ({ page, tabs: page.tabs.filter((t) => canOpenTab(me, t)) })).filter((p) => p.tabs.length > 0);
+}
+
+type Resolved = { kind: "show"; open: OpenablePage; tab: TabDef } | { kind: "redirect"; to: string };
+
+/**
+ * What a Settings URL shows for this person, or where it should send them: an old URL to its new tab, a page
+ * to its first tab they can open, and anything they can't open (or /settings itself) to the first page they can.
+ */
+export function resolveSettingsPath(rawPath: string, pages: OpenablePage[]): Resolved {
+  const path = rawPath.replace(/\/+$/, "");
+  const firstTabOf = (p: OpenablePage) => tabPath(p.page, p.tabs[0]!);
+  // Your profile is open to every role, so there is always at least one page.
+  const fallback: Resolved = { kind: "redirect", to: firstTabOf(pages[0]!) };
+
+  const moved = MOVED[path];
+  if (moved) {
+    const next = resolveSettingsPath(moved, pages);
+    return next.kind === "show" ? { kind: "redirect", to: tabPath(next.open.page, next.tab) } : next;
+  }
+
+  const [, , pageSlug = "", tabSlug = "", ...rest] = path.split("/");
+  const open = pages.find((p) => p.page.slug === pageSlug);
+  if (!open || rest.length > 0) return fallback;
+  const tab = open.tabs.find((t) => t.slug === tabSlug);
+  if (tab) return { kind: "show", open, tab };
+  return { kind: "redirect", to: firstTabOf(open) };
+}
 
 export function Settings({ me, path, onCompanySaved }: { me: Me; path: string; onCompanySaved?: (name: string) => void }) {
-  const openable = PANES.filter((p) => canOpen(me, p));
-  const nav = openable.filter((p) => p.group);
-  const pane = openable.find((p) => p.path === path);
-  const groupCount = new Set(nav.map((p) => p.group)).size;
+  const pages = useMemo(() => openablePages(me), [me]);
+  const resolved = resolveSettingsPath(path, pages);
+  const redirectTo = resolved.kind === "redirect" ? resolved.to : null;
+  const save = useSaveState();
+  const tracker = useTrackerValue(save.track);
+  const { reset } = save;
 
   useEffect(() => {
-    if (pane) return;
-    // A moved pane goes to its new home; /settings, or a pane this role can't open, to the first one they can.
-    const moved = MOVED[path];
-    const fallback = (nav[0] ?? openable[0])!.path;
-    navigate(moved && openable.some((p) => p.path === moved) ? moved : fallback, { replace: true });
-  }, [pane, path, nav, openable]);
+    if (redirectTo) navigate(redirectTo, { replace: true });
+  }, [redirectTo]);
+
+  // Each tab starts with no "Saved" showing, as the mock redraws its head when you move.
+  useEffect(() => {
+    if (path) reset();
+  }, [path, reset]);
+
+  const railPages = pages.filter((p) => p.page.group !== null);
+  const pinnedPages = pages.filter((p) => p.page.group === null);
+  const groupCount = new Set(railPages.map((p) => p.page.group)).size;
+  const shown = resolved.kind === "show" ? resolved : null;
+
+  const pageInfo: SettingsPageInfo | null = shown && {
+    title: shown.open.page.label,
+    tabs: shown.open.tabs.map((t) => ({ label: t.label, path: tabPath(shown.open.page, t) })),
+    currentPath: tabPath(shown.open.page, shown.tab),
+    saveState: save.state,
+  };
 
   return (
     <>
@@ -92,22 +284,32 @@ export function Settings({ me, path, onCompanySaved }: { me: Me; path: string; o
         <h2>Settings</h2>
       </div>
       <div className="content">
-        <div className={nav.length > 0 ? "settings" : "settings no-nav"}>
-          {/* People with no settings of their own (Sales, Viewers) get their profile without an empty nav. */}
-          {nav.length > 0 && (
+        <div className={railPages.length > 0 ? "settings" : "settings no-nav"}>
+          {/* People whose only page is Your profile (Viewers) get it without a rail, as before. */}
+          {railPages.length > 0 && (
             <nav aria-label="Settings">
-              {nav.map((p, i) => (
-                <Fragment key={p.path}>
-                  {groupCount > 1 && p.group !== nav[i - 1]?.group && <div className="group">{p.group}</div>}
-                  <Link to={p.path} aria-current={p.path === path ? "page" : undefined}>
-                    {p.label}
-                  </Link>
+              {railPages.map((p, i) => (
+                <Fragment key={p.page.slug}>
+                  {groupCount > 1 && p.page.group !== railPages[i - 1]?.page.group && <div className="group">{p.page.group}</div>}
+                  <RailLink open={p} current={shown?.open.page.slug} />
                 </Fragment>
               ))}
+              <div className="spacer-v" />
+              <div className="rail-foot">
+                {pinnedPages.map((p) => (
+                  <RailLink key={p.page.slug} open={p} current={shown?.open.page.slug} />
+                ))}
+              </div>
             </nav>
           )}
           <div>
-            <PaneFor path={pane?.path} me={me} onCompanySaved={onCompanySaved} />
+            {shown && pageInfo && (
+              <SettingsPageContext.Provider value={pageInfo}>
+                <SaveTrackerContext.Provider value={tracker}>
+                  <Fragment key={shown.open.page.slug}>{shown.open.page.body({ me, tab: shown.tab.slug, onCompanySaved })}</Fragment>
+                </SaveTrackerContext.Provider>
+              </SettingsPageContext.Provider>
+            )}
           </div>
         </div>
       </div>
@@ -115,39 +317,10 @@ export function Settings({ me, path, onCompanySaved }: { me: Me; path: string; o
   );
 }
 
-function PaneFor({ path, me, onCompanySaved }: { path: string | undefined; me: Me; onCompanySaved?: (name: string) => void }) {
-  switch (path) {
-    case "/settings/general":
-      return <GeneralPane onCompanySaved={onCompanySaved} />;
-    case "/settings/currencies":
-      return <CurrenciesPane />;
-    case "/settings/stages":
-      return <StagesPane />;
-    case "/settings/people":
-      return <PeoplePane me={me} />;
-    case "/settings/sites":
-      return <SitesPane />;
-    case "/settings/api-keys":
-      return <ApiKeysPane />;
-    case "/settings/webhooks":
-      return <WebhooksPane />;
-    case "/settings/email":
-      return <EmailIntakePane />;
-    case "/settings/business":
-      return <BusinessPane me={me} />;
-    case "/settings/invoices":
-      return <InvoicesPane me={me} />;
-    case "/settings/payment-methods":
-      return <PaymentMethodsPane />;
-    case "/settings/documents":
-      return <DocumentTemplatesPane />;
-    case "/settings/profile":
-      return <ProfilePane me={me} />;
-    case "/settings/data":
-      return <DataPane />;
-    case "/settings/audit":
-      return <AuditPane />;
-    default:
-      return null;
-  }
+function RailLink({ open, current }: { open: OpenablePage; current: string | undefined }) {
+  return (
+    <Link to={tabPath(open.page, open.tabs[0]!)} aria-current={open.page.slug === current ? "page" : undefined}>
+      {open.page.label}
+    </Link>
+  );
 }

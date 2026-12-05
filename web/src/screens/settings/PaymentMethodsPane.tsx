@@ -3,10 +3,21 @@ import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { useCurrencies } from "../../lib/deals";
 import type { BankAccount, PaymentLink } from "../../lib/invoices";
-import { DefaultPick, FaintNote, PaneHead, SectionTitle, SheetActions, useLoadOnOpen, usePaneActions, withoutScheme } from "./pane-bits";
+import { DefaultPick, FaintNote, PaneHead, PrimaryAdd, SheetActions, useLoadOnOpen, usePaneActions, withoutScheme } from "./pane-bits";
 
 type BankFields = Omit<BankAccount, "id" | "isDefault">;
-const EMPTY_BANK: BankFields = { currency: "", label: "", holder: "", bankName: "", bankAddress: "", iban: "", swift: "", accountNumber: "", routingCode: "", enabled: true };
+const EMPTY_BANK: BankFields = {
+  currency: "",
+  label: "",
+  holder: "",
+  bankName: "",
+  bankAddress: "",
+  iban: "",
+  swift: "",
+  accountNumber: "",
+  routingCode: "",
+  enabled: true,
+};
 const BANK_FIELDS: { key: Exclude<keyof BankFields, "currency" | "enabled">; label: string; required?: boolean }[] = [
   { key: "label", label: "Name in the app", required: true },
   { key: "holder", label: "Account holder" },
@@ -37,8 +48,13 @@ function bankDetail(b: BankAccount): string {
 
 const fieldsOf = ({ id: _id, isDefault: _default, ...fields }: BankAccount): BankFields => fields;
 
-/** Admin and Accounts (the server checks): bank accounts, one default per currency, and online payment (M:1726-1741). */
-export function PaymentMethodsPane() {
+export type PaymentTab = "bank-accounts" | "online";
+
+/**
+ * Settings › Payment methods (Admin and Accounts; the server checks): Bank accounts, one default per currency,
+ * and Online payment (M:1726-1741), a tab each.
+ */
+export function PaymentMethodsPane({ tab }: { tab: PaymentTab }) {
   const currencies = useCurrencies();
   const [banks, setBanks] = useState<BankAccount[] | null>(null);
   const [links, setLinks] = useState<PaymentLink[] | null>(null);
@@ -59,7 +75,14 @@ export function PaymentMethodsPane() {
   const { run, errorNote } = usePaneActions(load);
   useLoadOnOpen(run);
 
-  if (!banks || !links || !stripe) return <div className="pane">{errorNote}</div>;
+  if (!banks || !links || !stripe) {
+    return (
+      <div className="pane">
+        <PaneHead />
+        {errorNote}
+      </div>
+    );
+  }
 
   const addBank = (currency: string) => setEditingBank({ id: null, fields: { ...EMPTY_BANK, currency } });
   // Currencies that are on but have no account: their invoices show only online payment.
@@ -67,90 +90,119 @@ export function PaymentMethodsPane() {
 
   return (
     <div className="pane">
-      <PaneHead title="Payment methods" />
-      <p>Each bank account belongs to one currency. An invoice shows the default account for its currency, plus every online method that's on.</p>
+      <PaneHead>
+        {tab === "bank-accounts" ? (
+          <PrimaryAdd label="Add bank account" onClick={() => addBank(currencies?.default ?? "USD")} />
+        ) : (
+          <PrimaryAdd label="Add online method" onClick={() => setEditingLink("new")} />
+        )}
+      </PaneHead>
+      {tab === "bank-accounts" ? (
+        <p>Each bank account belongs to one currency. An invoice shows the default account for its currency, plus every online method that's on.</p>
+      ) : (
+        <p>Every online method that's on is shown on invoices beside the bank details.</p>
+      )}
       {errorNote}
-      <SectionTitle addLabel="Add bank account" onAdd={() => addBank(currencies?.default ?? "USD")}>
-        Bank accounts
-      </SectionTitle>
-      <div className="list gap-s" aria-label="Bank accounts">
-        {banks.map((b) => (
-          <div className="item" key={b.id}>
-            <span className={b.enabled ? "code" : "code faint"}>{b.currency}</span>
-            <span className="grow">
-              <b>{b.label}</b>
-              <span>
-                {bankDetail(b)}
-                {b.enabled ? "" : ". Off: not offered on invoices"}
-              </span>
-            </span>
-            <DefaultPick
-              group={`default-bank-${b.currency}`}
-              label={`Default for ${b.currency}`}
-              checked={b.isDefault}
-              onPick={() => void run(() => api("PATCH", `/api/billing/bank-accounts/${b.id}`, { isDefault: true }))}
-            />
-            <button className="btn quiet" type="button" aria-label={`Edit ${b.label}`} onClick={() => setEditingBank({ id: b.id, fields: fieldsOf(b) })}>
-              Edit
-            </button>
+      {tab === "bank-accounts" && (
+        <>
+          <div className="list gap-s" aria-label="Bank accounts">
+            {banks.map((b) => (
+              <div className="item" key={b.id}>
+                <span className={b.enabled ? "code" : "code faint"}>{b.currency}</span>
+                <span className="grow">
+                  <b>{b.label}</b>
+                  <span>
+                    {bankDetail(b)}
+                    {b.enabled ? "" : ". Off: not offered on invoices"}
+                  </span>
+                </span>
+                <DefaultPick
+                  group={`default-bank-${b.currency}`}
+                  label={`Default for ${b.currency}`}
+                  checked={b.isDefault}
+                  onPick={() => void run(() => api("PATCH", `/api/billing/bank-accounts/${b.id}`, { isDefault: true }))}
+                />
+                <button className="btn quiet" type="button" aria-label={`Edit ${b.label}`} onClick={() => setEditingBank({ id: b.id, fields: fieldsOf(b) })}>
+                  Edit
+                </button>
+              </div>
+            ))}
+            {withoutAccount.map((code) => (
+              <div className="item" key={code}>
+                <span className="code faint">{code}</span>
+                <span className="grow">
+                  <b className="faint" style={{ fontWeight: 500 }}>
+                    No account
+                  </b>
+                  <span>{code} invoices show only online payment</span>
+                </span>
+                <button className="btn quiet" type="button" aria-label={`Add ${code} bank account`} onClick={() => addBank(code)}>
+                  Add
+                </button>
+              </div>
+            ))}
           </div>
-        ))}
-        {withoutAccount.map((code) => (
-          <div className="item" key={code}>
-            <span className="code faint">{code}</span>
-            <span className="grow">
-              <b className="faint" style={{ fontWeight: 500 }}>
-                No account
-              </b>
-              <span>{code} invoices show only online payment</span>
-            </span>
-            <button className="btn quiet" type="button" aria-label={`Add ${code} bank account`} onClick={() => addBank(code)}>
-              Add
-            </button>
-          </div>
-        ))}
-      </div>
-      {/* Owner decision 2026-12-05: Accounts keep full access too, so the mock's "Only Admins" is reworded. */}
-      <FaintNote gap>Only Admins and Accounts can see full account numbers or change them. Changes are logged.</FaintNote>
+          {/* Owner decision 2026-12-05: Accounts keep full access too, so the mock's "Only Admins" is reworded. */}
+          <FaintNote>Only Admins and Accounts can see full account numbers or change them. Changes are logged.</FaintNote>
+        </>
+      )}
 
-      <SectionTitle addLabel="Add online method" onAdd={() => setEditingLink("new")}>
-        Online payment
-      </SectionTitle>
-      <div className="list" aria-label="Online payment">
-        <label className="item">
-          <span className="grow">
-            <b>Stripe</b>
-            <span>
-              {stripe.configured
-                ? "Card and bank debit. Paid invoices are marked paid automatically."
-                : "Not set up. Card payment needs the Stripe keys, set as Worker secrets when deploying."}
-            </span>
-          </span>
-          <span className="pill">{stripe.configured ? "Connected" : "Not connected"}</span>
-          {stripe.configured && (
-            <input type="checkbox" className="switch" checked={stripe.enabled} aria-label="Stripe" onChange={(e) => void run(() => api("PUT", "/api/billing/stripe", { enabled: e.target.checked }))} />
-          )}
-        </label>
-        {links.map((l) => (
-          <div className="item" key={l.id}>
-            <span className="grow">
-              <b>{l.name}</b>
-              <span className="num">{withoutScheme(l.url)}. Printed as a "Pay online" link; mark paid by hand.</span>
-            </span>
-            <button className="btn quiet" type="button" aria-label={`Edit ${l.name}`} onClick={() => setEditingLink(l)}>
-              Edit
-            </button>
-            <button className="btn quiet" type="button" aria-label={`Remove ${l.name}`} onClick={() => void run(() => api("DELETE", `/api/billing/payment-links/${l.id}`))}>
-              Remove
-            </button>
-            <input type="checkbox" className="switch" checked={l.enabled} aria-label={l.name} onChange={(e) => void run(() => api("PATCH", `/api/billing/payment-links/${l.id}`, { enabled: e.target.checked }))} />
+      {tab === "online" && (
+        <>
+          <div className="list" aria-label="Online payment">
+            <label className="item">
+              <span className="grow">
+                <b>Stripe</b>
+                <span>
+                  {stripe.configured
+                    ? "Card and bank debit. Paid invoices are marked paid automatically."
+                    : "Not set up. Card payment needs the Stripe keys, set as Worker secrets when deploying."}
+                </span>
+              </span>
+              <span className="pill">{stripe.configured ? "Connected" : "Not connected"}</span>
+              {stripe.configured && (
+                <input
+                  type="checkbox"
+                  className="switch"
+                  checked={stripe.enabled}
+                  aria-label="Stripe"
+                  onChange={(e) => void run(() => api("PUT", "/api/billing/stripe", { enabled: e.target.checked }))}
+                />
+              )}
+            </label>
+            {links.map((l) => (
+              <div className="item" key={l.id}>
+                <span className="grow">
+                  <b>{l.name}</b>
+                  <span className="num">{withoutScheme(l.url)}. Printed as a "Pay online" link; mark paid by hand.</span>
+                </span>
+                <button className="btn quiet" type="button" aria-label={`Edit ${l.name}`} onClick={() => setEditingLink(l)}>
+                  Edit
+                </button>
+                <button
+                  className="btn quiet"
+                  type="button"
+                  aria-label={`Remove ${l.name}`}
+                  onClick={() => void run(() => api("DELETE", `/api/billing/payment-links/${l.id}`))}
+                >
+                  Remove
+                </button>
+                <input
+                  type="checkbox"
+                  className="switch"
+                  checked={l.enabled}
+                  aria-label={l.name}
+                  onChange={(e) => void run(() => api("PATCH", `/api/billing/payment-links/${l.id}`, { enabled: e.target.checked }))}
+                />
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
-      <FaintNote>
-        Stripe keys are Worker secrets set when deploying; they're never shown or stored here. A payment link is any URL from your provider (PayPal, Razorpay,
-        Wise and others); Lite CRM can't see whether it was paid.
-      </FaintNote>
+          <FaintNote>
+            Stripe keys are Worker secrets set when deploying; they're never shown or stored here. A payment link is any URL from your provider (PayPal,
+            Razorpay, Wise and others); Lite CRM can't see whether it was paid.
+          </FaintNote>
+        </>
+      )}
 
       <BankSheet
         editing={editingBank}
@@ -158,7 +210,9 @@ export function PaymentMethodsPane() {
         onClose={() => setEditingBank(null)}
         onSave={(id, fields) =>
           // Currency is fixed once an account exists: invoices already point at it.
-          run(() => (id ? api("PATCH", `/api/billing/bank-accounts/${id}`, { ...fields, currency: undefined }) : api("POST", "/api/billing/bank-accounts", fields)))
+          run(() =>
+            id ? api("PATCH", `/api/billing/bank-accounts/${id}`, { ...fields, currency: undefined }) : api("POST", "/api/billing/bank-accounts", fields),
+          )
         }
         onRemove={(id) => void run(() => api("DELETE", `/api/billing/bank-accounts/${id}`))}
       />
@@ -166,7 +220,9 @@ export function PaymentMethodsPane() {
         target={editingLink}
         stripeConfigured={stripe.configured}
         onClose={() => setEditingLink(null)}
-        onSave={(target, body) => run(() => (target === "new" ? api("POST", "/api/billing/payment-links", body) : api("PATCH", `/api/billing/payment-links/${target.id}`, body)))}
+        onSave={(target, body) =>
+          run(() => (target === "new" ? api("POST", "/api/billing/payment-links", body) : api("PATCH", `/api/billing/payment-links/${target.id}`, body)))
+        }
       />
     </div>
   );
@@ -199,7 +255,12 @@ function BankSheet({
         <form onSubmit={submit}>
           <div className="dlg-field">
             <label htmlFor="bank-currency">Currency</label>
-            <select id="bank-currency" value={fields.currency} disabled={editing.id !== null} onChange={(e) => setFields({ ...fields, currency: e.target.value })}>
+            <select
+              id="bank-currency"
+              value={fields.currency}
+              disabled={editing.id !== null}
+              onChange={(e) => setFields({ ...fields, currency: e.target.value })}
+            >
               {[...new Set([fields.currency, ...currencies])].map((code) => (
                 <option key={code} value={code}>
                   {code}
@@ -210,7 +271,12 @@ function BankSheet({
           {BANK_FIELDS.map((f) => (
             <label className="dlg-field" key={f.key}>
               {f.label}
-              <input value={fields[f.key]} required={f.required} maxLength={f.key === "bankAddress" ? 500 : 200} onChange={(e) => setFields({ ...fields, [f.key]: e.target.value })} />
+              <input
+                value={fields[f.key]}
+                required={f.required}
+                maxLength={f.key === "bankAddress" ? 500 : 200}
+                onChange={(e) => setFields({ ...fields, [f.key]: e.target.value })}
+              />
             </label>
           ))}
           <label className="check-row" style={{ marginBottom: 14 }}>

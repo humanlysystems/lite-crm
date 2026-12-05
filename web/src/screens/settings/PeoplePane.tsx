@@ -4,7 +4,7 @@ import { api } from "../../lib/api";
 import { avatarStyle } from "../../lib/avatar";
 import { initials } from "../../lib/initials";
 import { EXTRA_ROLES, type ExtraRole, type Me, ROLE_LABEL, type Role } from "../../lib/types";
-import { ConfirmSheet, PaneHead, PrimaryAdd, SectionTitle, SheetActions, useLoadOnOpen, usePaneActions } from "./pane-bits";
+import { ConfirmSheet, PaneHead, type PaneRun, PrimaryAdd, SheetActions, useLoadOnOpen, usePaneActions } from "./pane-bits";
 
 export interface Person {
   id: string;
@@ -22,17 +22,6 @@ export interface Person {
   hasSignedIn: boolean;
 }
 
-interface Visibility {
-  ownRecordsOnly: boolean;
-  relatedRecordsOfOthers: "hidden" | "visible";
-}
-
-interface SignInRules {
-  requirePasskeyAdmins: boolean;
-  requirePasskeyEveryone: boolean;
-  withoutPasskey: { admins: number; everyone: number };
-}
-
 const ROLES: Role[] = ["admin", "manager", "sales", "accounts", "viewer"];
 /** Role descriptions as the mock words them (M:1815-1821). */
 const ROLE_HELP: Record<Role, string> = {
@@ -46,7 +35,12 @@ const ROLE_HELP: Record<Role, string> = {
 type PermissionKey = "canApproveInvoices" | "canApproveDocuments" | "canApplySeal";
 /** Granted on top of any role. `summary` is how the row's pill words it. */
 const PERMISSIONS: { key: PermissionKey; label: string; help: string; summary: string }[] = [
-  { key: "canApproveInvoices", label: "Can approve invoices", help: "Approves invoices before they're sent, when approval is on.", summary: "approves invoices" },
+  {
+    key: "canApproveInvoices",
+    label: "Can approve invoices",
+    help: "Approves invoices before they're sent, when approval is on.",
+    summary: "approves invoices",
+  },
   { key: "canApproveDocuments", label: "Can approve documents", help: "Approves documents in a signing route.", summary: "approves documents" },
   {
     key: "canApplySeal",
@@ -58,9 +52,10 @@ const PERMISSIONS: { key: PermissionKey; label: string; help: string; summary: s
 
 /** The extra roles offered next to a main role: Admin already does everything, so it gets none. */
 const extrasFor = (main: Role): ExtraRole[] => (main === "admin" ? [] : EXTRA_ROLES.filter((r) => r !== main));
-const withExtra = (extras: readonly ExtraRole[], role: ExtraRole, on: boolean): ExtraRole[] => EXTRA_ROLES.filter((r) => (r === role ? on : extras.includes(r)));
+const withExtra = (extras: readonly ExtraRole[], role: ExtraRole, on: boolean): ExtraRole[] =>
+  EXTRA_ROLES.filter((r) => (r === role ? on : extras.includes(r)));
 const capitalised = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-const personLabel = (p: Person) => p.name || p.email;
+export const personLabel = (p: Person) => p.name || p.email;
 
 /** The row's pill: "Approves invoices, applies seal", "Invited, not signed in yet", or nothing (M:1825). */
 export function personPill(p: Person): string {
@@ -75,145 +70,65 @@ function signInNote(p: Person): string {
   return p.passkeys === 1 ? "Signs in with 1 passkey" : `Signs in with ${p.passkeys} passkeys`;
 }
 
-const people = (n: number) => (n === 1 ? "1 person" : `${n} people`);
-/** "3 people have no passkey yet…" under a switch that's on, so the Admin knows who will be asked. */
-function waitingNote(on: boolean, count: number): string {
-  if (!on || count === 0) return "";
-  return ` ${people(count)} ${count === 1 ? "has" : "have"} no passkey yet and will be asked to add one before they can continue.`;
-}
+export type PeopleTab = "people" | "roles";
 
 /**
- * Admin. The mock's People: one row per person (avatar, name and email, a pill with what they may approve,
- * the role picker); everything else about a person sits in the sheet a row opens. Below: what each role does,
- * the "Sales see only records they own" switch, and (app-only, from Security) who must sign in with a passkey.
+ * Settings › People (Admin). People: one row per person (avatar, name and email, a pill with what they may
+ * approve, the role picker); everything else about a person sits in the sheet a row opens. Roles: what each
+ * role can do. Visibility and the passkey rules moved to General and Security (settings-regroup mock).
  */
-export function PeoplePane({ me }: { me: Me }) {
+export function PeoplePane({ me, tab }: { me: Me; tab: PeopleTab }) {
   const [team, setTeam] = useState<Person[] | null>(null);
-  const [visibility, setVisibility] = useState<Visibility | null>(null);
-  const [signIn, setSignIn] = useState<SignInRules | null>(null);
   const [inviting, setInviting] = useState(false);
   const [openPersonId, setOpenPersonId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const [u, g, s] = await Promise.all([
-      api<{ users: Person[] }>("GET", "/api/users"),
-      api<Visibility>("GET", "/api/settings/general"),
-      api<SignInRules>("GET", "/api/settings/sign-in"),
-    ]);
-    setTeam(u.users);
-    setVisibility({ ownRecordsOnly: g.ownRecordsOnly, relatedRecordsOfOthers: g.relatedRecordsOfOthers });
-    setSignIn(s);
+    setTeam((await api<{ users: Person[] }>("GET", "/api/users")).users);
   }, []);
   const { run, errorNote } = usePaneActions(load);
   useLoadOnOpen(run);
 
-  if (!team || !visibility || !signIn) return <div className="pane">{errorNote}</div>;
+  if (tab === "roles") {
+    return (
+      <div className="pane">
+        <PaneHead />
+        <div className="list">
+          {ROLES.map((r) => (
+            <div className="item" key={r}>
+              <span className="grow">
+                <b>{ROLE_LABEL[r]}</b>
+                <span>{ROLE_HELP[r]}</span>
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
 
-  const openPerson = team.find((p) => p.id === openPersonId) ?? null;
+  const openPerson = team?.find((p) => p.id === openPersonId) ?? null;
   const patchPerson = (id: string, body: Record<string, unknown>) => run(() => api("PATCH", `/api/users/${id}`, body));
-  const putVisibility = (patch: Partial<Visibility>) => void run(() => api("PUT", "/api/settings/general", patch));
-  const putSignIn = (patch: Partial<Pick<SignInRules, "requirePasskeyAdmins" | "requirePasskeyEveryone">>) => void run(() => api("PUT", "/api/settings/sign-in", patch));
 
   return (
     <div className="pane">
-      <PaneHead title="People">
+      <PaneHead>
         <PrimaryAdd label="Invite person" onClick={() => setInviting(true)} />
       </PaneHead>
       <p>Only people on this list can sign in. Roles set what they can do; permissions add approvals and the seal to any role.</p>
       {errorNote}
-      <div className="list">
-        {team.map((p) => (
-          <PersonRow key={p.id} person={p} isMe={p.id === me.user.id} onOpen={() => setOpenPersonId(p.id)} onRole={(role) => void patchPerson(p.id, { role })} />
-        ))}
-      </div>
-
-      <p className="section-title" style={{ marginTop: 22 }}>
-        What each role can do
-      </p>
-      <div className="list">
-        {ROLES.map((r) => (
-          <div className="item" key={r}>
-            <span className="grow">
-              <b>{ROLE_LABEL[r]}</b>
-              <span>{ROLE_HELP[r]}</span>
-            </span>
-          </div>
-        ))}
-      </div>
-
-      <div className="list gap" style={{ marginTop: 22 }}>
-        <label className="item">
-          <span className="grow">
-            <b>Sales see only records they own</b>
-            <span>Off: everyone with access sees all leads and deals. Managers always see everything.</span>
-          </span>
-          <input
-            type="checkbox"
-            className="switch"
-            checked={visibility.ownRecordsOnly}
-            aria-label="Sales see only records they own"
-            onChange={(e) => putVisibility({ ownRecordsOnly: e.target.checked })}
-          />
-        </label>
-        {/* App-only: when it's on, whether a rep's own pages show other reps' linked records. */}
-        {visibility.ownRecordsOnly && (
-          <div className="item">
-            <span className="grow">
-              <b>Other reps' records on a rep's own pages</b>
-              <span>Hidden leaves them out. Visible shows them, but the rep still can't open or change them.</span>
-            </span>
-            <select
-              className="inline"
-              aria-label="Other reps' records on a rep's own pages"
-              value={visibility.relatedRecordsOfOthers}
-              onChange={(e) => putVisibility({ relatedRecordsOfOthers: e.target.value as Visibility["relatedRecordsOfOthers"] })}
-            >
-              <option value="hidden">Hidden</option>
-              <option value="visible">Visible</option>
-            </select>
-          </div>
-        )}
-      </div>
-
-      {/* App-only (from Security): the mock has no passkey policy. */}
-      <SectionTitle>Signing in</SectionTitle>
-      <div className="list">
-        <label className="item">
-          <span className="grow">
-            <b>Require a passkey for Admins</b>
-            <span>
-              Admins sign in with a passkey only, never an emailed link, so a hijacked mailbox can't take over the workspace.
-              {signIn.requirePasskeyEveryone ? " On while a passkey is required for everyone." : ""}
-              {waitingNote(signIn.requirePasskeyAdmins && !signIn.requirePasskeyEveryone, signIn.withoutPasskey.admins)}
-            </span>
-          </span>
-          <input
-            type="checkbox"
-            className="switch"
-            checked={signIn.requirePasskeyAdmins}
-            disabled={signIn.requirePasskeyEveryone}
-            aria-label="Require a passkey for Admins"
-            onChange={(e) => putSignIn({ requirePasskeyAdmins: e.target.checked })}
-          />
-        </label>
-        <label className="item">
-          <span className="grow">
-            <b>Require a passkey for everyone</b>
-            <span>
-              Someone without one yet, such as a new invitee, signs in once by link and adds one. If someone loses their device, reset their passkeys from
-              their row.
-              {waitingNote(signIn.requirePasskeyEveryone, signIn.withoutPasskey.everyone)}
-            </span>
-          </span>
-          <input
-            type="checkbox"
-            className="switch"
-            checked={signIn.requirePasskeyEveryone}
-            aria-label="Require a passkey for everyone"
-            onChange={(e) => putSignIn({ requirePasskeyEveryone: e.target.checked })}
-          />
-        </label>
-      </div>
+      {team && (
+        <div className="list">
+          {team.map((p) => (
+            <PersonRow
+              key={p.id}
+              person={p}
+              isMe={p.id === me.user.id}
+              onOpen={() => setOpenPersonId(p.id)}
+              onRole={(role) => void patchPerson(p.id, { role })}
+            />
+          ))}
+        </div>
+      )}
 
       <InviteSheet open={inviting} onClose={() => setInviting(false)} onInvite={(invite) => run(() => api("POST", "/api/users", invite))} />
       <PersonSheet person={openPerson} isMe={openPerson?.id === me.user.id} onClose={() => setOpenPersonId(null)} patch={patchPerson} run={run} />
@@ -238,7 +153,13 @@ function PersonRow({ person, isMe, onOpen, onRole }: { person: Person; isMe: boo
       </button>
       {pill && <span className="pill hide-m">{pill}</span>}
       {/* Your own role is changed by another Admin; the server refuses it too. */}
-      <select className="inline" aria-label={`Role for ${personLabel(person)}`} value={person.role} disabled={isMe} onChange={(e) => onRole(e.target.value as Role)}>
+      <select
+        className="inline"
+        aria-label={`Role for ${personLabel(person)}`}
+        value={person.role}
+        disabled={isMe}
+        onChange={(e) => onRole(e.target.value as Role)}
+      >
         {ROLES.map((r) => (
           <option key={r} value={r}>
             {ROLE_LABEL[r]}
@@ -294,7 +215,11 @@ function InviteSheet({ open, onClose, onInvite }: { open: boolean; onClose: () =
             <legend>Also works as</legend>
             {extrasFor(invite.role).map((r) => (
               <label key={r} className="check-row">
-                <input type="checkbox" checked={invite.extraRoles.includes(r)} onChange={(e) => setInvite({ ...invite, extraRoles: withExtra(invite.extraRoles, r, e.target.checked) })} />
+                <input
+                  type="checkbox"
+                  checked={invite.extraRoles.includes(r)}
+                  onChange={(e) => setInvite({ ...invite, extraRoles: withExtra(invite.extraRoles, r, e.target.checked) })}
+                />
                 {ROLE_LABEL[r]}
               </label>
             ))}
@@ -318,7 +243,7 @@ function PersonSheet({
   isMe: boolean;
   onClose: () => void;
   patch: (id: string, body: Record<string, unknown>) => Promise<boolean>;
-  run: (action: () => Promise<unknown>) => Promise<boolean>;
+  run: PaneRun;
 }) {
   const [confirming, setConfirming] = useState<"deactivate" | "reset" | null>(null);
   if (!person) return null;
@@ -427,7 +352,13 @@ function AccessEditor({ person, isMe, patch }: { person: Person; isMe: boolean; 
               <b>{perm.label}</b>
               <span>{perm.help}</span>
             </span>
-            <input type="checkbox" className="switch" aria-label={perm.label} checked={person[perm.key] === 1} onChange={(e) => patch({ [perm.key]: e.target.checked })} />
+            <input
+              type="checkbox"
+              className="switch"
+              aria-label={perm.label}
+              checked={person[perm.key] === 1}
+              onChange={(e) => patch({ [perm.key]: e.target.checked })}
+            />
           </label>
         ))}
       </div>

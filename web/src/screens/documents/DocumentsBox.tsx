@@ -82,7 +82,7 @@ export function SendDocumentSheet({ open, subjectType, subjectId, onClose }: { o
       {/* The mock's sheet (M:1350-1353) around its Settings list rows (M:338-343): pick a row, then Cancel or
           the primary action at the right. */}
       <form onSubmit={create}>
-        {templates && templates.length === 0 && <p className="muted">No templates yet. Add one under Settings, Documents.</p>}
+        {templates && templates.length === 0 && <p className="muted">No templates yet. Add one under Settings, Document templates.</p>}
         <div className="list pick-list" role="radiogroup" aria-label="Templates">
           {(templates ?? []).map((t) => (
             <label className={chosenId === t.id ? "item selected" : "item"} key={t.id}>

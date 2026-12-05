@@ -1,13 +1,14 @@
 import { browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { ErrorNote } from "../../components/ErrorNote";
-import { Icon } from "../../components/Icon";
+import { useSaveTracker } from "../../components/SaveStatus";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
 import { addPasskey } from "../../lib/passkey";
 import { signOutAndGoToSignIn } from "../../lib/sign-out";
 import { type Me, rolesLabel } from "../../lib/types";
+import { PaneHead, PrimaryAdd } from "./pane-bits";
 
 interface Passkey {
   id: string;
@@ -18,12 +19,16 @@ interface Passkey {
 
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 
-export function ProfilePane({ me }: { me: Me }) {
+export type ProfileTab = "profile" | "passkeys" | "sessions";
+
+/** Settings › Your profile (everyone), pinned under the rail: Profile, Passkeys and Sessions, a tab each. */
+export function ProfilePane({ me, tab }: { me: Me; tab: ProfileTab }) {
   const [passkeys, setPasskeys] = useState<Passkey[] | null>(null);
   const [error, setError] = useState("");
   const [renaming, setRenaming] = useState<Passkey | null>(null);
   const [newName, setNewName] = useState("");
   const [removing, setRemoving] = useState<Passkey | null>(null);
+  const { track } = useSaveTracker();
 
   const load = useCallback(async () => {
     try {
@@ -37,10 +42,11 @@ export function ProfilePane({ me }: { me: Me }) {
     void load();
   }, [load]);
 
-  async function run(action: () => Promise<unknown>) {
+  /** `saves`: a rename or removal shows Saving… / Saved; adding a passkey is a browser prompt, not a save. */
+  async function run(action: () => Promise<unknown>, saves = true) {
     setError("");
     try {
-      await action();
+      await (saves ? track(action()) : action());
       await load();
     } catch (e) {
       setError(errorMessage(e));
@@ -56,84 +62,83 @@ export function ProfilePane({ me }: { me: Me }) {
 
   return (
     <div className="pane">
-      <div className="pane-head">
-        <h3>Your profile</h3>
-      </div>
-      <p>
-        {me.user.name || me.user.email}, {me.user.email}. Role: {rolesLabel(me.user.roles)}.
-      </p>
+      <PaneHead>
+        {tab === "passkeys" && browserSupportsWebAuthn() && <PrimaryAdd label="Add passkey" onClick={() => void run(() => addPasskey("Passkey"), false)} />}
+      </PaneHead>
+      {tab === "profile" && (
+        <>
+          <p>
+            {me.user.name || me.user.email}, {me.user.email}. Role: {rolesLabel(me.user.roles)}.
+          </p>
+          <ProfileRows me={me} />
+        </>
+      )}
 
-      <ViewCurrency me={me} />
-      <NotifyEmail me={me} />
+      {tab === "passkeys" && (
+        <>
+          <p>Sign in with a touch or a glance instead of an emailed link. Each device you add is listed here.</p>
+          <div className="list gap-s">
+            {passkeys?.length === 0 && (
+              <div className="item">
+                <span className="grow">
+                  <span>No passkeys yet. You sign in with an email link.</span>
+                </span>
+              </div>
+            )}
+            {passkeys?.map((p) => (
+              <div className="item" key={p.id}>
+                <span className="grow">
+                  <b>{p.name}</b>
+                  <span>
+                    Added {day(p.created_at)}
+                    {p.last_used_at ? `, last used ${day(p.last_used_at)}` : ", not used yet"}
+                  </span>
+                </span>
+                <span className="row-actions">
+                  <button
+                    className="btn quiet"
+                    type="button"
+                    aria-label={`Rename ${p.name}`}
+                    onClick={() => {
+                      setNewName(p.name);
+                      setRenaming(p);
+                    }}
+                  >
+                    Rename
+                  </button>
+                  <button className="btn quiet" type="button" aria-label={`Remove ${p.name}`} onClick={() => setRemoving(p)}>
+                    Remove
+                  </button>
+                </span>
+              </div>
+            ))}
+          </div>
+          <ErrorNote message={error} />
+        </>
+      )}
 
-      <p className="section-title">
-        Passkeys<span className="grow" />
-        {browserSupportsWebAuthn() && (
-          <button className="btn quiet" type="button" onClick={() => void run(() => addPasskey("Passkey"))}>
-            <Icon name="plus" />
-            Add passkey
-          </button>
-        )}
-      </p>
-      <div className="list gap">
-        {passkeys?.length === 0 && (
+      {tab === "sessions" && (
+        <div className="list">
           <div className="item">
             <span className="grow">
-              <span>No passkeys yet. You sign in with an email link.</span>
+              <b>Sign out</b>
+              <span>Ends the session in this browser.</span>
             </span>
+            <button className="btn" type="button" onClick={() => void signOutAndGoToSignIn(false)}>
+              Sign out
+            </button>
           </div>
-        )}
-        {passkeys?.map((p) => (
-          <div className="item" key={p.id}>
+          <div className="item">
             <span className="grow">
-              <b>{p.name}</b>
-              <span>
-                Added {day(p.created_at)}
-                {p.last_used_at ? `, last used ${day(p.last_used_at)}` : ", not used yet"}
-              </span>
+              <b>Sign out everywhere</b>
+              <span>Ends every session on every device, including this one.</span>
             </span>
-            <span className="row-actions">
-              <button
-                className="btn quiet"
-                type="button"
-                aria-label={`Rename ${p.name}`}
-                onClick={() => {
-                  setNewName(p.name);
-                  setRenaming(p);
-                }}
-              >
-                Rename
-              </button>
-              <button className="btn quiet" type="button" aria-label={`Remove ${p.name}`} onClick={() => setRemoving(p)}>
-                Remove
-              </button>
-            </span>
+            <button className="btn" type="button" onClick={() => void signOutAndGoToSignIn(true)}>
+              Sign out everywhere
+            </button>
           </div>
-        ))}
-      </div>
-      <ErrorNote message={error} />
-
-      <p className="section-title">Sessions</p>
-      <div className="list gap">
-        <div className="item">
-          <span className="grow">
-            <b>Sign out</b>
-            <span>Ends the session in this browser.</span>
-          </span>
-          <button className="btn" type="button" onClick={() => void signOutAndGoToSignIn(false)}>
-            Sign out
-          </button>
         </div>
-        <div className="item">
-          <span className="grow">
-            <b>Sign out everywhere</b>
-            <span>Ends every session on every device, including this one.</span>
-          </span>
-          <button className="btn" type="button" onClick={() => void signOutAndGoToSignIn(true)}>
-            Sign out everywhere
-          </button>
-        </div>
-      </div>
+      )}
 
       <Sheet open={renaming !== null} title="Rename passkey" onClose={() => setRenaming(null)}>
         <form onSubmit={saveName}>
@@ -179,45 +184,17 @@ export function ProfilePane({ me }: { me: Me }) {
   );
 }
 
-/** Which currency the pipeline totals show first. Following the default means a later default change applies. */
-function ViewCurrency({ me }: { me: Me }) {
-  const [own, setOwn] = useState(me.ownViewCurrency);
+/** The Profile tab's list: view currency (when there is a choice) and the work emails switch. */
+function ProfileRows({ me }: { me: Me }) {
   const [error, setError] = useState("");
-  const { enabled, default: orgDefault } = me.currencies;
-  if (enabled.length < 2 && own === null) return null;
-
-  async function choose(value: string) {
-    const currency = value === "" ? null : value;
-    setError("");
-    try {
-      await api("PUT", "/api/me/view-currency", { currency });
-      setOwn(currency);
-    } catch (e) {
-      setError(errorMessage(e));
-    }
-  }
-
   return (
     <>
-      <p className="section-title">View currency</p>
-      <div className="list gap">
-        <div className="item">
-          <span className="grow">
-            <b>Show pipeline totals in</b>
-            <span>Deals keep their own currency. Nothing is converted.</span>
-          </span>
-          <select className="inline" aria-label="View currency" value={own ?? ""} onChange={(e) => void choose(e.target.value)}>
-            <option value="">Company default ({orgDefault})</option>
-            {enabled.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-        </div>
+      <div className="list">
+        <ViewCurrency me={me} onError={setError} />
+        <NotifyEmail me={me} onError={setError} />
       </div>
       {error && (
-        <p className="err" role="alert">
+        <p className="err" role="alert" style={{ marginTop: 10 }}>
           {error}
         </p>
       )}
@@ -225,39 +202,65 @@ function ViewCurrency({ me }: { me: Me }) {
   );
 }
 
-/** "New lead" and "Due now" emails. Saves at once, like the other switches. */
-function NotifyEmail({ me }: { me: Me }) {
-  const [on, setOn] = useState(me.notifyEmail);
-  const [error, setError] = useState("");
+/** Which currency the pipeline totals show first. Following the default means a later default change applies. */
+function ViewCurrency({ me, onError }: { me: Me; onError: (message: string) => void }) {
+  const [own, setOwn] = useState(me.ownViewCurrency);
+  const { track } = useSaveTracker();
+  const { enabled, default: orgDefault } = me.currencies;
+  if (enabled.length < 2 && own === null) return null;
 
-  async function toggle(next: boolean) {
-    setError("");
-    setOn(next);
+  async function choose(value: string) {
+    const currency = value === "" ? null : value;
+    onError("");
     try {
-      await api("PUT", "/api/me/notify-email", { on: next });
+      await track(api("PUT", "/api/me/view-currency", { currency }));
+      setOwn(currency);
     } catch (e) {
-      setOn(!next);
-      setError(errorMessage(e));
+      onError(errorMessage(e));
     }
   }
 
   return (
-    <>
-      <p className="section-title">Email</p>
-      <div className="list gap">
-        <div className="item">
-          <span className="grow">
-            <b>Email me about my work</b>
-            <span>When a lead is given to you, and when one of your tasks falls due.</span>
-          </span>
-          <input type="checkbox" className="switch" checked={on} aria-label="Email me about my work" onChange={(e) => void toggle(e.target.checked)} />
-        </div>
-      </div>
-      {error && (
-        <p className="err" role="alert">
-          {error}
-        </p>
-      )}
-    </>
+    <div className="item">
+      <span className="grow">
+        <b>Show pipeline totals in</b>
+        <span>Deals keep their own currency. Nothing is converted.</span>
+      </span>
+      <select className="inline" aria-label="View currency" value={own ?? ""} onChange={(e) => void choose(e.target.value)}>
+        <option value="">Company default ({orgDefault})</option>
+        {enabled.map((c) => (
+          <option key={c} value={c}>
+            {c}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+/** "New lead" and "Due now" emails. Saves at once, like the other switches. */
+function NotifyEmail({ me, onError }: { me: Me; onError: (message: string) => void }) {
+  const [on, setOn] = useState(me.notifyEmail);
+  const { track } = useSaveTracker();
+
+  async function toggle(next: boolean) {
+    onError("");
+    setOn(next);
+    try {
+      await track(api("PUT", "/api/me/notify-email", { on: next }));
+    } catch (e) {
+      setOn(!next);
+      onError(errorMessage(e));
+    }
+  }
+
+  return (
+    <div className="item">
+      <span className="grow">
+        <b>Email me about my work</b>
+        <span>When a lead is given to you, and when one of your tasks falls due.</span>
+      </span>
+      <input type="checkbox" className="switch" checked={on} aria-label="Email me about my work" onChange={(e) => void toggle(e.target.checked)} />
+    </div>
   );
 }

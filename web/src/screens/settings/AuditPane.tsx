@@ -3,6 +3,7 @@ import { api } from "../../lib/api";
 import { personLabel, usePeople } from "../../lib/directory";
 import { errorMessage } from "../../lib/errors";
 import { longWhen } from "../../lib/format";
+import { PaneHead } from "./pane-bits";
 
 interface Entry {
   id: string;
@@ -81,10 +82,8 @@ export function AuditPane() {
 
   return (
     <div className="pane">
-      <div className="pane-head">
-        <h3>Audit log</h3>
-      </div>
-      <p>Sign-ins, changes to records and settings, imports and exports. Kept for as long as the CRM runs.</p>
+      <PaneHead title="Audit log" />
+      <p>Every sign-in, setting change and record change, newest first. Kept for as long as the CRM runs.</p>
       <div className="row-actions" style={{ marginBottom: 14 }}>
         <select className="inline" aria-label="Kind of change" value={kind} onChange={(e) => setKind(e.target.value)}>
           <option value="">Every kind of change</option>

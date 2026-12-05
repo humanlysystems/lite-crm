@@ -4,16 +4,24 @@ import { api } from "../../lib/api";
 import { type CurrencySettings, forgetDealSettings } from "../../lib/deals";
 import { DefaultPick, FaintNote, PaneHead, PrimaryAdd, SheetActions, useLoadOnOpen, usePaneActions } from "./pane-bits";
 
-// The few currencies offered as rows while off, as in the mock. Any other ISO 4217 code comes in through
-// "Add currency".
+// The few currencies offered as rows while off, in the mock's order and with its names (M:1837). Any other
+// ISO 4217 code comes in through "Add currency" and is named by the browser.
 const LIKELY = ["AED", "USD", "EUR", "GBP", "INR", "SAR"];
+const MOCK_NAMES: Record<string, string> = {
+  AED: "UAE dirham",
+  USD: "US dollar",
+  EUR: "Euro",
+  GBP: "Pound sterling",
+  INR: "Indian rupee",
+  SAR: "Saudi riyal",
+};
 
-const displayNames = typeof Intl.DisplayNames === "function" ? new Intl.DisplayNames(undefined, { type: "currency" }) : null;
-const currencyName = (code: string) => displayNames?.of(code) ?? code;
+const displayNames = typeof Intl.DisplayNames === "function" ? new Intl.DisplayNames("en", { type: "currency" }) : null;
+const currencyName = (code: string) => MOCK_NAMES[code] ?? displayNames?.of(code) ?? code;
 
 const openDealsText = (n: number | undefined) => (n ? `${n} open ${n === 1 ? "deal" : "deals"}` : "No deals yet");
 
-/** Admin: which currencies deals can use, and the default. Each switch saves at once, like the mock. */
+/** Settings › General › Currencies (Admin): which currencies deals can use, and the default. Each switch saves at once. */
 export function CurrenciesPane() {
   const [settings, setSettings] = useState<CurrencySettings | null>(null);
   const [adding, setAdding] = useState(false);
@@ -22,7 +30,14 @@ export function CurrenciesPane() {
   const { run, errorNote, setError } = usePaneActions(load);
   useLoadOnOpen(run);
 
-  if (!settings) return <div className="pane">{errorNote}</div>;
+  if (!settings) {
+    return (
+      <div className="pane">
+        <PaneHead />
+        {errorNote}
+      </div>
+    );
+  }
 
   const save = (enabled: string[], defaultCode: string) =>
     run(async () => {
@@ -36,12 +51,12 @@ export function CurrenciesPane() {
     void save(enabled, enabled.includes(settings.default) ? settings.default : enabled[0]!);
   };
 
-  // Enabled first (default on top), then the likely ones that are off.
-  const rows = [settings.default, ...settings.enabled.filter((c) => c !== settings.default), ...LIKELY.filter((c) => !settings.enabled.includes(c))];
+  // A fixed order, as the mock: the likely ones first, then any other enabled code. Picking a default never moves a row.
+  const rows = [...LIKELY, ...settings.enabled.filter((c) => !LIKELY.includes(c)).sort()];
 
   return (
     <div className="pane">
-      <PaneHead title="Currencies">
+      <PaneHead>
         <PrimaryAdd label="Add currency" onClick={() => setAdding(true)} />
       </PaneHead>
       <p>
@@ -66,8 +81,8 @@ export function CurrenciesPane() {
         })}
       </div>
       <FaintNote>
-        A currency that open deals use can't be turned off until those deals change currency or close. Each person can choose their own view currency in
-        their profile.
+        A currency that open deals use can't be turned off until those deals change currency or close. Each person can choose their own view currency in their
+        profile.
       </FaintNote>
       <AddCurrencySheet
         open={adding}

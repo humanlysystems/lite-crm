@@ -3,6 +3,7 @@ import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
 import { type IntakeForm, type Site, leadsThisMonthText, plural } from "../../lib/intake";
+import { navigate } from "../../lib/router";
 import { CopyButton, DefaultOwnerField } from "./intake-bits";
 import { ConfirmSheet, EmptyRow, PaneHead, PrimaryAdd, SectionTitle } from "./pane-bits";
 import { SnippetCode } from "./SnippetCode";
@@ -19,7 +20,10 @@ function htmlSnippet(form: IntakeForm, turnstileKey: string | null): string {
     `  <!-- Leave empty: catches bots that fill every field -->`,
     `  <input name="_hp" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px">`,
     ...(turnstileKey
-      ? [`  <div class="cf-turnstile" data-sitekey="${turnstileKey}"></div>`, `  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>`]
+      ? [
+          `  <div class="cf-turnstile" data-sitekey="${turnstileKey}"></div>`,
+          `  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>`,
+        ]
       : []),
     `  <button>Send</button>`,
     `</form>`,
@@ -40,8 +44,13 @@ const apiSnippet = (site: Site, form: IntakeForm) =>
     `  -d '${JSON.stringify({ name: "Ada Lovelace", email: "ada@example.com", site: site.name, form: form.name }).replaceAll("'", "'\\''")}'`,
   ].join("\n");
 
-/** Admin: websites, their forms, and the code to connect each form (mock: "Websites and forms"). */
-export function SitesPane() {
+export type SitesTab = "websites" | "forms";
+
+/**
+ * Settings › Websites and forms (Admin). Websites: the sites leads come from. Forms: one site's forms and the
+ * code to connect each. The page keeps the chosen website while you switch tabs.
+ */
+export function SitesPane({ tab }: { tab: SitesTab }) {
   const [sites, setSites] = useState<Site[] | null>(null);
   const [turnstileKey, setTurnstileKey] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
@@ -78,23 +87,29 @@ export function SitesPane() {
 
   return (
     <div className="pane">
-      <PaneHead title="Websites and forms">
-        <PrimaryAdd label="Add website" onClick={() => setEditingSite("new")} />
-      </PaneHead>
-      <p>Add any website, then connect a form. Leads arrive with the page, campaign and referrer they came from.</p>
+      <PaneHead>{tab === "websites" && <PrimaryAdd label="Add website" onClick={() => setEditingSite("new")} />}</PaneHead>
+      {tab === "websites" && <p>Add any website, then connect a form. Leads arrive with the page, campaign and referrer they came from.</p>}
       {error && (
         <p className="err" role="alert">
           {error}
         </p>
       )}
-      {sites && (
-        <div className="list gap" role="list" aria-label="Websites">
+      {tab === "websites" && sites && (
+        <div className="list" role="list" aria-label="Websites">
           {sites.length === 0 && <EmptyRow>No websites yet. Leads can still come in by API, webhook or email.</EmptyRow>}
           {sites.map((s) => (
             // The mock's website rows carry no selected shade (M:1314-1317); the Forms title below names the site.
             <div key={s.id} role="listitem" className="item">
-              {/* App-only: with more than one website, choosing a row shows its forms below. */}
-              <button className="grow row-open" type="button" aria-current={s.id === selected ? "true" : undefined} onClick={() => setSelected(s.id)}>
+              {/* App-only: choosing a row opens its forms on the Forms tab. */}
+              <button
+                className="grow row-open"
+                type="button"
+                aria-current={s.id === selected ? "true" : undefined}
+                onClick={() => {
+                  setSelected(s.id);
+                  navigate("/settings/sites/forms");
+                }}
+              >
                 <b>{s.name}</b>
                 <span>
                   {plural(s.forms.length, "form")}, {leadsThisMonthText(s.leadsThisMonth)}
@@ -109,9 +124,16 @@ export function SitesPane() {
         </div>
       )}
 
-      {site && (
+      {tab === "forms" && sites?.length === 0 && (
+        <div className="list">
+          <EmptyRow>No websites yet. Add one on Websites, then connect a form here.</EmptyRow>
+        </div>
+      )}
+      {tab === "forms" && site && sites && (
         <SiteDetail
           site={site}
+          sites={sites}
+          onPickSite={setSelected}
           turnstileKey={site.turnstile ? turnstileKey : null}
           onAddForm={() => setEditingForm({ site })}
           onEditForm={(form) => setEditingForm({ site, form })}
@@ -136,6 +158,9 @@ export function SitesPane() {
 
 interface SiteDetailProps {
   site: Site;
+  /** Every website, for the picker shown when there is more than one. */
+  sites: Site[];
+  onPickSite: (id: string) => void;
   turnstileKey: string | null;
   onAddForm: () => void;
   onEditForm: (form: IntakeForm) => void;
@@ -143,7 +168,7 @@ interface SiteDetailProps {
   onTest: (form: IntakeForm) => Promise<void>;
 }
 
-function SiteDetail({ site, turnstileKey, onAddForm, onEditForm, onArchiveForm, onTest }: SiteDetailProps) {
+function SiteDetail({ site, sites, onPickSite, turnstileKey, onAddForm, onEditForm, onArchiveForm, onTest }: SiteDetailProps) {
   const [formId, setFormId] = useState<string | null>(null);
   const [snippet, setSnippet] = useState<Snippet>("html");
   const [tested, setTested] = useState("");
@@ -154,7 +179,19 @@ function SiteDetail({ site, turnstileKey, onAddForm, onEditForm, onArchiveForm, 
   return (
     <section aria-label={`${site.name} forms`}>
       <SectionTitle addLabel="Add form" onAdd={onAddForm}>
-        Forms on {site.name}
+        Forms on{" "}
+        {sites.length > 1 ? (
+          // App-only: with more than one website, the forms shown are the picked site's.
+          <select className="inline site-pick" aria-label="Website" value={site.id} onChange={(e) => onPickSite(e.target.value)}>
+            {sites.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        ) : (
+          site.name
+        )}
       </SectionTitle>
       <p className="muted" style={{ margin: "0 0 10px" }}>
         Accepts submissions from {site.allowedOrigins.join(", ") || "no address yet: edit the website to add one"}.
@@ -202,11 +239,7 @@ function SiteDetail({ site, turnstileKey, onAddForm, onEditForm, onArchiveForm, 
           </pre>
           <div className="row-actions" style={{ marginTop: 12 }}>
             <CopyButton text={code} label="Copy code" />
-            <button
-              className="btn quiet"
-              type="button"
-              onClick={() => void onTest(form).then(() => setTested(`A test lead from ${form.name} is in Leads.`))}
-            >
+            <button className="btn quiet" type="button" onClick={() => void onTest(form).then(() => setTested(`A test lead from ${form.name} is in Leads.`))}>
               Send a test lead
             </button>
           </div>

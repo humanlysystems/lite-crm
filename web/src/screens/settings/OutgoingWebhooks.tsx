@@ -1,5 +1,6 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { ErrorNote } from "../../components/ErrorNote";
+import { useSaveTracker } from "../../components/SaveStatus";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
@@ -14,7 +15,7 @@ import {
   shortUrl,
 } from "../../lib/webhooks";
 import { ShowOnce } from "./intake-bits";
-import { ConfirmSheet, EmptyRow, SectionTitle } from "./pane-bits";
+import { ConfirmSheet, EmptyRow, PaneHead, PrimaryAdd } from "./pane-bits";
 
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
@@ -27,12 +28,13 @@ function eventsSummary(events: WebhookEvent[]) {
   return events.map((e) => EVENT_LABEL[e]).join(", ");
 }
 
-/** Admin: webhooks this CRM sends when leads and deals change (design §5). */
+/** Settings › Webhooks › Outgoing (Admin): webhooks this CRM sends when leads and deals change (design §5). */
 export function OutgoingWebhooks() {
   const [webhooks, setWebhooks] = useState<OutgoingWebhook[] | null>(null);
   const [creating, setCreating] = useState(false);
   const [open, setOpen] = useState<OutgoingWebhook | null>(null);
   const [error, setError] = useState("");
+  const { track } = useSaveTracker();
 
   const reload = useCallback(async () => {
     try {
@@ -51,7 +53,7 @@ export function OutgoingWebhooks() {
   async function setActive(webhook: OutgoingWebhook, active: boolean) {
     setError("");
     try {
-      await api("PATCH", `/api/webhooks/${webhook.id}`, { active });
+      await track(api("PATCH", `/api/webhooks/${webhook.id}`, { active }));
       await reload();
     } catch (e) {
       setError(errorMessage(e));
@@ -60,9 +62,12 @@ export function OutgoingWebhooks() {
 
   return (
     <>
-      <SectionTitle addLabel="Add outgoing webhook" onAdd={() => setCreating(true)}>
-        Outgoing
-      </SectionTitle>
+      <PaneHead>
+        <PrimaryAdd label="Add outgoing webhook" onClick={() => setCreating(true)} />
+      </PaneHead>
+      <p>
+        Outgoing webhooks tell another system when a lead comes in or a deal moves. Each has its own secret, so you can turn one off without touching the rest.
+      </p>
       {error && (
         <p className="err" role="alert">
           {error}
@@ -76,8 +81,7 @@ export function OutgoingWebhooks() {
               <span className="grow">
                 <b>{shortUrl(w.url)}</b>
                 <span>
-                  {eventsSummary(w.events)}.{" "}
-                  {w.failed > 0 ? `${w.failed} failed.` : w.lastSentAt ? `Last sent ${when(w.lastSentAt)}.` : "Nothing sent yet."}
+                  {eventsSummary(w.events)}. {w.failed > 0 ? `${w.failed} failed.` : w.lastSentAt ? `Last sent ${when(w.lastSentAt)}.` : "Nothing sent yet."}
                 </span>
               </span>
               <button className="btn quiet" type="button" aria-label={`Deliveries for ${shortUrl(w.url)}`} onClick={() => setOpen(w)}>
@@ -246,11 +250,7 @@ function DeliveriesSheet({ webhook, onClose, onChanged }: { webhook: OutgoingWeb
             <button className="btn" type="button" disabled={!webhook.active} onClick={() => void run(() => api("POST", `/api/webhooks/${webhook.id}/test`))}>
               Send test event
             </button>
-            <button
-              className="btn"
-              type="button"
-              onClick={() => setConfirming("rotate")}
-            >
+            <button className="btn" type="button" onClick={() => setConfirming("rotate")}>
               Rotate secret
             </button>
             <button className="btn quiet" type="button" onClick={() => setConfirming("remove")}>

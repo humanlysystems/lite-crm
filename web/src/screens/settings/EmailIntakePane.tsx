@@ -35,7 +35,7 @@ export function EmailIntakePane() {
 
   return (
     <div className="pane">
-      <PaneHead title="Email to lead">
+      <PaneHead>
         <PrimaryAdd label="Add address" onClick={() => setAdding(true)} />
       </PaneHead>
       <p>
