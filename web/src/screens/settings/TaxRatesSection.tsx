@@ -2,7 +2,7 @@ import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { type TaxRate, printsAs, rateLabel, taxPartsOf } from "../../lib/invoices";
-import { DefaultPick, FaintNote, PaneHead, type PaneRun, PrimaryAdd, SheetActions } from "./pane-bits";
+import { DefaultPick, FaintNote, PaneHead, type PaneRun, SectionTitle, SheetActions } from "./pane-bits";
 
 /** Mirrors TAX_PRESETS in src/invoices/tax-presets.ts (labels only; the server writes the rates). */
 const PRESETS = [
@@ -66,10 +66,12 @@ export function TaxRatesSection({
 
   return (
     <>
-      <PaneHead>
-        <PrimaryAdd label="Add rate" onClick={() => setEditing(draftFor(null))} />
-      </PaneHead>
+      <PaneHead />
       {errorNote}
+      {/* A:1882: the section heading carries a quiet Add rate, not a primary button in the page head. */}
+      <SectionTitle addLabel="Add rate" onAdd={() => setEditing(draftFor(null))}>
+        Tax rates
+      </SectionTitle>
       <div className="list gap-xs">
         <div className="item">
           <span className="grow">
