@@ -177,10 +177,11 @@ export async function approveInvoice(env: Env, invoiceId: string, actor: { id: s
   const route = await loadRoute(env.DB, invoiceId);
   const row = await actionableRow(env.DB, invoice, route, actor.id);
   if (!row) throw new AppError(403, "not_your_step", "This invoice isn't waiting for your approval.");
-  const completesRoute = currentStep(route.map((r) => (r.id === row.id ? { ...r, status: "approved" as const } : r))) === null;
-  // Checked before the approval is recorded: a refusal after it would leave the route done but the invoice
-  // stuck awaiting approval with nobody able to act on it.
-  if (completesRoute) await assertReadyToSend(env, invoice, invoice.submitted_by ?? actor.id);
+  // The readiness check runs for every approval in the route's last step, not only the one that looks like it
+  // completes the route: two approvers of the same last step can both read the route before either writes, both
+  // see the other still waiting, and both record. Checking each of them means a refusal is met before anyone's
+  // approval is stored, while the step can still be approved later or returned.
+  if (isInLastStep(route, row)) await assertReadyToSend(env, invoice, invoice.submitted_by ?? actor.id);
   const now = nowIso();
   const update = await env.DB.prepare("UPDATE route_recipients SET status = 'approved', acted_by = ?, note = ?, acted_at = ? WHERE id = ? AND status = 'waiting'")
     .bind(actor.id, note, now, row.id)
@@ -196,13 +197,56 @@ export async function approveInvoice(env: Env, invoiceId: string, actor: { id: s
     return loadInvoice(env.DB, invoiceId);
   }
   const [fresh, role] = await Promise.all([loadInvoice(env.DB, invoiceId), mainRoleLabel(env.DB, actor.id)]);
-  const { invoice: sent, viewToken } = await sendInvoice(env, invoiceId, fresh.version, actor.id, {
-    from: "awaiting_approval",
-    approvedBy: { name: actor.name || actor.email, at: now.slice(0, 10), ...(role ? { role } : {}) },
-    sealUserId: invoice.submitted_by ?? actor.id,
-  });
-  await afterSend(env, sent, viewToken);
-  return sent;
+  // A concurrent last approver already delivered it: this approval is recorded and there is nothing left to do.
+  if (fresh.status !== "awaiting_approval") return fresh;
+  try {
+    const { invoice: sent, viewToken } = await sendInvoice(env, invoiceId, fresh.version, actor.id, {
+      from: "awaiting_approval",
+      approvedBy: { name: actor.name || actor.email, at: now.slice(0, 10), ...(role ? { role } : {}) },
+      sealUserId: invoice.submitted_by ?? actor.id,
+    });
+    await afterSend(env, sent, viewToken);
+    return sent;
+  } catch (error) {
+    return recoverRefusedSend(env, invoiceId, fresh.version, actor.id, error);
+  }
+}
+
+/** True when the row sits in the highest step that still has someone to act: approving it may finish the route. */
+function isInLastStep(route: readonly RouteRow[], row: RouteRow): boolean {
+  const waitingSteps = route.filter((r) => r.role !== "copy" && r.status === "waiting").map((r) => r.step);
+  return row.step >= Math.max(row.step, ...waitingSteps);
+}
+
+/**
+ * Every step is approved but Send refused (a readiness refusal the pre-approval check could not see, such as a
+ * concurrent last approver racing a tax-rate edit). Left alone, the invoice would sit awaiting approval with
+ * nobody able to approve, return or send it.
+ *
+ * It goes back to draft, the same state a Return leaves it in: the submitter can fix it (for a changed tax
+ * rate, save it again so its taxes are worked out afresh) and Send again. Sending again starts a new route,
+ * which is deliberate: the approvals were given for amounts that the fix may change. The approved rows stay
+ * as history, an audit row records why, and the submitter is told as for a Return.
+ *
+ * When the invoice already left awaiting_approval (another last approver sent it), that result stands.
+ */
+async function recoverRefusedSend(env: Env, invoiceId: string, version: number, actorId: string, error: unknown): Promise<InvoiceRow> {
+  const current = await loadInvoice(env.DB, invoiceId);
+  if (current.status !== "awaiting_approval") {
+    if (current.status === "sent") return current;
+    throw error;
+  }
+  const reason = error instanceof AppError ? error : new AppError(500, "send_failed", "It could not be sent.");
+  const now = nowIso();
+  const update = await env.DB
+    .prepare("UPDATE invoices SET status = 'draft', version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'awaiting_approval' AND version = ?")
+    .bind(now, actorId, invoiceId, version)
+    .run();
+  if (update.meta.changes === 1) {
+    await auditStatement(env.DB, { actorId, action: "invoice.send_refused", objectType: "invoice", objectId: invoiceId, detail: { code: reason.code } }).run();
+    if (current.submitted_by) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "returned", userIds: [current.submitted_by], note: reason.message });
+  }
+  throw new AppError(reason.status, reason.code, `Approved, but it could not be sent: ${reason.message} It is back in draft so it can be fixed and sent again.`);
 }
 
 /** Return with a comment: back to draft for the submitter to edit. Sending again starts the route over. */

@@ -32,6 +32,26 @@ async function paperTaxLabels(session: Session, invoiceId: string): Promise<(str
 const forgetStoredLabels = (session: Session, invoiceId: string) =>
   session.env.DB.prepare("UPDATE invoice_lines SET tax_labels = NULL WHERE invoice_id = ?").bind(invoiceId).run();
 
+const routeStatuses = async (env: Env, invoiceId: string) =>
+  (
+    await env.DB.prepare("SELECT status FROM route_recipients WHERE subject_type = 'invoice' AND subject_id = ? AND status != 'cancelled' ORDER BY step, created_at")
+      .bind(invoiceId)
+      .all<{ status: string }>()
+  ).results.map((r) => r.status);
+
+/** One approval step with two named approvers acting in parallel, for the length of `body`. */
+async function withTwoParallelApprovers(env: Env, firstId: string, secondId: string, body: () => Promise<void>): Promise<void> {
+  await env.DB.prepare("UPDATE users SET can_approve_invoices = 1 WHERE id IN (?, ?)").bind(firstId, secondId).run();
+  await env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('invoice_approval', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .bind(JSON.stringify({ mode: "all", thresholds: {}, steps: [[firstId, secondId]] }), new Date().toISOString())
+    .run();
+  try {
+    await body();
+  } finally {
+    await env.DB.prepare("DELETE FROM settings WHERE key = 'invoice_approval'").run();
+  }
+}
+
 describe("tax labels on the paper", () => {
   it("sends the label the amounts were worked out at, even after the rate changed, and the credit note keeps it", async () => {
     const session = await sessionAs("admin");
@@ -100,6 +120,60 @@ describe("tax labels on the paper", () => {
     } finally {
       await env.DB.prepare("DELETE FROM settings WHERE key = 'invoice_approval'").run();
     }
+  });
+
+  it("checks readiness for every approver of the last step, so parallel last approvers never record past a refusal", async () => {
+    const session = await sessionAs("admin");
+    const { env, cookie } = session;
+    const first = await sessionAs("accounts");
+    const second = await sessionAs("accounts");
+    await withTwoParallelApprovers(env, first.user.id, second.user.id, async () => {
+      const { invoice, rateId } = await draftAtVat5(session);
+      const waiting = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${invoice.id}/send`, { version: invoice.version });
+      expect(waiting.body.invoice.status).toBe("awaiting_approval");
+      await forgetStoredLabels(session, invoice.id);
+      await setRatePercent(session, rateId, 10);
+
+      // The first approver would not complete the route (the second still waits), yet is refused before recording.
+      const refused = await json<Err>(first.env, first.cookie, "POST", `/api/invoices/${invoice.id}/approve`, { note: "" });
+      expect(refused.status).toBe(409);
+      expect(refused.body.error.code).toBe("tax_rates_changed");
+      expect(await routeStatuses(env, invoice.id)).toEqual(["waiting", "waiting"]);
+    });
+  });
+
+  it("puts a fully approved invoice back in draft when Send refuses it, instead of leaving it stuck", async () => {
+    const session = await sessionAs("admin");
+    const { env, cookie } = session;
+    const first = await sessionAs("accounts");
+    const second = await sessionAs("accounts");
+    await withTwoParallelApprovers(env, first.user.id, second.user.id, async () => {
+      const { invoice } = await draftAtVat5(session);
+      await json(env, cookie, "POST", `/api/invoices/${invoice.id}/send`, { version: invoice.version });
+      const approvedFirst = await json(first.env, first.cookie, "POST", `/api/invoices/${invoice.id}/approve`, { note: "" });
+      expect(approvedFirst.status).toBe(200);
+      // A refusal only Send itself makes (the pre-approval readiness check does not look at the recipient).
+      await env.DB.prepare("UPDATE invoices SET bill_to = json_set(bill_to, '$.email', '') WHERE id = ?").bind(invoice.id).run();
+
+      const refused = await json<Err>(second.env, second.cookie, "POST", `/api/invoices/${invoice.id}/approve`, { note: "" });
+      expect(refused.status).toBe(400);
+      expect(refused.body.error.code).toBe("no_email");
+      expect(refused.body.error.message).toMatch(/back in draft/);
+      expect(await routeStatuses(env, invoice.id)).toEqual(["approved", "approved"]);
+      const recovered = await loadInvoice(env.DB, invoice.id);
+      expect(recovered).toMatchObject({ status: "draft", number: null });
+      const audit = await env.DB.prepare("SELECT detail FROM audit_log WHERE action = 'invoice.send_refused' AND object_id = ?").bind(invoice.id).first<{ detail: string }>();
+      expect(JSON.parse(audit!.detail)).toEqual({ code: "no_email" });
+
+      // Fixed and sent again: a fresh route starts, and the invoice goes out once it is approved.
+      await env.DB.prepare("UPDATE invoices SET bill_to = json_set(bill_to, '$.email', 'billing@example.com') WHERE id = ?").bind(invoice.id).run();
+      const again = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${invoice.id}/send`, { version: recovered.version });
+      expect(again.body.invoice.status).toBe("awaiting_approval");
+      expect((await json(first.env, first.cookie, "POST", `/api/invoices/${invoice.id}/approve`, { note: "" })).status).toBe(200);
+      const sent = await json<{ invoice: Invoice }>(second.env, second.cookie, "POST", `/api/invoices/${invoice.id}/approve`, { note: "" });
+      expect(sent.status).toBe(200);
+      expect(sent.body.invoice.status).toBe("sent");
+    });
   });
 
   it("an older line with no stored label sends with today's label while today's rate still gives its amounts", async () => {
