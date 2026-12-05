@@ -343,6 +343,7 @@ describe("Stripe", () => {
     const base = await sessionAs("admin");
     const env = stripeEnv(base.env);
     const { cookie, user, jobs } = base;
+    await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('stripe_on', '1', ?)").bind(new Date().toISOString()).run();
     const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
     const sentInv = (await send(env, cookie, inv)).body.invoice;
     const token = (jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id) as { viewToken: string }).viewToken;

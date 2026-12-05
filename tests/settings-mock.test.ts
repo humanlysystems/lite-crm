@@ -130,12 +130,12 @@ describe("approval and Stripe switches", () => {
 
   it("reports whether Stripe is set up and lets Admin and Accounts switch it", async () => {
     const { env, cookie } = await sessionAs("accounts");
-    expect((await json(env, cookie, "GET", "/api/billing/stripe")).body).toEqual({ configured: false, enabled: true });
-    const off = await json(env, cookie, "PUT", "/api/billing/stripe", { enabled: false });
-    expect(off.body).toEqual({ configured: false, enabled: false });
+    expect((await json(env, cookie, "GET", "/api/billing/stripe")).body).toEqual({ configured: false, enabled: false });
+    const on = await json(env, cookie, "PUT", "/api/billing/stripe", { enabled: true });
+    expect(on.body).toEqual({ configured: false, enabled: true });
     const sales = await sessionAs("sales");
     expect((await json(sales.env, sales.cookie, "PUT", "/api/billing/stripe", { enabled: true })).status).toBe(403);
-    await json(env, cookie, "PUT", "/api/billing/stripe", { enabled: true });
+    await json(env, cookie, "PUT", "/api/billing/stripe", { enabled: false });
   });
 });
 

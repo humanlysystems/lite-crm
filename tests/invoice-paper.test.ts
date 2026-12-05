@@ -63,6 +63,9 @@ describe("the invoice paper", () => {
       const row = await loadInvoice(env.DB, inv.id);
       return (await invoiceView(env, row, await loadLines(env.DB, inv.id))).payOnline;
     };
+    // Off until switched on: invoices go to businesses, so the Pay link is opt-in.
+    expect(await payOnline()).toBe(false);
+    await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, '1', ?)").bind(STRIPE_ON_KEY, now()).run();
     expect(await payOnline()).toBe(true);
     await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, '0', ?)").bind(STRIPE_ON_KEY, now()).run();
     expect(await payOnline()).toBe(false);

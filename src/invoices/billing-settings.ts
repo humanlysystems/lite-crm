@@ -76,7 +76,8 @@ export const INVOICE_APPROVAL_KEY = "invoice_approval";
 export const INVOICE_SEAL_KEY = "invoice_seal";
 /** "Print approver name on invoice" (Settings › Invoices › Approval). "1" or "0"; on until turned off. */
 export const PRINT_APPROVER_KEY = "invoice_print_approver";
-/** Whether sent invoices offer Stripe card payment, when the deployer set the Stripe secrets. "1" or "0"; on until turned off. */
+/** Whether sent invoices offer Stripe card payment, when the deployer set the Stripe secrets. "1" or "0"; off until turned on:
+ * invoices go to businesses, which pay by transfer, so a Pay link is an opt-in. */
 export const STRIPE_ON_KEY = "stripe_on";
 
 export interface InvoiceApproval {
@@ -122,5 +123,5 @@ export async function getPrintApproverName(db: D1Database): Promise<boolean> {
 
 /** The on/off switch for Stripe. Only matters when the Stripe secrets are set (stripeEnabled). */
 export async function getStripeSwitch(db: D1Database): Promise<boolean> {
-  return (await getSetting(db, STRIPE_ON_KEY)) !== "0";
+  return (await getSetting(db, STRIPE_ON_KEY)) === "1";
 }

@@ -228,14 +228,8 @@ function ShowOnInvoice({ invoice, lists, canWrite, draft, onDraft }: { invoice: 
             Bank transfer, {b.bankName || b.label} ({b.currency})
           </label>
         ))}
-        {/* The mock's Stripe line (M:1477). Invoices have no per-invoice Stripe choice: the Settings switch puts the
-            Pay button on every open invoice, so it shows ticked and fixed, like an "Always" seal. */}
-        {isInvoice && lists.stripeOn && (
-          <label className="check" title="On for every invoice. Switch it off in Settings, Payment methods.">
-            <input type="checkbox" disabled checked readOnly />
-            Pay online with Stripe
-          </label>
-        )}
+        {/* v3 differs: the mock's per-invoice "Pay online with Stripe" line (M:1477) is left out on the owner's call:
+            invoices go to businesses, so the Pay link is one workspace switch in Settings, Payment methods. */}
         {links.map((l) => (
           <label key={l.id} className="check">
             <input type="checkbox" disabled={!canWrite} checked={draft.paymentLinkIds.includes(l.id)} onChange={(e) => onDraft({ ...draft, paymentLinkIds: toggle(draft.paymentLinkIds, l.id, e.target.checked) })} />
