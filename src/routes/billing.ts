@@ -25,7 +25,10 @@ import {
 import { stripeEnabled } from "../invoices/stripe";
 import { dataUrl } from "../invoices/images";
 import { type BusinessImage, MAX_IMAGE_BYTES, imageProblem, readImageInfo } from "../invoices/images";
-import { TemplateOptionsSchema, parseTemplateOptions } from "../invoices/templates";
+import { TEMPLATE_LAYOUTS, type TemplateLayout, TemplateOptionsSchema, parseTemplateOptions } from "../invoices/templates";
+import { renderInvoiceHtml } from "../invoices/render";
+import { sampleInvoiceView } from "../invoices/sample";
+import { INVOICE_HTML_HEADERS } from "./invoices";
 import { parseTaxParts } from "../invoices/repo";
 import { TAX_PRESETS, TAX_PRESET_KEYS, TAX_PRESET_SETTING_KEY } from "../invoices/tax-presets";
 import type { TaxPart } from "../invoices/totals";
@@ -111,7 +114,7 @@ const BankAccountBody = z.object({
 const PaymentLinkBody = z.object({ name: text(80).min(1), url: z.url({ protocol: /^https$/ }).max(500), enabled: z.boolean().optional() });
 const TemplateBody = z.object({
   name: text(80).min(1),
-  layout: z.enum(["standard", "modern", "compact"]),
+  layout: z.enum(TEMPLATE_LAYOUTS),
   title: text(60).min(1),
   options: TemplateOptionsSchema,
   isDefault: z.boolean().optional(),
@@ -659,6 +662,22 @@ export const billingRoutes = new Hono<AppEnv>()
   .get("/templates", async (c) => {
     const { results } = await c.env.DB.prepare("SELECT id, name, layout, title, options, is_default FROM invoice_templates WHERE archived_at IS NULL ORDER BY name").all<TemplateRow>();
     return c.json({ templates: results.map(templateOut) });
+  })
+  // A template's card in Settings: the paper it prints, drawn with the fixed sample invoice (src/invoices/sample.ts)
+  // by the same renderer as real invoices. Admin and Accounts, as the routes that change templates.
+  .get("/templates/:id/sample", BILLING_MANAGERS, async (c) => {
+    const row = await c.env.DB.prepare("SELECT id, name, layout, title, options, is_default FROM invoice_templates WHERE id = ? AND archived_at IS NULL")
+      .bind(c.req.param("id"))
+      .first<TemplateRow>();
+    if (!row) throw notFound();
+    const template = templateOut(row);
+    const html = renderInvoiceHtml(sampleInvoiceView({ layout: template.layout as TemplateLayout, title: template.title, options: template.options }), { phoneRules: "never" });
+    // The app frames it in sandbox="" (an opaque origin, no script), so 'self' may not match there: the fonts'
+    // own origin is named too. Everything else stays as strict as the invoice preview.
+    const csp = INVOICE_HTML_HEADERS["Content-Security-Policy"]
+      .replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+      .replace("font-src 'self'", `font-src 'self' ${new URL(c.env.APP_ORIGIN).origin}`);
+    return new Response(html, { headers: { ...INVOICE_HTML_HEADERS, "Content-Security-Policy": csp, "Cache-Control": "private, no-store" } });
   })
   .post("/templates", BILLING_MANAGERS, async (c) => {
     const body = await parseJson(c, TemplateBody);
