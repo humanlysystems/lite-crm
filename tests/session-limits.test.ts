@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { cleanUp } from "../src/jobs/cleanup";
 import { ageSessions, json, seedUser, sessionAs, signIn } from "./helpers";
 
 /** Session limits set in Settings › Security (src/auth/session-limits.ts). */
@@ -45,6 +46,30 @@ describe("session limits", () => {
     expect((await json(admin.env, cookie, "GET", "/api/me")).status).toBe(200);
     expect((await json(admin.env, admin.cookie, "PUT", "/api/settings/session-limits", { maxHours: 12 })).status).toBe(200);
     expect((await json(admin.env, cookie, "GET", "/api/me")).status).toBe(401);
+  });
+
+  it("a session ended by a shorter limit stays ended when the limit is raised again", async () => {
+    const rep = await seedUser(admin.env, { role: "sales" });
+    const cookie = await signIn(admin.env, admin.sent, rep.email);
+    await ageSessions(admin.env, rep.id, 13 * 60);
+    await json(admin.env, admin.cookie, "PUT", "/api/settings/session-limits", { maxHours: 12 });
+    expect((await json(admin.env, cookie, "GET", "/api/me")).status).toBe(401);
+    await json(admin.env, admin.cookie, "PUT", "/api/settings/session-limits", { maxHours: 24 });
+    expect((await json(admin.env, cookie, "GET", "/api/me")).status).toBe(401);
+  });
+
+  it("cleanup removes only sessions past today's limits", async () => {
+    const rep = await seedUser(admin.env, { role: "sales" });
+    await signIn(admin.env, admin.sent, rep.email);
+    await json(admin.env, admin.cookie, "PUT", "/api/settings/session-limits", { idleMinutes: 30 });
+    await setIdle(admin.env, rep.id, 20);
+    await cleanUp(admin.env.DB);
+    const left = await admin.env.DB.prepare("SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?").bind(rep.id).first<{ n: number }>();
+    expect(left?.n).toBe(1);
+    await json(admin.env, admin.cookie, "PUT", "/api/settings/session-limits", { idleMinutes: 15 });
+    await cleanUp(admin.env.DB);
+    const after = await admin.env.DB.prepare("SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?").bind(rep.id).first<{ n: number }>();
+    expect(after?.n).toBe(0);
   });
 
   it("accepts only the offered choices", async () => {

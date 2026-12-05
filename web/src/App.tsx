@@ -12,6 +12,9 @@ import { SignIn } from "./screens/SignIn";
 type Session = { state: "loading" } | { state: "signed_out" } | { state: "signed_in"; me: Me } | { state: "error"; message: string };
 
 const SIGNED_OUT_PATHS = new Set(["/sign-in", "/auth/link"]);
+/** The shortest idle limit an Admin can choose (IDLE_MINUTE_CHOICES in src/auth/session-limits.ts). */
+const SHORTEST_IDLE_MS = 15 * 60_000;
+const RECHECK_MS = 5 * 60_000;
 
 export function App() {
   const path = usePath();
@@ -39,11 +42,19 @@ export function App() {
   // The server ends a session after the Admin's idle limit (15 minutes unless changed in Settings › Security).
   // Without this, an unattended screen would keep showing CRM data until someone clicks. Once this tab has been idle that long, ask the server with the probe,
   // which doesn't count as use: GET /api/me would renew the session, and two idle tabs would keep it alive.
+  // The limit this tab loaded can be out of date (an Admin may shorten it), so past the shortest possible limit
+  // the tab also asks every few minutes, whatever limit it last heard.
   useEffect(() => {
     if (!idleMinutes) return;
     const idleMs = idleMinutes * 60_000;
+    let lastProbeMs = 0;
     const timer = window.setInterval(() => {
-      if (msSinceServerContact() > idleMs) void probeSession();
+      const idle = msSinceServerContact();
+      const dueByLimit = idle > idleMs;
+      const dueByRecheck = idle > SHORTEST_IDLE_MS && Date.now() - lastProbeMs > RECHECK_MS;
+      if (!dueByLimit && !dueByRecheck) return;
+      lastProbeMs = Date.now();
+      void probeSession();
     }, 30_000);
     return () => window.clearInterval(timer);
   }, [idleMinutes]);

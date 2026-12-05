@@ -2,8 +2,8 @@ import type { Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { randomToken, sha256Hex } from "../lib/crypto";
 import { REQUIRE_PASSKEY_ADMINS_KEY, REQUIRE_PASSKEY_EVERYONE_KEY, passkeyPolicyFrom, passkeyRequiredFor } from "./passkey-policy";
-import { HOUR, MINUTE, addMs, iso } from "../lib/time";
-import { LONGEST_MAX_HOURS, SESSION_IDLE_MINUTES_KEY, SESSION_MAX_HOURS_KEY, getSessionLimits, sessionLimitsFrom } from "./session-limits";
+import { HOUR, addMs, iso } from "../lib/time";
+import { LONGEST_MAX_HOURS, getSessionLimits, idleCutoffSql, maxCutoffSql } from "./session-limits";
 import type { AppEnv, SessionUser } from "../types";
 
 export const SESSION_COOKIE = "__Host-session";
@@ -38,43 +38,54 @@ export interface LiveSession {
  */
 export async function readSession(db: D1Database, raw: string, opts: { touch?: boolean } = {}): Promise<LiveSession | null> {
   const hash = await sha256Hex(raw);
-  const now = new Date();
+  const now = iso(new Date());
+  // The limits are read from settings inside each statement (session-limits.ts): checked against today's values,
+  // not only expires_at (fixed at sign-in), so a shorter limit ends existing sessions at once.
+  const withinLimits = `s.last_seen_at > ${idleCutoffSql("?1")} AND s.created_at > ${maxCutoffSql("?1")}`;
   const row = await db
     .prepare(
       // The passkey policy and count ride along in the same query: every signed-in request needs them.
-      `SELECT u.id, u.email, u.name, u.role, s.created_at AS session_created_at, s.last_seen_at AS session_last_seen_at,
+      `SELECT u.id, u.email, u.name, u.role, s.created_at AS session_created_at,
               (SELECT COUNT(*) FROM passkeys p WHERE p.user_id = u.id) AS passkey_count,
-              (SELECT value FROM settings WHERE key = ?) AS require_admins,
-              (SELECT value FROM settings WHERE key = ?) AS require_everyone,
-              (SELECT value FROM settings WHERE key = ?) AS idle_minutes,
-              (SELECT value FROM settings WHERE key = ?) AS max_hours
+              (SELECT value FROM settings WHERE key = ?3) AS require_admins,
+              (SELECT value FROM settings WHERE key = ?4) AS require_everyone
          FROM sessions s JOIN users u ON u.id = s.user_id
-        WHERE s.id_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND u.active = 1`,
+        WHERE s.id_hash = ?2 AND s.revoked_at IS NULL AND s.expires_at > ?1 AND u.active = 1 AND ${withinLimits}`,
     )
-    .bind(REQUIRE_PASSKEY_ADMINS_KEY, REQUIRE_PASSKEY_EVERYONE_KEY, SESSION_IDLE_MINUTES_KEY, SESSION_MAX_HOURS_KEY, hash, iso(now))
-    .first<
-      SessionUser & {
-        session_created_at: string;
-        session_last_seen_at: string;
-        passkey_count: number;
-        require_admins: string | null;
-        require_everyone: string | null;
-        idle_minutes: string | null;
-        max_hours: string | null;
-      }
-    >();
-  if (!row) return null;
-  // The limits are checked against today's settings, not only expires_at (fixed at sign-in), so a shorter limit
-  // ends existing sessions at once. A longer maximum applies from each person's next sign-in.
-  const limits = sessionLimitsFrom(row.idle_minutes, row.max_hours);
-  if (Date.parse(row.session_created_at) <= now.getTime() - limits.maxHours * HOUR) return null;
-  if (Date.parse(row.session_last_seen_at) <= now.getTime() - limits.idleMinutes * MINUTE) return null;
-  if (opts.touch !== false) await db.prepare("UPDATE sessions SET last_seen_at = ? WHERE id_hash = ?").bind(iso(now), hash).run();
+    .bind(now, hash, REQUIRE_PASSKEY_ADMINS_KEY, REQUIRE_PASSKEY_EVERYONE_KEY)
+    .first<SessionUser & { session_created_at: string; passkey_count: number; require_admins: string | null; require_everyone: string | null }>();
+  if (!row) {
+    await revokeIfPastLimits(db, hash, now);
+    return null;
+  }
+  if (opts.touch !== false) {
+    // Renews only while still within the limits at this instant: an Admin may have shortened them since the read.
+    const touched = await db
+      .prepare(`UPDATE sessions AS s SET last_seen_at = ?1 WHERE s.id_hash = ?2 AND s.revoked_at IS NULL AND ${withinLimits}`)
+      .bind(now, hash)
+      .run();
+    if (!touched.meta.changes) {
+      await revokeIfPastLimits(db, hash, now);
+      return null;
+    }
+  }
   const user: SessionUser = { id: row.id, email: row.email, name: row.name, role: row.role };
-  const createdAt = row.session_created_at;
-  const { passkey_count, require_admins, require_everyone } = row;
-  const mustAddPasskey = passkey_count === 0 && passkeyRequiredFor(passkeyPolicyFrom(require_admins, require_everyone), user.role);
-  return { user, hash, createdAt, mustAddPasskey };
+  const mustAddPasskey = row.passkey_count === 0 && passkeyRequiredFor(passkeyPolicyFrom(row.require_admins, row.require_everyone), user.role);
+  return { user, hash, createdAt: row.session_created_at, mustAddPasskey };
+}
+
+/**
+ * A session that has run past a limit is revoked, not just refused: otherwise an Admin raising the limit later
+ * would bring it back to life.
+ */
+async function revokeIfPastLimits(db: D1Database, hash: string, now: string): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE sessions AS s SET revoked_at = ?1
+        WHERE s.id_hash = ?2 AND s.revoked_at IS NULL AND (s.last_seen_at <= ${idleCutoffSql("?1")} OR s.created_at <= ${maxCutoffSql("?1")})`,
+    )
+    .bind(now, hash)
+    .run();
 }
 
 export function revokeSessionStatement(db: D1Database, hash: string): D1PreparedStatement {

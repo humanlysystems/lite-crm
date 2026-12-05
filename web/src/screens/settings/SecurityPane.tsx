@@ -169,13 +169,15 @@ export function SecurityPane() {
             <dl>
               <dt>15 minutes without use</dt>
               <dd>
-                NIST SP 800-63B-4, the US digital identity guideline, sets this for its highest assurance level (AAL3). PCI DSS 4.0 requires the same for
-                anyone who can reach card data.
+                NIST SP 800-63B-4, the US digital identity guideline, recommends this at its highest assurance level (AAL3). PCI DSS 4.0 requires it for
+                people who can reach card data (requirement 8.2.8, with narrow exceptions such as point-of-sale terminals).
               </dd>
               <dt>24 hours in any case</dt>
-              <dd>NIST's limit at AAL2, the level most business apps that hold personal data aim for. Lite CRM pairs it with the stricter idle limit.</dd>
+              <dd>
+                NIST's recommendation at AAL2, the level most business apps that hold personal data aim for. Lite CRM pairs it with the stricter idle limit.
+              </dd>
               <dt>12 hours in any case</dt>
-              <dd>NIST's limit at AAL3. Choose it with 15 minutes if the workspace holds health, financial or other sensitive records.</dd>
+              <dd>NIST's requirement at AAL3. Choose it with 15 minutes if the workspace holds health, financial or other sensitive records.</dd>
             </dl>
             <p>Short limits cost little here: signing back in with a passkey is one touch.</p>
             <p>

@@ -39,3 +39,23 @@ export async function getSessionLimits(db: D1Database): Promise<SessionLimits> {
   const [idle, max] = await Promise.all([getSetting(db, SESSION_IDLE_MINUTES_KEY), getSetting(db, SESSION_MAX_HOURS_KEY)]);
   return sessionLimitsFrom(idle, max);
 }
+
+/**
+ * The limits as SQL, read from the settings table inside the same statement that uses them, so a limit changed
+ * by an Admin can never race a check made with an older value. `nowParam` names the bound ISO timestamp (e.g.
+ * "?1"). Values outside the choices fall back to the defaults, as sessionLimitsFrom does.
+ */
+function settingSql(key: string, choices: readonly number[], fallback: number): string {
+  const allowed = choices.map((n) => `'${n}'`).join(", ");
+  return `COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key = '${key}' AND value IN (${allowed})), ${fallback})`;
+}
+
+/** Sessions last seen at or before this are idle past the limit. Same ISO format as toISOString(). */
+export function idleCutoffSql(nowParam: string): string {
+  return `strftime('%Y-%m-%dT%H:%M:%fZ', ${nowParam}, '-' || ${settingSql(SESSION_IDLE_MINUTES_KEY, IDLE_MINUTE_CHOICES, DEFAULT_IDLE_MINUTES)} || ' minutes')`;
+}
+
+/** Sessions created at or before this are past the overall limit. */
+export function maxCutoffSql(nowParam: string): string {
+  return `strftime('%Y-%m-%dT%H:%M:%fZ', ${nowParam}, '-' || ${settingSql(SESSION_MAX_HOURS_KEY, MAX_HOUR_CHOICES, DEFAULT_MAX_HOURS)} || ' hours')`;
+}
