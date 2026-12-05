@@ -92,6 +92,27 @@ describe("tax labels on the paper", () => {
     expect(await paperTaxLabels(session, credit.body.invoice.id)).toEqual(["VAT 5%"]);
   });
 
+  it("an older credit-note draft re-saved at a new rate prints its stored parts, not the credited invoice's label", async () => {
+    const session = await sessionAs("admin");
+    const { env, cookie } = session;
+    const { invoice, rateId } = await draftAtVat5(session);
+    await json(env, cookie, "POST", `/api/invoices/${invoice.id}/send`, { version: invoice.version });
+    const credit = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${invoice.id}/credit-note`);
+    // Before labels were stored with lines: the rate is edited, the credit draft saved again (its taxes now
+    // worked out at 10%), and the line keeps no label of its own.
+    await setRatePercent(session, rateId, 10);
+    const resaved = await json<{ invoice: Invoice }>(env, cookie, "PUT", `/api/invoices/${credit.body.invoice.id}`, draftBody(credit.body.invoice));
+    expect(resaved.status).toBe(200);
+    expect(resaved.body.invoice.taxMinor).toBe(10_00);
+    await forgetStoredLabels(session, credit.body.invoice.id);
+
+    expect(await paperTaxLabels(session, credit.body.invoice.id)).toEqual([undefined]);
+    const creditSent = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${credit.body.invoice.id}/send`, { version: resaved.body.invoice.version });
+    expect(creditSent.status).toBe(200);
+    expect(creditSent.body.invoice.taxMinor).toBe(10_00);
+    expect(await paperTaxLabels(session, credit.body.invoice.id)).toEqual([undefined]);
+  });
+
   it("a rate-change refusal at the last approval leaves that approval step open", async () => {
     const session = await sessionAs("admin");
     const { env, cookie } = session;

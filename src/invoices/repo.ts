@@ -275,8 +275,12 @@ export async function buildSnapshot(env: Env, invoice: InvoiceRow, purpose: TaxL
       ? env.DB.prepare("SELECT number, snapshot FROM invoices WHERE id = ?").bind(invoice.credits_invoice_id).first<{ number: string | null; snapshot: string | null }>()
       : null,
   ]);
-  // A credit note copies the credited invoice's amounts, so its labels come from that invoice's frozen snapshot.
-  const labelsFromCreditedInvoice = invoice.kind === "credit_note" && credited ? creditNoteTaxLabels(credited) : null;
+  // A credit note copies the credited invoice's amounts, so its labels come from that invoice's frozen snapshot,
+  // for lines that still mirror the credited ones (see legacyCreditNoteTaxLabels).
+  const labelsFromCreditedInvoice =
+    invoice.kind === "credit_note" && credited && invoice.credits_invoice_id
+      ? legacyCreditNoteTaxLabels(credited, await loadLines(env.DB, invoice.credits_invoice_id))
+      : null;
   const taxLabels = await usedTaxLabels(env.DB, invoice.id, purpose, labelsFromCreditedInvoice);
   return {
     seller,
@@ -302,6 +306,37 @@ export function creditNoteTaxLabels(credited: Pick<InvoiceRow, "snapshot">): (li
   };
 }
 
+/**
+ * Labels for a credit-note line saved before labels were stored with it (tax_labels NULL). Borrowed from the
+ * credited invoice's snapshot only while the line still mirrors the credited line at the same position: same
+ * rates and the very same stored taxes. A draft re-saved at a since-edited rate before migration 0019 holds taxes
+ * worked out at today's rate, so the credited label would contradict them; such a line gets no label and the
+ * paper prints its stored parts. Credit notes are never refused for this: their amounts are what they hold.
+ */
+export function legacyCreditNoteTaxLabels(
+  credited: Pick<InvoiceRow, "snapshot">,
+  creditedLines: readonly LineRow[],
+): (line: LineRow) => Record<string, string> {
+  const labelsAsSent = creditNoteTaxLabels(credited);
+  const creditedByPosition = new Map(creditedLines.map((line) => [line.position, line]));
+  return (line) => {
+    const mirrored = creditedByPosition.get(line.position);
+    if (!mirrored || !sameStoredTaxes(line, mirrored)) return {};
+    return labelsAsSent(line);
+  };
+}
+
+function sameStoredTaxes(line: LineRow, creditedLine: LineRow): boolean {
+  return (
+    sameJson(line.tax_rate_ids, creditedLine.tax_rate_ids) &&
+    sameJson(line.taxes, creditedLine.taxes) &&
+    line.tax_minor === creditedLine.tax_minor
+  );
+}
+
+/** Compared parsed, so a difference in JSON spacing between writers never counts as a change. */
+const sameJson = (a: string, b: string) => JSON.stringify(JSON.parse(a)) === JSON.stringify(JSON.parse(b));
+
 export type TaxLabelPurpose = "send" | "preview";
 
 export const taxRatesChangedSinceSave = () =>
@@ -318,13 +353,14 @@ export const taxRatesChangedSinceSave = () =>
  * unlabelled, and the paper prints the line's stored parts instead.
  *
  * A credit note's lines are never checked against today's rates: they copy the amounts the credited invoice was
- * sent with, so `labelsFromCreditedInvoice` (that invoice's snapshot) names them and rate drift never refuses it.
+ * sent with, so `labelsFromCreditedInvoice` (that invoice's snapshot) names the lines that still mirror it, and
+ * rate drift never refuses it.
  */
 async function usedTaxLabels(
   db: D1Database,
   invoiceId: string,
   purpose: TaxLabelPurpose,
-  labelsFromCreditedInvoice: ((line: Pick<LineRow, "tax_rate_ids">) => Record<string, string>) | null = null,
+  labelsFromCreditedInvoice: ((line: LineRow) => Record<string, string>) | null = null,
 ): Promise<Record<string, string>> {
   const lines = await loadLines(db, invoiceId);
   const labels: Record<string, string> = {};
@@ -332,7 +368,8 @@ async function usedTaxLabels(
   for (const line of lines) if (line.tax_labels !== null) Object.assign(labels, JSON.parse(line.tax_labels) as Record<string, string>);
   if (linesWithoutLabels.length === 0) return labels;
   if (labelsFromCreditedInvoice) {
-    // A rate the credited snapshot doesn't name stays unlabelled: the paper prints that line's stored parts.
+    // A rate the credited snapshot doesn't name, or a line that no longer mirrors the credited one, stays
+    // unlabelled: the paper prints that line's stored parts.
     for (const line of linesWithoutLabels) Object.assign(labels, labelsFromCreditedInvoice(line));
     return labels;
   }
