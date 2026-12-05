@@ -443,11 +443,14 @@ export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<
   const claim = await claimDelivery(env.DB, invoice.id, jobTokenHash, claimId);
   if (claim === "held") return { kind: "retry", delaySeconds: CLAIM_HELD_RETRY_SECONDS };
   if (claim === "gone") return DELIVERY_DONE;
-  // Every write below lands only while this claim is still the delivery's. A revoked link (DELETE /view-link)
-  // clears the claim meanwhile; the delivery is then left pending for the reconciler, so a revoked link's email
-  // is never reported as sent. Each outcome releases the claim in the same statement.
-  const ourClaim = "id = ? AND delivery_claim_id = ? AND delivery_status = 'pending'";
+  // Every outcome below lands only while this claim is still the delivery's and its link is still the current one.
+  // Turning the link off (DELETE /view-link) keeps the claim, so no other job can mail until this one exits, but
+  // clears the link: this job then sees it before mailing and stops, and a revoked link's email is never recorded
+  // as sent. The claim is released when this job exits, whatever happened (releaseOwnClaim).
+  const ourClaim = "id = ? AND delivery_claim_id = ? AND view_token_hash = ? AND delivery_status = 'pending'";
   const releaseClaim = "delivery_claim_id = NULL, delivery_claimed_at = NULL";
+  const releaseOwnClaim = () =>
+    env.DB.prepare(`UPDATE invoices SET ${releaseClaim} WHERE id = ? AND delivery_claim_id = ?`).bind(invoice.id, claimId);
 
   const billTo = JSON.parse(invoice.bill_to) as { name: string; contactName: string; email: string };
   // Who it's from comes from the frozen snapshot, like the invoice itself: a rename after Send changes neither.
@@ -469,12 +472,17 @@ export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<
     replyTo ? `Questions? Reply to ${replyTo}.` : "",
   ].filter((l, i, all) => l !== "" || all[i - 1] !== "");
   const recordFailure = (error: unknown) =>
-    recordDeliveryFailed(env, job, error, `UPDATE invoices SET delivery_status = 'failed', delivery_error = ?, ${releaseClaim} WHERE ${ourClaim}`, invoice.id, claimId);
+    recordDeliveryFailed(env, job, error, `UPDATE invoices SET delivery_status = 'failed', delivery_error = ?, ${releaseClaim} WHERE ${ourClaim}`, invoice.id, claimId, jobTokenHash).then(() =>
+      releaseOwnClaim().run(),
+    );
   if (!billTo.email.trim()) {
     // A credit note may have no address: make its PDF for download and leave it un-emailed.
     try {
       if (!invoice.pdf_key) await renderInvoicePdf(env, invoice);
-      await env.DB.prepare(`UPDATE invoices SET delivery_status = NULL, delivery_error = '', ${releaseClaim} WHERE ${ourClaim}`).bind(invoice.id, claimId).run();
+      await env.DB.batch([
+        env.DB.prepare(`UPDATE invoices SET delivery_status = NULL, delivery_error = '', ${releaseClaim} WHERE ${ourClaim}`).bind(invoice.id, claimId, jobTokenHash),
+        releaseOwnClaim(),
+      ]);
     } catch (error) {
       await recordFailure(error);
     }
@@ -488,6 +496,13 @@ export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<
     copy = await dealOwnerCopy(env.DB, invoice.deal_id, billTo.email);
   } catch (error) {
     await recordFailure(error);
+    return DELIVERY_DONE;
+  }
+  // Last look before the email leaves: the link may have been turned off while the PDF was made. Then nothing is
+  // mailed, and the claim is let go so a new link's job can deliver.
+  const stillOurs = await env.DB.prepare(`SELECT 1 AS ours FROM invoices WHERE ${ourClaim}`).bind(invoice.id, claimId, jobTokenHash).first<{ ours: number }>();
+  if (!stillOurs) {
+    await releaseOwnClaim().run();
     return DELIVERY_DONE;
   }
   try {
@@ -505,7 +520,8 @@ export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<
     // The queue's retry of this job waits until the claim is stale (CLAIM_HELD_RETRY_SECONDS), then claims and mails
     // again: at least once, never silently lost.
     await env.DB.batch([
-      env.DB.prepare(`UPDATE invoices SET delivery_status = 'sent', delivery_error = '', ${releaseClaim} WHERE ${ourClaim}`).bind(invoice.id, claimId),
+      env.DB.prepare(`UPDATE invoices SET delivery_status = 'sent', delivery_error = '', ${releaseClaim} WHERE ${ourClaim}`).bind(invoice.id, claimId, jobTokenHash),
+      releaseOwnClaim(),
       // For the invoice's History ("Emailed to … with PDF, copy to …"). Names only, never addresses. Written even
       // when the guard above matched nothing (the link was revoked mid-send): this email did go out.
       auditStatement(env.DB, { actorId: null, action: "invoice.emailed", objectType: "invoice", objectId: invoice.id, detail: { to: billTo.contactName || billTo.name, copyTo: copy?.name ?? null } }),
@@ -541,10 +557,18 @@ async function claimDelivery(db: D1Database, invoiceId: string, jobTokenHash: st
 }
 
 /** Logs a delivery failure without the address (the message is the provider's reason) and records it with `sql`. */
-async function recordDeliveryFailed(env: Env, job: InvoiceDeliverJob, error: unknown, sql: string, invoiceId: string, claimId: string): Promise<void> {
+async function recordDeliveryFailed(
+  env: Env,
+  job: InvoiceDeliverJob,
+  error: unknown,
+  sql: string,
+  invoiceId: string,
+  claimId: string,
+  jobTokenHash: string,
+): Promise<void> {
   const reason = error instanceof Error ? error.message.slice(0, 300) : "unknown error";
   console.error(JSON.stringify({ level: "error", job: job.type, message: reason }));
-  await env.DB.prepare(sql).bind(reason, invoiceId, claimId).run();
+  await env.DB.prepare(sql).bind(reason, invoiceId, claimId, jobTokenHash).run();
 }
 
 /**

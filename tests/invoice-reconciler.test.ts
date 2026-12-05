@@ -602,6 +602,39 @@ describe("a new view link while the email is still queued", () => {
     expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "sent" });
   });
 
+  it("mails nothing when the link is turned off while the PDF renders, and keeps a new link's job waiting till then", async () => {
+    const { env, cookie, user, jobs, sent } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    const job = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
+    jobs.length = 0;
+    let revokeStatus = 0;
+    let newLinkStatus = 0;
+    const pausingBrowser = {
+      quickAction: async (action: string, options: { html?: string }) => {
+        revokeStatus = (await json(env, cookie, "DELETE", `/api/invoices/${inv.id}/view-link`)).status;
+        // The claim is still held by the job rendering: a new link must wait, or its job would mail alongside.
+        newLinkStatus = (await newLink(env, cookie, inv.id)).status;
+        return env.BROWSER.quickAction(action as never, options as never);
+      },
+    } as unknown as BrowserRun;
+    const before = sent.length;
+    await runJobs({ ...env, BROWSER: pausingBrowser }, [job]);
+    expect(revokeStatus).toBe(200);
+    expect(newLinkStatus).toBe(409);
+    // The job saw the link gone before mailing: no email, nothing recorded as sent, claim let go.
+    expect(sent.length).toBe(before);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "pending" });
+    expect(await claimOf(env, inv.id)).toEqual({ delivery_claim_id: null, delivery_claimed_at: null });
+
+    // Now a new link goes through and its job mails once, with that link.
+    expect((await newLink(env, cookie, inv.id)).status).toBe(200);
+    const replacement = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)! as { viewToken: string } & Job;
+    await runJobs(env, [replacement]);
+    expect(sent.length).toBe(before + 1);
+    expect(JSON.stringify(sent.at(-1))).toContain(`/i/${replacement.viewToken}`);
+  });
+
   it("writes the audit row only when the link was replaced", async () => {
     const { env, cookie, user, jobs } = await sessionAs("admin");
     const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);

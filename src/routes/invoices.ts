@@ -572,10 +572,10 @@ export const invoiceRoutes = new Hono<AppEnv>()
     await c.env.DB.batch([
       // A pending delivery's queued job carries the revoked link and will do nothing (deliverInvoice): clearing
       // its queued mark lets the reconciler mark it failed once its window passes, so Email again shows. Revoking is
-      // never refused, even while a job is mailing the link (claimed): clearing its claim means that job then cannot
-      // record the email as sent (every outcome is guarded on its claim id), so the reconciler fails it the same way
-      // and the customer can be sent a working link.
-      c.env.DB.prepare("UPDATE invoices SET view_token_hash = NULL, delivery_queued_at = NULL, delivery_claim_id = NULL, delivery_claimed_at = NULL WHERE id = ?").bind(invoice.id),
+      // never refused, even while a job is mailing the link (claimed). Its claim is kept, so no new link's job can
+      // mail until that job exits: it looks at the link once more right before mailing, stops when it is gone, and
+      // never records a revoked link's email as sent (every outcome is guarded on the link too).
+      c.env.DB.prepare("UPDATE invoices SET view_token_hash = NULL, delivery_queued_at = NULL WHERE id = ?").bind(invoice.id),
       auditStatement(c.env.DB, { actorId: actor.id, action: "invoice.view_link_revoked", objectType: "invoice", objectId: invoice.id }),
     ]);
     return c.json({ ok: true });

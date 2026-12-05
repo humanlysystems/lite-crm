@@ -1,5 +1,5 @@
 import { browserSupportsWebAuthn } from "@simplewebauthn/browser";
-import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { ErrorNote } from "../../components/ErrorNote";
 import { useSaveTracker } from "../../components/SaveStatus";
 import { Sheet } from "../../components/Sheet";
@@ -293,30 +293,32 @@ function NameField({ me, onError, onMeChanged }: RowProps) {
   );
 }
 
+/**
+ * The "Email me about my work" writes, shared by every mount of the switch: leaving Profile for another tab and
+ * coming back mounts it afresh, and the writes must still go one after another, newest last, so the server and the
+ * shared `me` end on the person's last choice. `saved` is what the server holds after the last write that landed.
+ */
+const notifyWrites: { chain: Promise<void>; newest: number; saved: boolean | null } = { chain: Promise.resolve(), newest: 0, saved: null };
+
 /** "New lead" and "Due now" emails. Saves at once, like the other switches. */
 function NotifyEmail({ me, onError, onMeChanged }: RowProps) {
   const [on, setOn] = useState(me.notifyEmail);
   const { track } = useSaveTracker();
-  // Quick toggles are sent one after another, never overlapping, so the server and the shared `me` both end on
-  // the last choice: with overlapping requests a late "on" reply could leave `me` on while the database holds off.
-  const pending = useRef<Promise<void>>(Promise.resolve());
-  // What the server holds after the writes so far, and which toggle is the newest. A failed write only puts the
-  // switch back when no newer choice is still on its way; otherwise that newer write decides.
-  const saved = useRef(me.notifyEmail);
-  const newest = useRef(0);
 
   function toggle(next: boolean) {
     onError("");
     setOn(next);
-    const ticket = ++newest.current;
-    pending.current = pending.current.then(async () => {
+    const ticket = ++notifyWrites.newest;
+    notifyWrites.chain = notifyWrites.chain.then(async () => {
+      // A newer choice is already queued behind this one: only the newest needs sending.
+      if (ticket !== notifyWrites.newest) return;
       try {
         await track(api("PUT", "/api/me/notify-email", { on: next }));
-        saved.current = next;
+        notifyWrites.saved = next;
         onMeChanged((current) => ({ ...current, notifyEmail: next }));
       } catch (e) {
         onError(errorMessage(e));
-        if (ticket === newest.current) setOn(saved.current);
+        if (ticket === notifyWrites.newest) setOn(notifyWrites.saved ?? !next);
       }
     });
   }
