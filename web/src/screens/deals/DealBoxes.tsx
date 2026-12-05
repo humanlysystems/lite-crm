@@ -43,7 +43,7 @@ export function NextStepBox({ timeline, nextStep, canWrite, onChanged }: { timel
             {t.dueAt && <TaskDueLabel dueAt={t.dueAt} />}
           </div>
         ))}
-        {!nextStep && tasks.length === 0 && <div className="task faint">No next step. Add a task below.</div>}
+        {!nextStep && tasks.length === 0 && <div className="task faint">No next step</div>}
       </div>
     </>
   );

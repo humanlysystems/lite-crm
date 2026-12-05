@@ -1,10 +1,11 @@
 import { type CSSProperties, useEffect, useState } from "react";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
-import { DOCUMENT_STATUS_LABEL, type DocTemplate, type DocumentDetail, type DocumentItem, type SubjectType, documentStatusClass } from "../../lib/documents";
+import type { DocTemplate, DocumentDetail, DocumentItem, SubjectType } from "../../lib/documents";
 import { errorMessage } from "../../lib/errors";
-import { Link, navigate } from "../../lib/router";
+import { navigate } from "../../lib/router";
 import { useLoad } from "../../lib/use-load";
+import { DocumentRow } from "./DocumentRow";
 
 const smallButton: CSSProperties = { height: 24, padding: "0 8px", fontSize: ".78rem" };
 
@@ -31,17 +32,12 @@ export function DocumentsBox({ subjectType, subjectId, canSend }: { subjectType:
           </button>
         )}
       </p>
-      <div className="box costs" aria-label="Documents">
-        {loaded.data && docs.length === 0 && <div className="cost faint">No documents yet.</div>}
+      <div className="box paperwork" aria-label="Documents">
+        {loaded.data && docs.length === 0 && <div className="item2 faint">No documents yet.</div>}
         {docs.map((d) => (
-          <div className="cost" key={d.id}>
-            <Link to={`/documents/${d.id}`} style={{ flex: 1, minWidth: 0 }}>
-              {d.title}
-            </Link>
-            <span className={documentStatusClass(d.status)}>{DOCUMENT_STATUS_LABEL[d.status]}</span>
-          </div>
+          <DocumentRow key={d.id} doc={d} />
         ))}
-        {loaded.error && <div className="cost err">{loaded.error}</div>}
+        {loaded.error && <div className="item2 err">{loaded.error}</div>}
       </div>
       <SendDocumentSheet open={picking} subjectType={subjectType} subjectId={subjectId} onClose={() => setPicking(false)} />
     </>
