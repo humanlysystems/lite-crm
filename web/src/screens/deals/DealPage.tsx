@@ -292,17 +292,21 @@ function ReopenDialog({ deal, open, onClose, onDone }: { deal: Deal; open: boole
   }
 
   return (
-    <Sheet open={open} title="Reopen deal" sub="The close stays on record with your note." onClose={onClose}>
+    // App-only dialog (the mock reopens at once), built like the mock's close sheets (M:959-981): the deal and
+    // its value as the sub, what happens in a warning block, one field, the message line, then Cancel and primary.
+    <Sheet open={open} title="Reopen deal" sub={`${deal.name}. ${formatMoney(deal.amount, deal.currency)}.`} onClose={onClose}>
       <form onSubmit={submit}>
+        <div className="dlg-warn">
+          <Icon name="alert" />
+          <div>The deal goes back to the pipeline. Its close stays on record with your note.</div>
+        </div>
         <label className="dlg-field">
-          Why reopen it?
-          <textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} autoFocus />
+          <span>Why reopen it?</span>
+          <textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} placeholder="What changed?" autoFocus />
         </label>
-        {error && (
-          <p className="err" role="alert">
-            {error}
-          </p>
-        )}
+        <p className="err" aria-live="polite">
+          {error}
+        </p>
         <div className="dlg-actions">
           <button className="btn" type="button" onClick={onClose}>
             Cancel

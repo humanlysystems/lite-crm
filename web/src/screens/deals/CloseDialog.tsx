@@ -127,7 +127,7 @@ export function CloseDialog({ deal, outcome, pocLive, onClose, onClosed }: Close
           ))}
         </fieldset>
         {lost && (
-          <p className="err" aria-live="polite" style={{ margin: "-8px 0 10px", minHeight: "1em" }}>
+          <p className="err" aria-live="polite">
             {reasonError}
           </p>
         )}
