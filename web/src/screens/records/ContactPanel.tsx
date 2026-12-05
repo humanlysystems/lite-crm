@@ -16,7 +16,7 @@ import { ActionError, useRecordActions } from "./record-actions";
 
 interface ContactDetail {
   contact: Contact;
-  leads: { id: string; name: string; status: LeadStatus; createdAt: string }[];
+  leads: { id: string; name: string; status: LeadStatus; createdAt: string; canOpen: boolean }[];
   timeline: TimelineEntry[];
 }
 
@@ -92,9 +92,15 @@ export function ContactPanel({ id, me, onClose, onChanged }: { id: string; me: S
           <ul className="related">
             {leads.map((l) => (
               <li key={l.id}>
-                <Link to={`/leads/${l.id}`}>
-                  {l.name || "Lead"} <span>{LEAD_STATUS_LABEL[l.status]}</span>
-                </Link>
+                {l.canOpen ? (
+                  <Link to={`/leads/${l.id}`}>
+                    {l.name || "Lead"} <span>{LEAD_STATUS_LABEL[l.status]}</span>
+                  </Link>
+                ) : (
+                  <span className="related-locked">
+                    {l.name || "Lead"} <span>{LEAD_STATUS_LABEL[l.status]}, another rep's</span>
+                  </span>
+                )}
               </li>
             ))}
           </ul>

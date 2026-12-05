@@ -6,6 +6,7 @@ interface General {
   companyName: string;
   timeZone: string;
   ownRecordsOnly: boolean;
+  relatedRecordsOfOthers: "hidden" | "visible";
 }
 
 /** Every IANA zone the browser knows, with the saved one kept even if this browser doesn't list it. */
@@ -109,6 +110,25 @@ export function GeneralPane({ onCompanySaved }: { onCompanySaved?: (name: string
             onChange={(e) => void put({ ownRecordsOnly: e.target.checked })}
           />
         </div>
+        {general.ownRecordsOnly && (
+          <div className="item">
+            <span className="grow">
+              <b>Other reps' records on a rep's own pages</b>
+              <span>
+                A rep's company can have contacts that belong to someone else, and a contact can have their leads and activities. Hidden leaves them out.
+                Visible shows them, but the rep still can't open or change those records.
+              </span>
+            </span>
+            <select
+              aria-label="Other reps' records on a rep's own pages"
+              value={general.relatedRecordsOfOthers}
+              onChange={(e) => void put({ relatedRecordsOfOthers: e.target.value as General["relatedRecordsOfOthers"] })}
+            >
+              <option value="hidden">Hidden</option>
+              <option value="visible">Visible</option>
+            </select>
+          </div>
+        )}
       </div>
       {error && (
         <p className="err" role="alert" style={{ marginTop: 14 }}>

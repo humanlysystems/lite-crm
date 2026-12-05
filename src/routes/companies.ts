@@ -15,7 +15,7 @@ import {
   requireWriter,
   text,
 } from "../crm/common";
-import { guardRecord, ownerScope, scopeFilter } from "../crm/visibility";
+import { canSee, guardRecord, ownerScope, relatedScope, scopeFilter } from "../crm/visibility";
 import { InvalidDomainError, normaliseDomain } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
@@ -127,15 +127,18 @@ export const companyRoutes = new Hono<AppEnv>()
   .get("/:id", async (c) => {
     const id = c.req.param("id");
     const row = await loadCompany(c.env.DB, id);
+    const [scope, related] = [await ownerScope(c), await relatedScope(c)];
     const { results: contacts } = await c.env.DB.prepare(
-      `SELECT id, first_name, last_name, email, title FROM contacts WHERE company_id = ? AND archived_at IS NULL ORDER BY last_name, first_name LIMIT 200`,
+      `SELECT id, first_name, last_name, email, title, owner_id FROM contacts
+        WHERE company_id = ? AND archived_at IS NULL AND (?2 IS NULL OR owner_id = ?2) ORDER BY last_name, first_name LIMIT 200`,
     )
-      .bind(id)
-      .all<{ id: string; first_name: string; last_name: string; email: string | null; title: string }>();
+      .bind(id, related)
+      .all<{ id: string; first_name: string; last_name: string; email: string | null; title: string; owner_id: string | null }>();
     return c.json({
       company: companyJson(row),
-      contacts: contacts.map((p) => ({ id: p.id, firstName: p.first_name, lastName: p.last_name, email: p.email, title: p.title })),
-      timeline: await loadTimeline(c.env.DB, "company", id),
+      // canOpen: with other reps' records set to visible, a rep sees their names here but cannot open them.
+      contacts: contacts.map((p) => ({ id: p.id, firstName: p.first_name, lastName: p.last_name, email: p.email, title: p.title, canOpen: canSee(scope, p.owner_id) })),
+      timeline: await loadTimeline(c.env.DB, "company", id, related),
     });
   })
 

@@ -8,7 +8,7 @@ import { json, seedUser, sessionAs, signIn } from "./helpers";
  */
 afterEach(async () => {
   const { env } = await sessionAs("admin");
-  await env.DB.prepare("DELETE FROM settings WHERE key = 'own_records_only'").run();
+  await env.DB.prepare("DELETE FROM settings WHERE key IN ('own_records_only', 'related_records_of_others')").run();
 });
 
 const uniqueEmail = (label: string) => `${label}-${crypto.randomUUID().slice(0, 8)}@own.example`;
@@ -118,5 +118,48 @@ describe("own records only: a lead's related records", () => {
     const asAdmin = await json<{ matchedContact: { id: string } | null; suggestedCompany: { id: string } | null }>(env, admin.cookie, "GET", `/api/leads/${lead.body.lead.id}`);
     expect(asAdmin.body.matchedContact?.id).toBe(contact.body.contact.id);
     expect(asAdmin.body.suggestedCompany?.id).toBe(company.id);
+  });
+});
+
+describe("own records only: other reps' records on a rep's own pages", () => {
+  /** The rep's company, with one contact of theirs, one of the other rep's, and an activity by each person. */
+  async function companyWithMixedOwners() {
+    const setup = await twoRepsWithOwnRecordsOnly();
+    const { env, admin, otherRep, rep } = setup;
+    const company = (await json<{ company: { id: string } }>(env, admin.cookie, "POST", "/api/companies", { name: "Mixed Co", ownerId: rep.id })).body.company;
+    for (const [firstName, ownerId] of [["Mine", rep.id], ["Theirs", otherRep.id]] as const) {
+      expect((await json(env, admin.cookie, "POST", "/api/contacts", { firstName, companyId: company.id, ownerId })).status).toBe(201);
+    }
+    // Written directly: the other rep can't reach this company through the API, which is the point.
+    const now = new Date().toISOString();
+    await env.DB.prepare(
+      "INSERT INTO activities (id, type, subject, body, owner_id, company_id, created_at, updated_at, created_by) VALUES (?, 'note', 'theirs', '', ?, ?, ?, ?, ?)",
+    )
+      .bind(crypto.randomUUID(), otherRep.id, company.id, now, now, otherRep.id)
+      .run();
+    expect((await json(env, admin.cookie, "POST", "/api/activities", { type: "note", body: "from the admin", companyId: company.id })).status).toBe(201);
+    return { ...setup, company };
+  }
+
+  type CompanyDetail = { contacts: { firstName: string; canOpen: boolean }[]; timeline: { kind: string; subject?: string; body?: string }[] };
+  const notes = (d: CompanyDetail) => d.timeline.filter((e) => e.kind === "activity").map((e) => e.subject || e.body);
+
+  it("hides them by default, keeping an Admin's note", async () => {
+    const { env, rep, company } = await companyWithMixedOwners();
+    const page = (await json<CompanyDetail>(env, rep.cookie, "GET", `/api/companies/${company.id}`)).body;
+    expect(page.contacts.map((p) => p.firstName)).toEqual(["Mine"]);
+    expect(notes(page)).toEqual(["from the admin"]);
+  });
+
+  it("lists them, not openable, when the Admin sets them to visible", async () => {
+    const { env, admin, rep, company } = await companyWithMixedOwners();
+    const saved = await json<{ relatedRecordsOfOthers: string }>(env, admin.cookie, "PUT", "/api/settings/general", { relatedRecordsOfOthers: "visible" });
+    expect(saved.body.relatedRecordsOfOthers).toBe("visible");
+    const page = (await json<CompanyDetail>(env, rep.cookie, "GET", `/api/companies/${company.id}`)).body;
+    expect(page.contacts.map((p) => [p.firstName, p.canOpen]).sort()).toEqual([
+      ["Mine", true],
+      ["Theirs", false],
+    ]);
+    expect(notes(page).sort()).toEqual(["from the admin", "theirs"]);
   });
 });

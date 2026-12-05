@@ -4,7 +4,7 @@ import { auditStatement } from "../audit";
 import { requireUser } from "../auth/require-user";
 import { archiveRoutes } from "../crm/archive";
 import { ListQuery, type OwnerColumns, PAGE_SIZE, VersionBody, notFound, ownerJson, pageOf, parseQuery, requireWriter, text } from "../crm/common";
-import { assertVisible, guardRecord, ownerScope, scopeFilter } from "../crm/visibility";
+import { assertVisible, canSee, guardRecord, ownerScope, relatedScope, scopeFilter } from "../crm/visibility";
 import { LinkedInUrlSchema } from "../crm/linkedin-url";
 import { normaliseEmail } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
@@ -134,16 +134,18 @@ export const contactRoutes = new Hono<AppEnv>()
   .get("/:id", async (c) => {
     const id = c.req.param("id");
     const row = await loadContact(c.env.DB, id);
+    const [scope, related] = [await ownerScope(c), await relatedScope(c)];
     // Leads whose email matched this contact (design §3 dedupe rule 1): shown so nobody works the same person twice.
     const { results: leads } = await c.env.DB.prepare(
-      `SELECT id, name, status, created_at FROM leads WHERE matched_contact_id = ? AND archived_at IS NULL ORDER BY id DESC LIMIT 50`,
+      `SELECT id, name, status, created_at, owner_id FROM leads
+        WHERE matched_contact_id = ? AND archived_at IS NULL AND (?2 IS NULL OR owner_id = ?2) ORDER BY id DESC LIMIT 50`,
     )
-      .bind(id)
-      .all<{ id: string; name: string; status: string; created_at: string }>();
+      .bind(id, related)
+      .all<{ id: string; name: string; status: string; created_at: string; owner_id: string | null }>();
     return c.json({
       contact: contactJson(row),
-      leads: leads.map((l) => ({ id: l.id, name: l.name, status: l.status, createdAt: l.created_at })),
-      timeline: await loadTimeline(c.env.DB, "contact", id),
+      leads: leads.map((l) => ({ id: l.id, name: l.name, status: l.status, createdAt: l.created_at, canOpen: canSee(scope, l.owner_id) })),
+      timeline: await loadTimeline(c.env.DB, "contact", id, related),
     });
   })
 

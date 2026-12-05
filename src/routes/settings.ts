@@ -7,7 +7,7 @@ import { isCurrencyCode } from "../crm/money";
 import { EMAIL_INTAKE_KEY, getEmailIntake } from "../intake/email-settings";
 import { AppError } from "../lib/errors";
 import { jsonCapForText, parseJson } from "../lib/validate";
-import { OWN_RECORDS_KEY } from "../crm/visibility";
+import { OWN_RECORDS_KEY, RELATED_RECORDS_KEY, getRelatedRecords } from "../crm/visibility";
 import { LEGAL_TEXT_KEY } from "../legal/pages";
 import { COMPANY_NAME_KEY, TIME_ZONE_KEY, getSetting, getTimeZone, isTimeZone, putSettingStatement } from "../settings-repo";
 import type { AppEnv } from "../types";
@@ -25,6 +25,7 @@ const CurrenciesBody = z
 const GeneralBody = z.object({
   timeZone: z.string().max(64).refine(isTimeZone, { message: "unknown time zone" }).optional(),
   ownRecordsOnly: z.boolean().optional(),
+  relatedRecordsOfOthers: z.enum(["hidden", "visible"]).optional(),
 });
 const LegalBody = z.object({ privacy: z.string().max(20_000), terms: z.string().max(20_000) });
 /** Two 20k-character texts can exceed the default 64 KB JSON cap. */
@@ -38,6 +39,11 @@ async function openDealCounts(db: D1Database): Promise<Record<string, number>> {
     .prepare("SELECT currency, COUNT(*) AS n FROM deals WHERE outcome = 'open' AND archived_at IS NULL GROUP BY currency")
     .all<{ currency: string; n: number }>();
   return Object.fromEntries(results.map((r) => [r.currency, r.n]));
+}
+
+async function generalSettings(db: D1Database) {
+  const [timeZone, ownRecords, relatedRecordsOfOthers] = await Promise.all([getTimeZone(db), getSetting(db, OWN_RECORDS_KEY), getRelatedRecords(db)]);
+  return { timeZone, ownRecordsOnly: ownRecords === "1", relatedRecordsOfOthers };
 }
 
 export const settingsRoutes = new Hono<AppEnv>()
@@ -55,12 +61,8 @@ export const settingsRoutes = new Hono<AppEnv>()
 
   /** Workspace-wide choices besides currencies and stages (Settings → General). */
   .get("/general", requireRole("admin"), async (c) => {
-    const [name, timeZone, ownRecords] = await Promise.all([
-      getSetting(c.env.DB, COMPANY_NAME_KEY),
-      getTimeZone(c.env.DB),
-      getSetting(c.env.DB, OWN_RECORDS_KEY),
-    ]);
-    return c.json({ companyName: name ?? "", timeZone, ownRecordsOnly: ownRecords === "1" });
+    const [name, rest] = await Promise.all([getSetting(c.env.DB, COMPANY_NAME_KEY), generalSettings(c.env.DB)]);
+    return c.json({ companyName: name ?? "", ...rest });
   })
 
   .put("/general", requireRole("admin"), async (c) => {
@@ -70,11 +72,12 @@ export const settingsRoutes = new Hono<AppEnv>()
     const statements: D1PreparedStatement[] = [];
     if (body.timeZone !== undefined) statements.push(putSettingStatement(db, TIME_ZONE_KEY, body.timeZone, actor.id));
     if (body.ownRecordsOnly !== undefined) statements.push(putSettingStatement(db, OWN_RECORDS_KEY, body.ownRecordsOnly ? "1" : "0", actor.id));
+    if (body.relatedRecordsOfOthers !== undefined) statements.push(putSettingStatement(db, RELATED_RECORDS_KEY, body.relatedRecordsOfOthers, actor.id));
     if (statements.length) {
       statements.push(auditStatement(db, { actorId: actor.id, action: "settings.updated", objectType: "setting", objectId: "general", detail: body }));
       await db.batch(statements);
     }
-    return c.json({ timeZone: await getTimeZone(db), ownRecordsOnly: (await getSetting(db, OWN_RECORDS_KEY)) === "1" });
+    return c.json(await generalSettings(db));
   })
 
   /** The Admin's own privacy and terms text, as Markdown. Empty means the built-in default. */
