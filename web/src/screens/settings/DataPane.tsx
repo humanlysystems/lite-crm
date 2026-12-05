@@ -3,6 +3,7 @@ import { api } from "../../lib/api";
 import { announceLeadsChanged } from "../../lib/crm";
 import { errorMessage } from "../../lib/errors";
 import { plural } from "../../lib/intake";
+import { PaneHead } from "./pane-bits";
 
 type Kind = "companies" | "contacts" | "leads" | "deals";
 const KINDS: { kind: Kind; label: string }[] = [
@@ -42,15 +43,25 @@ const PRESET_NOTE: Record<Preview["preset"], string> = {
 
 const MAX_BYTES = 5 * 1024 * 1024;
 
-/** Import and export (Admin, Manager, Sales). Import is upload → check → import; nothing is written before the last step. */
-export function DataPane() {
+export type DataTab = "import" | "export";
+
+/**
+ * Settings › Import and export (Admin, Manager, Sales), a tab each. Import is upload → check → import;
+ * nothing is written before the last step.
+ */
+export function DataPane({ tab }: { tab: DataTab }) {
   return (
     <div className="pane">
-      <div className="pane-head">
-        <h3>Import and export</h3>
-      </div>
-      <ImportSection />
-      <p className="section-title">Export</p>
+      <PaneHead />
+      {tab === "import" ? <ImportSection /> : <ExportList />}
+    </div>
+  );
+}
+
+function ExportList() {
+  return (
+    <>
+      <p>Every live record you can see, newest first. Archived records are left out. Each export is in the audit log.</p>
       {/* The mock's Settings list rows, each with its action at the end (M:338-343). */}
       <div className="list" aria-label="Export">
         {KINDS.map((k) => (
@@ -65,7 +76,7 @@ export function DataPane() {
           </div>
         ))}
       </div>
-    </div>
+    </>
   );
 }
 
@@ -96,7 +107,11 @@ function ImportSection() {
     setError("");
     setResult(null);
     try {
-      const p = await api<Preview>("POST", `/api/import/${nextKind}/preview`, { csv: next.csv, fileName: next.name, ...(nextMapping ? { mapping: nextMapping } : {}) });
+      const p = await api<Preview>("POST", `/api/import/${nextKind}/preview`, {
+        csv: next.csv,
+        fileName: next.name,
+        ...(nextMapping ? { mapping: nextMapping } : {}),
+      });
       setPreview(p);
       setMapping(p.mapping);
     } catch (e) {
@@ -138,7 +153,6 @@ function ImportSection() {
 
   return (
     <>
-      <p className="section-title">Import</p>
       <p>
         Bring records in from a CSV, such as an export from HubSpot, Pipedrive or a spreadsheet. You'll see what will happen before anything is added.
         Duplicates are skipped, never merged.
@@ -238,8 +252,7 @@ function ImportSection() {
       )}
       {result && (
         <p role="status" className="muted">
-          Imported {plural(result.created, ONE[kind], MANY[kind])}.
-          {result.skipped > 0 && ` Skipped ${plural(result.skipped, "duplicate")}.`}
+          Imported {plural(result.created, ONE[kind], MANY[kind])}.{result.skipped > 0 && ` Skipped ${plural(result.skipped, "duplicate")}.`}
           {result.failed > 0 && ` Left out ${plural(result.failed, "row")} with a problem.`}
           {result.companiesCreated > 0 && ` Added ${plural(result.companiesCreated, "company", "companies")}.`}
         </p>

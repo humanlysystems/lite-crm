@@ -4,7 +4,7 @@ import { ApiError, api } from "../../lib/api";
 import type { TaxId } from "../../lib/invoices";
 import { type Me, hasAnyRole } from "../../lib/types";
 import type { Person } from "./PeoplePane";
-import { FaintNote, SectionTitle, SheetActions, useLoadOnOpen, usePaneActions } from "./pane-bits";
+import { FaintNote, PaneHead, PrimaryAdd, SheetActions, useLoadOnOpen, usePaneActions } from "./pane-bits";
 
 interface Profile {
   legalName: string;
@@ -35,13 +35,22 @@ const FIELDS: { key: keyof Fields; label: string; type?: string; placeholder?: s
 // Mock copy (M:1854-1857), word for word.
 const SLOTS: { slot: Slot; label: string; help: string }[] = [
   { slot: "logo", label: "Logo", help: "Your full logo, any shape: wide, tall or square. Shown up to 200 × 64 on invoices and documents." },
-  { slot: "icon", label: "Icon", help: "Square, at least 256 × 256. Used where the full logo doesn't fit: browser tab, email headers, the signing page, compact invoices." },
+  {
+    slot: "icon",
+    label: "Icon",
+    help: "Square, at least 256 × 256. Used where the full logo doesn't fit: browser tab, email headers, the signing page, compact invoices.",
+  },
   { slot: "seal", label: "Company seal", help: "Transparent PNG. Never shown as a link, only drawn into PDFs. Each use is logged." },
 ];
 
 /** Uploads the raw file; the server reads its type from the bytes, not the name. */
 async function uploadImage(slot: Slot, file: File): Promise<void> {
-  const res = await fetch(`/api/billing/profile/${slot}`, { method: "PUT", headers: { "X-Requested-With": "lite-crm" }, credentials: "same-origin", body: file });
+  const res = await fetch(`/api/billing/profile/${slot}`, {
+    method: "PUT",
+    headers: { "X-Requested-With": "lite-crm" },
+    credentials: "same-origin",
+    body: file,
+  });
   if (!res.ok) {
     const data = (await res.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null;
     throw new ApiError(res.status, data?.error?.code ?? "internal", data?.error?.message ?? "Upload failed. Try again.");
@@ -51,11 +60,14 @@ async function uploadImage(slot: Slot, file: File): Promise<void> {
 const fieldsOf = ({ hasLogo: _logo, hasIcon: _icon, hasSeal: _seal, ...fields }: Profile): Fields => fields;
 const personName = (p: Pick<Person, "name" | "email">) => p.name || p.email;
 
+export type BusinessTab = "details" | "tax-ids" | "branding";
+
 /**
+ * Settings › Business profile: Details, Tax IDs, and Branding (logo, icon, seal and who can apply it).
  * Admin changes it; Accounts open it for the tax and company IDs they manage (the server checks both).
  * Sent invoices keep the details they were sent with.
  */
-export function BusinessPane({ me }: { me: Me }) {
+export function BusinessPane({ me, tab }: { me: Me; tab: BusinessTab }) {
   const isAdmin = hasAnyRole(me.user, "admin");
   const [profile, setProfile] = useState<Profile | null>(null);
   const [fields, setFields] = useState<Fields | null>(null);
@@ -80,7 +92,14 @@ export function BusinessPane({ me }: { me: Me }) {
   const { run, errorNote } = usePaneActions(load);
   useLoadOnOpen(run);
 
-  if (!profile || !fields || !taxIds) return <div className="pane">{errorNote}</div>;
+  if (!profile || !fields || !taxIds) {
+    return (
+      <div className="pane">
+        <PaneHead />
+        {errorNote}
+      </div>
+    );
+  }
 
   /** Saves the profile when a field is left changed: the mock has no Save button. */
   function saveFieldsIfChanged() {
@@ -104,96 +123,119 @@ export function BusinessPane({ me }: { me: Me }) {
 
   return (
     <div className="pane">
-      <h3>Business profile</h3>
-      <p>Printed on invoices and filled into documents. Only Admins can change it, and every change is logged.</p>
+      <PaneHead>{tab === "tax-ids" && <PrimaryAdd label="Add ID" onClick={() => setEditingId("new")} />}</PaneHead>
+      {tab === "details" && <p>Printed on invoices and filled into documents. Only Admins can change it, and every change is logged.</p>}
+      {tab === "tax-ids" && <p>Tax and company registrations, such as TRN, GSTIN, VAT number or trade licence. Switch on the ones invoices should print.</p>}
+      {tab === "branding" && <p>Your logo, icon and company seal, and who may apply the seal.</p>}
       {errorNote}
-      <div className="field-row">
-        {FIELDS.map((f) => (
-          <FieldRow
-            key={f.key}
-            id={`bp-${f.key}`}
-            label={f.label}
-            type={f.type}
-            placeholder={f.placeholder}
-            value={fields[f.key]}
-            disabled={!isAdmin}
-            onChange={(value) => setFields({ ...fields, [f.key]: value })}
-            onCommit={saveFieldsIfChanged}
-          />
-        ))}
-      </div>
+      {tab === "details" && (
+        <div className="field-row">
+          {FIELDS.map((f) => (
+            <FieldRow
+              key={f.key}
+              id={`bp-${f.key}`}
+              label={f.label}
+              type={f.type}
+              placeholder={f.placeholder}
+              value={fields[f.key]}
+              disabled={!isAdmin}
+              onChange={(value) => setFields({ ...fields, [f.key]: value })}
+              onCommit={saveFieldsIfChanged}
+            />
+          ))}
+        </div>
+      )}
 
-      <div className="list gap">
-        {SLOTS.map((s) => (
-          <div className="item media" key={s.slot}>
-            <ImagePreview slot={s.slot} present={has[s.slot]} version={imageVersion} />
-            <span className="grow">
-              <b>{s.label}</b>
-              <span>{s.help}</span>
-            </span>
-            {isAdmin && (
-              <>
-                <label className="btn">
-                  {has[s.slot] ? "Replace" : "Upload"}
-                  <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" aria-label={`${s.label} file`} onChange={(e) => pick(s.slot, e)} />
-                </label>
-                {has[s.slot] && (
-                  <button className="btn quiet" type="button" aria-label={`Remove ${s.label.toLowerCase()}`} onClick={() => void run(() => api("DELETE", `/api/billing/profile/${s.slot}`))}>
-                    Remove
-                  </button>
-                )}
-              </>
+      {tab === "branding" && (
+        <div className="list">
+          {SLOTS.map((s) => (
+            <div className="item media" key={s.slot}>
+              <ImagePreview slot={s.slot} present={has[s.slot]} version={imageVersion} />
+              <span className="grow">
+                <b>{s.label}</b>
+                <span>{s.help}</span>
+              </span>
+              {isAdmin && (
+                <>
+                  <label className="btn">
+                    {has[s.slot] ? "Replace" : "Upload"}
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="sr-only"
+                      aria-label={`${s.label} file`}
+                      onChange={(e) => pick(s.slot, e)}
+                    />
+                  </label>
+                  {has[s.slot] && (
+                    <button
+                      className="btn quiet"
+                      type="button"
+                      aria-label={`Remove ${s.label.toLowerCase()}`}
+                      onClick={() => void run(() => api("DELETE", `/api/billing/profile/${s.slot}`))}
+                    >
+                      Remove
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          ))}
+          {team && (
+            <div className="item">
+              <span className="grow">
+                <b>Who can apply the seal</b>
+                <span>{sealers.length ? sealers.map(personName).join(", ") : "Nobody yet"}</span>
+              </span>
+              <button className="btn quiet" type="button" onClick={() => setChoosingSealers(true)}>
+                Change
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === "tax-ids" && (
+        <>
+          <div className="list">
+            {taxIds.length === 0 && (
+              <div className="item empty-row">
+                <span className="grow">None yet. Add your VAT, GST or TRN number to print it on invoices.</span>
+              </div>
             )}
+            {taxIds.map((t) => (
+              <div className="item" key={t.id}>
+                <span className="grow">
+                  <b>{t.label}</b>
+                  <span className="num">{t.value}</span>
+                </span>
+                <label className="switch-note">
+                  On invoices
+                  <input
+                    type="checkbox"
+                    className="switch"
+                    checked={t.showOnInvoice}
+                    aria-label={`Show ${t.label} on invoices`}
+                    onChange={(e) => void run(() => api("PATCH", `/api/billing/tax-ids/${t.id}`, { showOnInvoice: e.target.checked }))}
+                  />
+                </label>
+                <button className="btn quiet" type="button" aria-label={`Edit ${t.label}`} onClick={() => setEditingId(t)}>
+                  Edit
+                </button>
+                <button
+                  className="btn quiet"
+                  type="button"
+                  aria-label={`Remove ${t.label}`}
+                  onClick={() => void run(() => api("DELETE", `/api/billing/tax-ids/${t.id}`))}
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
           </div>
-        ))}
-        {team && (
-          <div className="item">
-            <span className="grow">
-              <b>Who can apply the seal</b>
-              <span>{sealers.length ? sealers.map(personName).join(", ") : "Nobody yet"}</span>
-            </span>
-            <button className="btn quiet" type="button" onClick={() => setChoosingSealers(true)}>
-              Change
-            </button>
-          </div>
-        )}
-      </div>
-
-      <SectionTitle addLabel="Add ID" onAdd={() => setEditingId("new")}>
-        Tax and company IDs
-      </SectionTitle>
-      <div className="list">
-        {taxIds.length === 0 && (
-          <div className="item empty-row">
-            <span className="grow">None yet. Add your VAT, GST or TRN number to print it on invoices.</span>
-          </div>
-        )}
-        {taxIds.map((t) => (
-          <div className="item" key={t.id}>
-            <span className="grow">
-              <b>{t.label}</b>
-              <span className="num">{t.value}</span>
-            </span>
-            <label className="switch-note">
-              On invoices
-              <input
-                type="checkbox"
-                className="switch"
-                checked={t.showOnInvoice}
-                aria-label={`Show ${t.label} on invoices`}
-                onChange={(e) => void run(() => api("PATCH", `/api/billing/tax-ids/${t.id}`, { showOnInvoice: e.target.checked }))}
-              />
-            </label>
-            <button className="btn quiet" type="button" aria-label={`Edit ${t.label}`} onClick={() => setEditingId(t)}>
-              Edit
-            </button>
-            <button className="btn quiet" type="button" aria-label={`Remove ${t.label}`} onClick={() => void run(() => api("DELETE", `/api/billing/tax-ids/${t.id}`))}>
-              Remove
-            </button>
-          </div>
-        ))}
-      </div>
-      <FaintNote>Removing an ID doesn't change invoices already sent.</FaintNote>
+          <FaintNote>Removing an ID doesn't change invoices already sent.</FaintNote>
+        </>
+      )}
 
       <TaxIdSheet
         target={editingId}
@@ -266,8 +308,20 @@ function useSealPreview(present: boolean, version: number): string | null {
 function ImagePreview({ slot, present, version }: { slot: Slot; present: boolean; version: number }) {
   const sealImage = useSealPreview(slot === "seal" && present, version);
   const source = slot === "seal" ? sealImage : present ? `/api/billing/profile/${slot}?v=${version}` : null;
-  const content = source ? <img src={source} alt="" /> : <span className="faint" style={{ fontSize: ".72rem" }}>{present ? "Seal" : "None"}</span>;
-  return slot === "logo" ? <span className="logo-box">{content}</span> : <span className="upload"><span className="thumb">{content}</span></span>;
+  const content = source ? (
+    <img src={source} alt="" />
+  ) : (
+    <span className="faint" style={{ fontSize: ".72rem" }}>
+      {present ? "Seal" : "None"}
+    </span>
+  );
+  return slot === "logo" ? (
+    <span className="logo-box">{content}</span>
+  ) : (
+    <span className="upload">
+      <span className="thumb">{content}</span>
+    </span>
+  );
 }
 
 interface TaxIdBody {
@@ -276,10 +330,21 @@ interface TaxIdBody {
   showOnInvoice: boolean;
 }
 
-function TaxIdSheet({ target, onClose, onSave }: { target: TaxId | "new" | null; onClose: () => void; onSave: (target: TaxId | "new", body: TaxIdBody) => Promise<boolean> }) {
+function TaxIdSheet({
+  target,
+  onClose,
+  onSave,
+}: {
+  target: TaxId | "new" | null;
+  onClose: () => void;
+  onSave: (target: TaxId | "new", body: TaxIdBody) => Promise<boolean>;
+}) {
   const [form, setForm] = useState<TaxIdBody>({ label: "", value: "", showOnInvoice: true });
   useEffect(() => {
-    if (target) setForm(target === "new" ? { label: "", value: "", showOnInvoice: true } : { label: target.label, value: target.value, showOnInvoice: target.showOnInvoice });
+    if (target)
+      setForm(
+        target === "new" ? { label: "", value: "", showOnInvoice: true } : { label: target.label, value: target.value, showOnInvoice: target.showOnInvoice },
+      );
   }, [target]);
 
   async function submit(event: FormEvent) {
@@ -288,7 +353,12 @@ function TaxIdSheet({ target, onClose, onSave }: { target: TaxId | "new" | null;
   }
 
   return (
-    <Sheet open={target !== null} title={target === "new" ? "Add ID" : "Edit ID"} sub="A tax or company registration: TRN, GSTIN, VAT number, D-U-N-S, trade licence." onClose={onClose}>
+    <Sheet
+      open={target !== null}
+      title={target === "new" ? "Add ID" : "Edit ID"}
+      sub="A tax or company registration: TRN, GSTIN, VAT number, D-U-N-S, trade licence."
+      onClose={onClose}
+    >
       <form onSubmit={submit}>
         <label className="dlg-field">
           Label
@@ -309,7 +379,17 @@ function TaxIdSheet({ target, onClose, onSave }: { target: TaxId | "new" | null;
 }
 
 /** "Who can apply the seal" › Change: the Can apply company seal permission, one switch per active person. */
-function SealersSheet({ open, team, onClose, onSwitch }: { open: boolean; team: Person[]; onClose: () => void; onSwitch: (person: Person, on: boolean) => void }) {
+function SealersSheet({
+  open,
+  team,
+  onClose,
+  onSwitch,
+}: {
+  open: boolean;
+  team: Person[];
+  onClose: () => void;
+  onSwitch: (person: Person, on: boolean) => void;
+}) {
   return (
     <Sheet open={open} title="Who can apply the seal" sub="The same permission as in People. Every use of the seal is in the audit log." onClose={onClose}>
       <div className="list">
@@ -321,7 +401,13 @@ function SealersSheet({ open, team, onClose, onSwitch }: { open: boolean; team: 
                 <b>{personName(p)}</b>
                 <span>{p.email}</span>
               </span>
-              <input type="checkbox" className="switch" aria-label={`${personName(p)} can apply the seal`} checked={p.canApplySeal === 1} onChange={(e) => onSwitch(p, e.target.checked)} />
+              <input
+                type="checkbox"
+                className="switch"
+                aria-label={`${personName(p)} can apply the seal`}
+                checked={p.canApplySeal === 1}
+                onChange={(e) => onSwitch(p, e.target.checked)}
+              />
             </label>
           ))}
       </div>

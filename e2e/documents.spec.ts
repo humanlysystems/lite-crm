@@ -100,7 +100,8 @@ test("an NDA goes from a deal through approval and two signatures to a verified 
   await expect(picker.getByRole("radio", { name: new RegExp(templateName) })).toBeChecked();
   await picker.getByRole("button", { name: "Create draft" }).click();
   // The Send document page: a draft, previewed, with one primary action.
-  const status = page.locator(".toolbar .status");
+  // A direct child: the toolbar's Saving… / Saved indicator holds a .status of its own.
+  const status = page.locator(".toolbar > .status");
   await expect(status).toHaveText("Draft");
   const sendForSigning = page.getByRole("button", { name: "Send for signing" });
 
@@ -137,7 +138,7 @@ test("an NDA goes from a deal through approval and two signatures to a verified 
   await page.getByRole("dialog", { name: "Approve this document?" }).getByRole("button", { name: "Approve" }).click();
   // The card ticks; when it was approved sits in its tooltip, as the mock shows no times on the cards.
   await expect(page.getByLabel("Route").locator("li.ok[title^=\"Approved\"]")).toBeVisible();
-  await expect(page.locator(".toolbar .status")).toHaveText("Signing");
+  await expect(page.locator(".toolbar > .status")).toHaveText("Signing");
 
   // The client signs, then our director countersigns, each through their own link and code.
   const visitor = await context.browser()!.newContext({ baseURL: new URL(page.url()).origin });
@@ -148,11 +149,11 @@ test("an NDA goes from a deal through approval and two signatures to a verified 
 
   // Completed, with a signed PDF whose hash /verify recognises.
   await page.goto(documentUrl);
-  await expect(page.locator(".toolbar .status")).toHaveText("Completed");
+  await expect(page.locator(".toolbar > .status")).toHaveText("Completed");
   await expect.poll(async () => {
     await page.reload();
     // count() does not wait, so wait for the page to load the document before looking for the hash.
-    await expect(page.locator(".toolbar .status")).toHaveText("Completed");
+    await expect(page.locator(".toolbar > .status")).toHaveText("Completed");
     return page.locator('[data-hash="final"]').count();
   }, { timeout: 45_000 }).toBe(1);
   await expect(page.getByRole("link", { name: "Download signed PDF" })).toBeVisible();
@@ -180,7 +181,7 @@ test("a draft whose save fails isn't sent, and only template editors change the 
 
   await signInAs(page, sender.id);
   await page.goto(`/documents/${docId}`);
-  await expect(page.locator(".toolbar .status")).toHaveText("Draft");
+  await expect(page.locator(".toolbar > .status")).toHaveText("Draft");
   // Sales send documents but the seal is the template's rule: shown, not changeable.
   await expect(page.getByLabel(/Apply company seal when Dana Director signs/)).toBeChecked();
   await expect(page.getByLabel(/Apply company seal when Dana Director signs/)).toBeDisabled();

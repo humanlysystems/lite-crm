@@ -133,11 +133,8 @@ export function ApprovalSection({
         <div className="item">
           <span className="grow">
             <b>When to apply it</b>
-            <span>
-              Added at approval, by someone allowed to apply it.
-              {!seal.hasSeal && " Upload the company seal in Business profile first."}
-              {!isAdmin && " Only an Admin can change this."}
-            </span>
+            {/* The mock's words exactly (M:1898). The select is disabled for a Manager, who can't change it. */}
+            <span>Added at approval, by someone allowed to apply it</span>
           </span>
           <select className="inline" aria-label="When to apply the seal" value={seal.mode} disabled={!isAdmin} onChange={(e) => void run(() => api("PUT", "/api/billing/seal", { mode: e.target.value }))}>
             {SEAL_OPTIONS.map((o) => (

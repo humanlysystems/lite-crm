@@ -11,8 +11,8 @@ interface PasskeyChangeEmail {
 
 // A removed passkey can't be removed again, so that notice points at ending the intruder's sessions instead.
 const IF_NOT_YOU: Record<PasskeyChange, string> = {
-  added: "If this wasn't you, remove it in Settings → Profile and tell your admin.",
-  removed: "If this wasn't you, choose Sign out everywhere in Settings → Profile and tell your admin.",
+  added: "If this wasn't you, remove it in Settings → Your profile → Passkeys and tell your admin.",
+  removed: "If this wasn't you, choose Sign out everywhere in Settings → Your profile → Sessions and tell your admin.",
 };
 
 /**

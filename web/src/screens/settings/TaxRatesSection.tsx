@@ -1,8 +1,8 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { type TaxRate, printsAs, rateLabel, taxPartsOf } from "../../lib/invoices";
-import { ConfirmSheet, DefaultPick, FaintNote, SectionTitle, SheetActions } from "./pane-bits";
+import { DefaultPick, FaintNote, PaneHead, type PaneRun, PrimaryAdd, SheetActions } from "./pane-bits";
 
 /** Mirrors TAX_PRESETS in src/invoices/tax-presets.ts (labels only; the server writes the rates). */
 const PRESETS = [
@@ -54,19 +54,22 @@ export function TaxRatesSection({
   rates,
   preset,
   run,
+  errorNote,
 }: {
   rates: TaxRate[];
   preset: PresetKey | null;
-  run: (action: () => Promise<unknown>) => Promise<boolean>;
+  run: PaneRun;
+  /** The pane's error line, shown under this tab's head. */
+  errorNote?: ReactNode;
 }) {
   const [editing, setEditing] = useState<RateDraft | null>(null);
-  const [pendingPreset, setPendingPreset] = useState<PresetKey | null>(null);
 
   return (
     <>
-      <SectionTitle addLabel="Add rate" onAdd={() => setEditing(draftFor(null))}>
-        Tax rates
-      </SectionTitle>
+      <PaneHead>
+        <PrimaryAdd label="Add rate" onClick={() => setEditing(draftFor(null))} />
+      </PaneHead>
+      {errorNote}
       <div className="list gap-xs">
         <div className="item">
           <span className="grow">
@@ -75,7 +78,13 @@ export function TaxRatesSection({
                 this pane to watch change, so "switch to see the invoice change" reads "switch to change the rates". */}
             <span>Switch to change the rates. You can rename, add or remove any rate afterwards.</span>
           </span>
-          <select className="inline" aria-label="Start from" value={preset ?? ""} onChange={(e) => setPendingPreset(e.target.value as PresetKey)}>
+          {/* As the mock: choosing a preset applies it at once (codex review 51). Sent invoices and drafts keep their rates. */}
+          <select
+            className="inline"
+            aria-label="Start from"
+            value={preset ?? ""}
+            onChange={(e) => void run(() => api("POST", "/api/billing/tax-rates/preset", { preset: e.target.value as PresetKey }))}
+          >
             {preset === null && <option value="">Choose…</option>}
             {PRESETS.map((p) => (
               <option key={p.key} value={p.key}>
@@ -95,28 +104,32 @@ export function TaxRatesSection({
               <b>{rateLabel(r)}</b>
               <span>{printsAs(r)}</span>
             </span>
-            <DefaultPick group="default-tax-rate" checked={r.isDefault} onPick={() => void run(() => api("PATCH", `/api/billing/tax-rates/${r.id}`, { isDefault: true }))} />
+            <DefaultPick
+              group="default-tax-rate"
+              checked={r.isDefault}
+              onPick={() => void run(() => api("PATCH", `/api/billing/tax-rates/${r.id}`, { isDefault: true }))}
+            />
             <button className="btn quiet" type="button" aria-label={`Edit ${rateLabel(r)}`} onClick={() => setEditing(draftFor(r))}>
               Edit
             </button>
           </div>
         ))}
       </div>
-      <FaintNote gap>Name each rate what your country calls it: VAT, GST, sales tax. A rate made of parts (CGST + SGST) prints each part on its own line.</FaintNote>
+      <FaintNote gap>
+        Name each rate what your country calls it: VAT, GST, sales tax. A rate made of parts (CGST + SGST) prints each part on its own line.
+      </FaintNote>
 
       <RateSheet
         draft={editing}
         onClose={() => setEditing(null)}
-        onSave={(draft, body) => run(() => (draft.rate ? api("PATCH", `/api/billing/tax-rates/${draft.rate.id}`, body) : api("POST", "/api/billing/tax-rates", { ...body, isDefault: rates.length === 0 })))}
+        onSave={(draft, body) =>
+          run(() =>
+            draft.rate
+              ? api("PATCH", `/api/billing/tax-rates/${draft.rate.id}`, body)
+              : api("POST", "/api/billing/tax-rates", { ...body, isDefault: rates.length === 0 }),
+          )
+        }
         onRemove={(rate) => void run(() => api("DELETE", `/api/billing/tax-rates/${rate.id}`))}
-      />
-      <ConfirmSheet
-        open={pendingPreset !== null}
-        title={`Start from ${PRESETS.find((p) => p.key === pendingPreset)?.label ?? ""}?`}
-        sub="The rates below are replaced with these. Invoices already sent keep their tax lines, and drafts keep the rates they use."
-        confirmLabel="Replace rates"
-        onClose={() => setPendingPreset(null)}
-        onConfirm={() => pendingPreset && void run(() => api("POST", "/api/billing/tax-rates/preset", { preset: pendingPreset }))}
       />
     </>
   );
@@ -148,7 +161,8 @@ function RateSheet({
     if (await onSave(form, body)) onClose();
   }
 
-  const setPart = (index: number, patch: Partial<PartDraft>) => form && setForm({ ...form, parts: form.parts.map((p, i) => (i === index ? { ...p, ...patch } : p)) });
+  const setPart = (index: number, patch: Partial<PartDraft>) =>
+    form && setForm({ ...form, parts: form.parts.map((p, i) => (i === index ? { ...p, ...patch } : p)) });
 
   return (
     <Sheet
@@ -161,22 +175,54 @@ function RateSheet({
         <form onSubmit={submit}>
           <label className="dlg-field">
             Name
-            <input value={form.name} maxLength={60} required autoFocus placeholder="VAT, or GST 18%" onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            <input
+              value={form.name}
+              maxLength={60}
+              required
+              autoFocus
+              placeholder="VAT, or GST 18%"
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+            />
           </label>
           <fieldset className="dlg-field plain">
             <legend>Prints as</legend>
             {form.parts.map((part, i) => (
               <div key={i} style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 6 }}>
-                <input aria-label={`Part ${i + 1} name`} placeholder={i === 0 ? "Same as the name" : "SGST"} value={part.name} maxLength={40} onChange={(e) => setPart(i, { name: e.target.value })} style={{ flex: 1, height: 34, border: "1px solid var(--line-strong)", borderRadius: 8, padding: "0 10px" }} />
-                <input aria-label={`Part ${i + 1} percent`} inputMode="decimal" className="num" required value={part.percent} onChange={(e) => setPart(i, { percent: e.target.value })} style={{ width: 70, height: 34, border: "1px solid var(--line-strong)", borderRadius: 8, padding: "0 10px", textAlign: "right" }} />
+                <input
+                  aria-label={`Part ${i + 1} name`}
+                  placeholder={i === 0 ? "Same as the name" : "SGST"}
+                  value={part.name}
+                  maxLength={40}
+                  onChange={(e) => setPart(i, { name: e.target.value })}
+                  style={{ flex: 1, height: 34, border: "1px solid var(--line-strong)", borderRadius: 8, padding: "0 10px" }}
+                />
+                <input
+                  aria-label={`Part ${i + 1} percent`}
+                  inputMode="decimal"
+                  className="num"
+                  required
+                  value={part.percent}
+                  onChange={(e) => setPart(i, { percent: e.target.value })}
+                  style={{ width: 70, height: 34, border: "1px solid var(--line-strong)", borderRadius: 8, padding: "0 10px", textAlign: "right" }}
+                />
                 %
-                <button className="btn quiet" type="button" aria-label={`Remove part ${i + 1}`} onClick={() => setForm({ ...form, parts: form.parts.filter((_, j) => j !== i) })}>
+                <button
+                  className="btn quiet"
+                  type="button"
+                  aria-label={`Remove part ${i + 1}`}
+                  onClick={() => setForm({ ...form, parts: form.parts.filter((_, j) => j !== i) })}
+                >
                   Remove
                 </button>
               </div>
             ))}
             {form.parts.length < MAX_PARTS && (
-              <button className="btn quiet" type="button" style={{ justifySelf: "start" }} onClick={() => setForm({ ...form, parts: [...form.parts, { name: "", percent: "" }] })}>
+              <button
+                className="btn quiet"
+                type="button"
+                style={{ justifySelf: "start" }}
+                onClick={() => setForm({ ...form, parts: [...form.parts, { name: "", percent: "" }] })}
+              >
                 Add part
               </button>
             )}

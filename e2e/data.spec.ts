@@ -39,7 +39,7 @@ test("an Admin checks a Pipedrive file, imports it, exports leads and finds both
   ].join("\r\n");
 
   await signIn(page, admin.id);
-  await page.goto("/settings/data");
+  await page.goto("/settings/data/import");
   await page.getByLabel("CSV file").setInputFiles({ name: "pipedrive-leads.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
 
   const check = page.getByLabel("Import check");
@@ -51,6 +51,9 @@ test("an Admin checks a Pipedrive file, imports it, exports leads and finds both
   await check.getByRole("button", { name: "Import 2 leads" }).click();
   await expect(page.getByRole("status")).toContainText("Imported 2 leads.");
 
+  // Export is the page's other tab, with its own URL.
+  await page.getByRole("link", { name: "Export", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings\/data\/export$/);
   const downloadPromise = page.waitForEvent("download");
   await page.getByRole("link", { name: "Download leads" }).click();
   const download = await downloadPromise;
@@ -59,7 +62,9 @@ test("an Admin checks a Pipedrive file, imports it, exports leads and finds both
   expect(exported).toContain(`Grace ${tag}`);
   expect(exported).toContain(`Linus ${tag}`);
 
+  // The old audit URL lands on Security › Audit log.
   await page.goto("/settings/audit");
+  await expect(page).toHaveURL(/\/settings\/security\/audit$/);
   const entries = page.getByLabel("Audit entries");
   await expect(entries).toContainText("Import completed");
   await expect(entries).toContainText("Export downloaded");
@@ -92,7 +97,7 @@ test("with own records on, a Sales rep sees only their leads and ticks off their
   );
 
   await signIn(page, admin.id);
-  await page.goto("/settings/people");
+  await page.goto("/settings/general/visibility");
   const toggle = page.getByLabel("Sales see only records they own");
   await toggle.click();
   await expect(toggle).toBeChecked();

@@ -211,7 +211,7 @@ function planDeal(v: Values, line: number, lookup: Lookup): PlannedRow {
   if (!name) return { line, outcome: "error", message: "No deal name." };
   const currency = (v.currency ?? "").trim().toUpperCase() || lookup.currencies.default;
   if (!isCurrencyCode(currency)) return { line, outcome: "error", message: `“${v.currency}” isn't a currency code.` };
-  if (!lookup.currencies.enabled.includes(currency)) return { line, outcome: "error", message: `${currency} isn't turned on in Settings → Currencies.` };
+  if (!lookup.currencies.enabled.includes(currency)) return { line, outcome: "error", message: `${currency} isn't turned on in Settings → General → Currencies.` };
   const amount = parseAmount(v.amount ?? "", currency);
   if (amount === null) return { line, outcome: "error", message: `“${v.amount}” isn't an amount.` };
   const expectedClose = parseDate(v.expectedClose ?? "");

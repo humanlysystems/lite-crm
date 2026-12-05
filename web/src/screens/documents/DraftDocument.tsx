@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../../components/Icon";
+import { SaveStatus, type SaveTracker, useSaveState } from "../../components/SaveStatus";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { type Stage, loadStages } from "../../lib/deals";
@@ -53,12 +54,17 @@ const fieldsOf = (detail: DocumentDetail): DraftFields => ({
  * Send, Preview and a template switch stop instead of going on with the older saved copy; the error is shown
  * through `onError` either way.
  */
-function useDraftAutosave(detail: DocumentDetail, fields: DraftFields, onSaved: (next: DocumentDetail) => void, onError: (message: string) => void) {
+function useDraftAutosave(
+  detail: DocumentDetail,
+  fields: DraftFields,
+  onSaved: (next: DocumentDetail) => void,
+  onError: (message: string) => void,
+  track: SaveTracker["track"],
+) {
   const version = useRef(detail.document.version);
   const savedJson = useRef(JSON.stringify(fieldsOf(detail)));
   const queue = useRef<Promise<void>>(Promise.resolve());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [saving, setSaving] = useState(false);
   const latest = useRef(fields);
   latest.current = fields;
 
@@ -68,17 +74,15 @@ function useDraftAutosave(detail: DocumentDetail, fields: DraftFields, onSaved: 
     const save = queue.current.then(async () => {
       const json = JSON.stringify(latest.current);
       if (json === savedJson.current) return;
-      setSaving(true);
       try {
-        const next = await api<DocumentDetail>("PUT", `/api/documents/${detail.document.id}`, { version: version.current, ...latest.current });
+        // Saving… then Saved in the toolbar; a failure shows through onError, as before.
+        const next = await track(api<DocumentDetail>("PUT", `/api/documents/${detail.document.id}`, { version: version.current, ...latest.current }));
         version.current = next.document.version;
         savedJson.current = json;
         onSaved(next);
       } catch (e) {
         onError(errorMessage(e));
         throw e;
-      } finally {
-        setSaving(false);
       }
     });
     // The queue itself carries on after a failure, so the next change still saves.
@@ -94,7 +98,7 @@ function useDraftAutosave(detail: DocumentDetail, fields: DraftFields, onSaved: 
     timer.current = setTimeout(() => void flush().catch(() => undefined), SAVE_DELAY_MS);
   }, [fields]);
 
-  return { flush, saving, version };
+  return { flush, version };
 }
 
 /** The red notice for fields Send can't fill: unknown names (mock copy), or known ones the record leaves empty. */
@@ -142,7 +146,8 @@ export function DraftDocument({ me, detail, onChange }: DraftDocumentProps) {
   const [stages, setStages] = useState<Stage[]>([]);
   // The stage shown in "Move the deal to" while the box is unticked, so ticking it uses what's shown.
   const [stagePick, setStagePick] = useState<string>("");
-  const autosave = useDraftAutosave(detail, fields, onChange, setError);
+  const saveState = useSaveState();
+  const autosave = useDraftAutosave(detail, fields, onChange, setError, saveState.track);
   const editsTemplates = hasAnyRole(me.user, "admin", "manager");
 
   useEffect(() => {
@@ -201,6 +206,7 @@ export function DraftDocument({ me, detail, onChange }: DraftDocumentProps) {
         <h2 className="hide-m">Send document</h2>
         <span className={documentStatusClass(doc.status)}>{documentStatusLabel(doc.status, doc.phase)}</span>
         <div className="spacer" />
+        <SaveStatus state={saveState.state} />
         <div className="seg hide-m" role="group" aria-label="Mode">
           <button type="button" aria-pressed={mode === "edit"} onClick={() => setMode("edit")}>
             Edit
@@ -349,11 +355,6 @@ export function DraftDocument({ me, detail, onChange }: DraftDocumentProps) {
             <button className="btn quiet" type="button" style={{ color: "var(--bad)" }} onClick={() => setDialog("delete")}>
               Delete draft
             </button>
-            {autosave.saving && (
-              <p className="faint" role="status" style={{ fontSize: ".75rem", margin: "8px 0 0" }}>
-                Saving…
-              </p>
-            )}
           </aside>
         </div>
       </div>

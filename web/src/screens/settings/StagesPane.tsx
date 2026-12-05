@@ -41,12 +41,14 @@ const reasonsBody = (reasons: Reasons) => ({
   lost: reasons.lost.map((r) => ({ id: r.id, label: r.label })),
 });
 
+export type StagesTab = "stages" | "close-reasons";
+
 /**
- * Admin: the pipeline's open stages, in order, as read-only rows with Edit (M: stages). Won and lost aren't
- * stages; the reasons a deal is closed with live here too (app-only, from Close reasons). Every change saves
- * at once: the API takes the whole list, so each edit sends the list as it should now be.
+ * Settings › CRM (Admin). Pipeline stages: the pipeline's open stages, in order, as read-only rows with Edit
+ * (M: stages). Close reasons: what a deal is marked won or lost with. Every change saves at once: the API
+ * takes the whole list, so each edit sends the list as it should now be.
  */
-export function StagesPane() {
+export function StagesPane({ tab }: { tab: StagesTab }) {
   const [stages, setStages] = useState<Stage[] | null>(null);
   const [reasons, setReasons] = useState<Reasons | null>(null);
   const [stageDraft, setStageDraft] = useState<StageDraft | null>(null);
@@ -71,7 +73,14 @@ export function StagesPane() {
       forgetDealSettings();
     });
 
-  if (!stages || !reasons) return <div className="pane">{errorNote}</div>;
+  if (!stages || !reasons) {
+    return (
+      <div className="pane">
+        <PaneHead />
+        {errorNote}
+      </div>
+    );
+  }
 
   function submitStage(draft: StageDraft) {
     const name = draft.name.trim();
@@ -104,83 +113,110 @@ export function StagesPane() {
 
   return (
     <div className="pane">
-      <PaneHead title="Pipeline stages">
-        <PrimaryAdd label="Add stage" disabled={stages.length >= MAX_STAGES} onClick={() => setStageDraft({ index: null, name: "", probability: "50" })} />
+      <PaneHead>
+        {tab === "stages" && (
+          <PrimaryAdd label="Add stage" disabled={stages.length >= MAX_STAGES} onClick={() => setStageDraft({ index: null, name: "", probability: "50" })} />
+        )}
       </PaneHead>
-      <p>The columns of the pipeline, in order. Won and lost aren't stages: a deal is marked won or lost from any stage.</p>
+      {tab === "stages" ? (
+        <p>The columns of the pipeline, in order. Won and lost aren't stages: a deal is marked won or lost from any stage.</p>
+      ) : (
+        <p>What people choose from when they mark a deal won or lost.</p>
+      )}
       {errorNote}
-      <div className="list gap">
-        {stages.map((s, i) => (
-          <div className="item" key={s.id}>
-            <span className="grow">
-              <b>{s.name}</b>
-              <span>
-                {s.probability}% · {openDealsText(s.openDeals)}
-              </span>
-            </span>
-            {/* App-only: the mock has no reordering, but the pipeline's order is set here. */}
-            <button className="btn quiet" type="button" aria-label={`Move ${s.name} up`} disabled={i === 0} onClick={() => void saveStages(swapped(stages, i, -1))}>
-              Up
-            </button>
-            <button
-              className="btn quiet"
-              type="button"
-              aria-label={`Move ${s.name} down`}
-              disabled={i === stages.length - 1}
-              onClick={() => void saveStages(swapped(stages, i, 1))}
-            >
-              Down
-            </button>
-            <button className="btn quiet" type="button" aria-label={`Edit ${s.name}`} onClick={() => setStageDraft({ index: i, name: s.name, probability: String(s.probability) })}>
-              Edit
-            </button>
-          </div>
-        ))}
-      </div>
-
-      {/* App-only (was Close reasons): what people choose when they mark a deal won or lost. */}
-      {(["won", "lost"] as const).map((kind) => (
-        <section key={kind} aria-label={REASON_HEADING[kind]}>
-          <SectionTitle
-            addLabel={`Add ${kind} reason`}
-            onAdd={reasons[kind].length >= MAX_REASONS ? undefined : () => setReasonDraft({ kind, index: null, label: "" })}
-          >
-            {REASON_HEADING[kind]}
-          </SectionTitle>
-          <div className="list gap">
-            {reasons[kind].length === 0 && <EmptyRow>No {kind} reasons yet</EmptyRow>}
-            {reasons[kind].map((r, i) => (
-              <div className="item" key={r.id}>
-                <span className="grow">
-                  <b>{r.label}</b>
+      {tab === "stages" && (
+        <div className="list">
+          {stages.map((s, i) => (
+            <div className="item" key={s.id}>
+              <span className="grow">
+                <b>{s.name}</b>
+                <span>
+                  {s.probability}% · {openDealsText(s.openDeals)}
                 </span>
-                <button
-                  className="btn quiet"
-                  type="button"
-                  aria-label={`Move ${r.label} up`}
-                  disabled={i === 0}
-                  onClick={() => void saveReasons({ ...reasonsBody(reasons), [kind]: swapped(reasons[kind], i, -1) })}
-                >
-                  Up
-                </button>
-                <button
-                  className="btn quiet"
-                  type="button"
-                  aria-label={`Move ${r.label} down`}
-                  disabled={i === reasons[kind].length - 1}
-                  onClick={() => void saveReasons({ ...reasonsBody(reasons), [kind]: swapped(reasons[kind], i, 1) })}
-                >
-                  Down
-                </button>
-                <button className="btn quiet" type="button" aria-label={`Edit ${r.label}`} onClick={() => setReasonDraft({ kind, index: i, label: r.label })}>
-                  Edit
-                </button>
+              </span>
+              {/* App-only: the mock has no reordering, but the pipeline's order is set here. */}
+              <button
+                className="btn quiet"
+                type="button"
+                aria-label={`Move ${s.name} up`}
+                disabled={i === 0}
+                onClick={() => void saveStages(swapped(stages, i, -1))}
+              >
+                Up
+              </button>
+              <button
+                className="btn quiet"
+                type="button"
+                aria-label={`Move ${s.name} down`}
+                disabled={i === stages.length - 1}
+                onClick={() => void saveStages(swapped(stages, i, 1))}
+              >
+                Down
+              </button>
+              <button
+                className="btn quiet"
+                type="button"
+                aria-label={`Edit ${s.name}`}
+                onClick={() => setStageDraft({ index: i, name: s.name, probability: String(s.probability) })}
+              >
+                Edit
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {tab === "close-reasons" && (
+        <>
+          {(["won", "lost"] as const).map((kind) => (
+            <section key={kind} aria-label={REASON_HEADING[kind]}>
+              <SectionTitle
+                addLabel={`Add ${kind} reason`}
+                onAdd={reasons[kind].length >= MAX_REASONS ? undefined : () => setReasonDraft({ kind, index: null, label: "" })}
+              >
+                {REASON_HEADING[kind]}
+              </SectionTitle>
+              <div className="list gap">
+                {reasons[kind].length === 0 && <EmptyRow>No {kind} reasons yet</EmptyRow>}
+                {reasons[kind].map((r, i) => (
+                  <div className="item" key={r.id}>
+                    <span className="grow">
+                      <b>{r.label}</b>
+                    </span>
+                    <button
+                      className="btn quiet"
+                      type="button"
+                      aria-label={`Move ${r.label} up`}
+                      disabled={i === 0}
+                      onClick={() => void saveReasons({ ...reasonsBody(reasons), [kind]: swapped(reasons[kind], i, -1) })}
+                    >
+                      Up
+                    </button>
+                    <button
+                      className="btn quiet"
+                      type="button"
+                      aria-label={`Move ${r.label} down`}
+                      disabled={i === reasons[kind].length - 1}
+                      onClick={() => void saveReasons({ ...reasonsBody(reasons), [kind]: swapped(reasons[kind], i, 1) })}
+                    >
+                      Down
+                    </button>
+                    <button
+                      className="btn quiet"
+                      type="button"
+                      aria-label={`Edit ${r.label}`}
+                      onClick={() => setReasonDraft({ kind, index: i, label: r.label })}
+                    >
+                      Edit
+                    </button>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        </section>
-      ))}
-      <p className="note">A reason you remove stays on the deals already closed with it.</p>
+            </section>
+          ))}
+          <p className="note">A reason you remove stays on the deals already closed with it.</p>
+        </>
+      )}
 
       <StageSheet
         draft={stageDraft}
@@ -227,7 +263,12 @@ function StageSheet({
   }
 
   return (
-    <Sheet open={draft !== null} title={adding ? "Add stage" : "Edit stage"} sub="Probability weighs open deals in this stage in the forecast." onClose={onClose}>
+    <Sheet
+      open={draft !== null}
+      title={adding ? "Add stage" : "Edit stage"}
+      sub="Probability weighs open deals in this stage in the forecast."
+      onClose={onClose}
+    >
       {form && (
         <form onSubmit={submit}>
           <label className="dlg-field">

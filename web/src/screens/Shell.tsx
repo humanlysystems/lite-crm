@@ -165,7 +165,7 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
             Settings
           </Link>
         </nav>
-        <Link to="/settings/profile" className="me">
+        <Link to="/settings/profile/profile" className="me">
           <span className="avatar" style={avatarStyle(user.id)}>
             {initials(user.name, user.email)}
           </span>

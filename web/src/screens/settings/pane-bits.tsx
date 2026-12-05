@@ -1,20 +1,62 @@
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, createContext, useCallback, useContext, useEffect, useState } from "react";
 import { ErrorNote } from "../../components/ErrorNote";
 import { Icon } from "../../components/Icon";
+import { type SaveState, SaveStatus, useSaveTracker } from "../../components/SaveStatus";
 import { Sheet } from "../../components/Sheet";
 import { errorMessage } from "../../lib/errors";
+import { Link } from "../../lib/router";
 
-// The few shapes every settings pane repeats, drawn the way the approved mock draws them (M:1806-1814):
-// a pane's main action beside its title, quiet "+ Add …" buttons on section titles, "Default" radios,
-// faint footnotes, empty lists as one faint row, and a sheet (never window.confirm) before anything destructive.
+// The few shapes every settings pane repeats, drawn the way the approved mocks draw them (M:1806-1814 and
+// settings-regroup.html): the page's title, save status and main action in one head with its tabs below,
+// quiet "+ Add …" buttons on section titles, "Default" radios, faint footnotes, empty lists as one faint row, and a sheet (never window.confirm) before anything destructive.
 
-/** A pane's title, with its main action beside it so it's in the same place on every pane. */
-export function PaneHead({ title, children }: { title: string; children?: ReactNode }) {
+/** One tab of a Settings page as the shell hands it to PaneHead: its label and its own URL. */
+export interface PaneTabLink {
+  label: string;
+  path: string;
+}
+
+/**
+ * What the Settings shell knows about the open page (settings-regroup mock): the page's title, the tabs this
+ * person can open on it, and the save indicator's state. Panes render PaneHead and get all three.
+ */
+export interface SettingsPageInfo {
+  title: string;
+  tabs: PaneTabLink[];
+  currentPath: string;
+  saveState: SaveState;
+}
+
+export const SettingsPageContext = createContext<SettingsPageInfo | null>(null);
+
+/**
+ * A page's title with Saving… / Saved and its main action at the right, then its tabs (one URL each). Every
+ * tab of a page draws the same head, so the title and the tabs stay put while the content below changes.
+ * `title` is only a fallback for a pane rendered outside the Settings shell.
+ */
+export function PaneHead({ title, children }: { title?: string; children?: ReactNode }) {
+  const page = useContext(SettingsPageContext);
+  const tabs = page?.tabs ?? [];
   return (
-    <div className="pane-head">
-      <h3>{title}</h3>
-      {children}
-    </div>
+    <>
+      <div className="pane-head">
+        <h3>{page?.title ?? title}</h3>
+        {page && <SaveStatus state={page.saveState} />}
+        {children}
+      </div>
+      {tabs.length > 1 ? (
+        <nav className="tabs-inline" aria-label={`${page?.title ?? ""} tabs`}>
+          {tabs.map((t) => (
+            <Link key={t.path} to={t.path} aria-current={t.path === page?.currentPath ? "page" : undefined}>
+              {t.label}
+            </Link>
+          ))}
+        </nav>
+      ) : (
+        // The mock leaves the same 14px under a page with one tab, where the tab row would be.
+        <div className="tabs-gap" />
+      )}
+    </>
   );
 }
 
@@ -61,7 +103,19 @@ export function EmptyRow({ children }: { children: ReactNode }) {
 }
 
 /** "Every Default in settings looks and works like Currencies: one radio per row" (M:1806). */
-export function DefaultPick({ group, checked, onPick, label = "Default", disabled }: { group: string; checked: boolean; onPick: () => void; label?: string; disabled?: boolean }) {
+export function DefaultPick({
+  group,
+  checked,
+  onPick,
+  label = "Default",
+  disabled,
+}: {
+  group: string;
+  checked: boolean;
+  onPick: () => void;
+  label?: string;
+  disabled?: boolean;
+}) {
   return (
     <label className="pill defpick">
       <input type="radio" name={group} checked={checked} disabled={disabled} onChange={onPick} />
@@ -127,12 +181,14 @@ export function SheetActions({ submitLabel, onCancel, disabled }: { submitLabel:
  */
 export function usePaneActions(reload: () => Promise<unknown>) {
   const [error, setError] = useState("");
+  const { track } = useSaveTracker();
   const run = useCallback(
-    async (action: () => Promise<unknown>): Promise<boolean> => {
+    async (action: () => Promise<unknown>, options: RunOptions = {}): Promise<boolean> => {
       setError("");
       let ok = true;
       try {
-        await action();
+        // A change shows Saving… then Saved in the page head; a plain (re)load shows nothing.
+        await (options.quiet ? action() : track(action()));
       } catch (e) {
         setError(errorMessage(e));
         ok = false;
@@ -145,15 +201,23 @@ export function usePaneActions(reload: () => Promise<unknown>) {
       }
       return ok;
     },
-    [reload],
+    [reload, track],
   );
   return { error, setError, run, errorNote: <ErrorNote message={error} /> };
 }
 
+export interface RunOptions {
+  /** A load, not a change: no Saving… / Saved. */
+  quiet?: boolean;
+}
+
+/** What panes pass down to their sections: usePaneActions' `run`. */
+export type PaneRun = (action: () => Promise<unknown>, options?: RunOptions) => Promise<boolean>;
+
 /** Loads a pane's data once on open, through `run`, so a failed load shows on the error line. */
-export function useLoadOnOpen(run: (action: () => Promise<unknown>) => Promise<boolean>) {
+export function useLoadOnOpen(run: PaneRun) {
   useEffect(() => {
-    void run(async () => undefined);
+    void run(async () => undefined, { quiet: true });
   }, [run]);
 }
 
