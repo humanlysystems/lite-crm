@@ -323,15 +323,16 @@ const notifyWritePending = () => notifyWrites.newest > notifyWrites.settled;
  * Queues the write of `next` behind any earlier one and settles it at module level, so its outcome reaches
  * whichever switch is mounted when it lands, not only the one that started it.
  */
-function queueNotifyWrite(next: boolean, onMeChanged: MeChange): Promise<void> {
+function queueNotifyWrite(next: boolean, userId: string, onMeChanged: MeChange): Promise<void> {
   const ticket = ++notifyWrites.newest;
   const write = notifyWrites.chain.then(async () => {
     // A newer choice is already queued behind this one: only the newest needs sending.
     if (ticket !== notifyWrites.newest) return;
-    await api("PUT", "/api/me/notify-email", { on: next });
+    // Sent as this person's: the server refuses it if the session now belongs to someone else.
+    await api("PUT", "/api/me/notify-email", { on: next, userId });
     notifyWrites.saved = next;
     // App-level state, alive whichever tab is open.
-    onMeChanged((current) => ({ ...current, notifyEmail: next }));
+    onMeChanged((current) => (current.user.id === userId ? { ...current, notifyEmail: next } : current));
   });
   notifyWrites.chain = write.catch(() => undefined);
   notifyWrites.outstanding.push(write);
@@ -388,7 +389,7 @@ function NotifyEmail({ me, onError, onMeChanged }: RowProps) {
     // Tracked from the moment it is queued, not when it starts: the page's Saving… covers the wait too, so a save
     // that fails meanwhile (a name, say) stays in the same group and can't be followed by a "Saved" for this one.
     // Its failure is reported by queueNotifyWrite to the mounted switch.
-    void track(queueNotifyWrite(next, onMeChanged)).catch(() => undefined);
+    void track(queueNotifyWrite(next, me.user.id, onMeChanged)).catch(() => undefined);
   }
 
   return (

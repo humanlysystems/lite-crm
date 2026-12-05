@@ -291,6 +291,17 @@ describe("notifications", () => {
     expect((await json(env, cookie, "PUT", "/api/me/name", { name: "   " })).status).toBe(400);
   });
 
+  it("refuses a notification write made for another person", async () => {
+    const { env, cookie, user } = await sessionAs("sales");
+    // Queued as someone who has since signed out in another tab: the session now belongs to this person.
+    const other = await json<{ error: { code: string } }>(env, cookie, "PUT", "/api/me/notify-email", { on: false, userId: "someone-else" });
+    expect(other.status).toBe(409);
+    expect(other.body.error.code).toBe("signed_in_as_someone_else");
+    expect((await json<{ notifyEmail: boolean }>(env, cookie, "GET", "/api/me")).body.notifyEmail).toBe(true);
+    expect((await json(env, cookie, "PUT", "/api/me/notify-email", { on: false, userId: user.id })).status).toBe(200);
+    expect((await json<{ notifyEmail: boolean }>(env, cookie, "GET", "/api/me")).body.notifyEmail).toBe(false);
+  });
+
   it("the profile switch turns notification email off", async () => {
     const { env, cookie, sent } = await sessionAs("sales");
     expect((await json<{ notifyEmail: boolean }>(env, cookie, "GET", "/api/me")).body.notifyEmail).toBe(true);

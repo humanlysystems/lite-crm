@@ -171,7 +171,12 @@ export const meRoutes = new Hono<AppEnv>()
 
   /** "Email me about new leads and due tasks" (design §5). Each person's own choice, on by default. */
   .put("/notify-email", requireUser, async (c) => {
-    const { on } = await parseJson(c, z.object({ on: z.boolean() }));
+    const { on, userId } = await parseJson(c, z.object({ on: z.boolean(), userId: z.string().optional() }));
+    // The page names whose choice this is: a write queued before signing out (in another tab) and in again as
+    // someone else must not change the new person's preference.
+    if (userId !== undefined && userId !== c.get("user").id) {
+      throw new AppError(409, "signed_in_as_someone_else", "You signed in as someone else. Reload the page.");
+    }
     await c.env.DB.prepare("UPDATE users SET notify_email = ? WHERE id = ?").bind(on ? 1 : 0, c.get("user").id).run();
     return c.json({ notifyEmail: on });
   });
