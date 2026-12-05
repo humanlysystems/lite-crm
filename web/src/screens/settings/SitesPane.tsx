@@ -26,14 +26,16 @@ function htmlSnippet(form: IntakeForm, turnstileKey: string | null): string {
 
 const embedSnippet = (form: IntakeForm) => [`<div data-lite-crm-form></div>`, `<script src="${form.embedUrl}" async></script>`].join("\n");
 
-const apiSnippet = (form: IntakeForm) =>
+// `site` and `form` label the lead as this site and form ("Received via {site} {form}"). JSON.stringify keeps a
+// name with quotes valid JSON; a single quote would still end the shell string, so it is spelled out.
+const apiSnippet = (site: Site, form: IntakeForm) =>
   [
     `# Server to server: make an API key in Settings, API keys.`,
     `curl ${form.actionUrl.replace(/\/f\/.*$/, "/v1/leads")} \\`,
     `  -H "Authorization: Bearer $LITE_CRM_KEY" \\`,
     `  -H "Content-Type: application/json" \\`,
     `  -H "Idempotency-Key: $(uuidgen)" \\`,
-    `  -d '{"name":"Ada Lovelace","email":"ada@example.com","form":"${form.name}"}'`,
+    `  -d '${JSON.stringify({ name: "Ada Lovelace", email: "ada@example.com", site: site.name, form: form.name }).replaceAll("'", "'\\''")}'`,
   ].join("\n");
 
 /** Admin: websites, their forms, and the code to connect each form (mock: "Websites and forms"). */
@@ -151,7 +153,7 @@ function SiteDetail({ site, turnstileKey, onEdit, onArchive, onAddForm, onEditFo
   const [tested, setTested] = useState("");
   const form = site.forms.find((f) => f.id === formId) ?? site.forms[0] ?? null;
 
-  const code = form ? (snippet === "html" ? htmlSnippet(form, turnstileKey) : snippet === "embed" ? embedSnippet(form) : apiSnippet(form)) : "";
+  const code = form ? (snippet === "html" ? htmlSnippet(form, turnstileKey) : snippet === "embed" ? embedSnippet(form) : apiSnippet(site, form)) : "";
 
   return (
     <section aria-label={`${site.name} forms`}>
