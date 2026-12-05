@@ -2,7 +2,7 @@ import { type Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { documentView } from "../documents/flow";
 import { DOCUMENT_CSS, MAX_SIGNATURE_IMAGE_LENGTH, paperBodyHtml } from "../documents/render";
-import { loadDocRouteSummary } from "../documents/repo";
+import { loadDocRouteSummary, signerJobTitles } from "../documents/repo";
 import { codeDueOnOpen, decline, hasSession, requestCode, sign, type SignerContext, signerForToken, verifyCode } from "../documents/signer";
 import { getBusinessProfile } from "../invoices/billing-settings";
 import { dataUrl } from "../invoices/images";
@@ -19,6 +19,7 @@ import {
   SIGN_PAGE_CSS,
   SIGN_SCRIPT,
   type SignerFacts,
+  actedView,
   codeGate,
   declinedPanel,
   gate,
@@ -130,6 +131,7 @@ async function signerFacts(env: Env, ctx: SignerContext): Promise<SignerFacts> {
     iconDataUrl: await businessIcon(env, profile.iconKey),
     route,
     timeZone,
+    jobTitles: await signerJobTitles(env.DB, route.filter((r) => r.role === "sign").map((r) => r.email)),
   };
 }
 
@@ -189,11 +191,28 @@ const SMALL_FORM_BYTES = 16 * 1024;
  */
 const SIGN_FORM_BYTES = MAX_SIGNATURE_IMAGE_LENGTH * 3 + SMALL_FORM_BYTES;
 
+/**
+ * The answer to a successful sign or decline: the paper beside the Signed or Declined panel (mock M:1646-1650,
+ * 1667-1668). Rendered in this response rather than after a redirect because acting ends the code session, so
+ * the link alone never shows the text again. Reloading re-posts, which fails as "not open" and lands on the
+ * short Signed or Declined page.
+ */
+async function actedPage(c: Context<AppEnv>): Promise<Response> {
+  const token = c.req.param("token")!;
+  const ctx = await signerForToken(c.env, token);
+  if (!ctx || (ctx.row.status !== "signed" && ctx.row.status !== "declined")) return back(c, token);
+  const nonce = randomToken(16);
+  const facts = await signerFacts(c.env, ctx);
+  const inner = actedView(ctx.doc, ctx.row, facts, openRows(facts.route), paperBodyHtml(ctx.doc.title, ctx.doc.body_markdown, null));
+  return signerPage(ctx.doc.title, nonce, signShell(facts, stepLabel(facts.route, ctx.row), inner));
+}
+
 /** Runs a signer action; a known failure comes back to the page as its message key. */
 async function act(
   c: Context<AppEnv>,
   run: (ctx: SignerContext, form: Record<string, string>) => Promise<string | undefined>,
   maxFormBytes = SMALL_FORM_BYTES,
+  onSuccess?: () => Promise<Response>,
 ): Promise<Response> {
   const token = c.req.param("token")!;
   if (!sameOrigin(c)) return c.text("Forbidden.", 403);
@@ -201,7 +220,8 @@ async function act(
   if (ctx instanceof Response) return ctx.status === 429 ? back(c, token, "limited") : ctx;
   const form = await readFormCapped(c.req.raw, maxFormBytes);
   try {
-    return back(c, token, await run(ctx, form));
+    const message = await run(ctx, form);
+    return onSuccess && message === undefined ? await onSuccess() : back(c, token, message);
   } catch (error) {
     if (error instanceof AppError) return back(c, token, MESSAGES[error.code] ? error.code : undefined);
     throw error;
@@ -240,13 +260,13 @@ export const signingRoutes = new Hono<AppEnv>()
     act(c, async (ctx, form) => {
       await sign(c.env, ctx, getCookie(c, SESSION_COOKIE), { typedName: form.typedName ?? "", consent: form.consent === "1", signatureImage: form.signatureImage ?? "" }, requestFacts(c));
       return undefined;
-    }, SIGN_FORM_BYTES),
+    }, SIGN_FORM_BYTES, () => actedPage(c)),
   )
   .post(`${TOKEN}/decline`, (c) =>
     act(c, async (ctx, form) => {
       await decline(c.env, ctx, getCookie(c, SESSION_COOKIE), form.reason ?? "", requestFacts(c));
       return undefined;
-    }),
+    }, SMALL_FORM_BYTES, () => actedPage(c)),
   );
 
 // --- /verify ----------------------------------------------------------------------------------------------

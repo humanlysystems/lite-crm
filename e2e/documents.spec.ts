@@ -35,8 +35,8 @@ async function signThroughLink(page: Page, documentTitle: string, email: string,
   // No document before the code.
   await expect(page.getByRole("button", { name: "Sign", exact: true })).toHaveCount(0);
   sql(`UPDATE signer_codes SET code_hash = '${sha256(`${row!.id}:246810`)}' WHERE recipient_id = '${row!.id}'`);
-  // A pasted or autofilled code spreads across the six boxes.
-  await page.getByLabel("Digit 1").fill("246810");
+  // One character per box: typing moves along the six boxes (a paste spreads across them the same way).
+  await page.getByLabel("Digit 1").pressSequentially("246810");
   await expect(page.getByLabel("Digit 6")).toHaveValue("0");
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByRole("heading", { name: /^Sign as / })).toBeVisible();
@@ -45,7 +45,8 @@ async function signThroughLink(page: Page, documentTitle: string, email: string,
   await page.getByLabel("Type your full name").fill(typedName);
   await page.getByLabel(/I agree to sign electronically/).check();
   await sign.click();
-  await expect(page.getByRole("heading", { name: "Signed", level: 1 })).toBeVisible();
+  // The paper stays beside the Signed panel, as in the mock.
+  await expect(page.getByRole("heading", { name: "Signed", level: 3 })).toBeVisible();
   await expect(page.getByText(`Thank you, ${typedName}.`, { exact: false })).toBeVisible();
 }
 

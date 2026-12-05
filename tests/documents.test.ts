@@ -101,7 +101,8 @@ async function signAs(s: Session, token: string, email: string, typedName: strin
   const verified = await form(s.env, `/s/${token}/verify`, { code: codeIn(mailTo(s, email).at(-1)) });
   expect(verified.location).toBe(`/s/${token}`);
   const signed = await form(s.env, `/s/${token}/sign`, { typedName, consent: "1", signatureImage: "" }, verified.cookie);
-  expect(signed.location).toBe(`/s/${token}`);
+  // Signing answers with the paper beside the Signed panel, not a redirect (the session ends with the act).
+  expect(signed.status).toBe(200);
   return verified.cookie;
 }
 

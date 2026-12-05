@@ -14,7 +14,7 @@ export const SIGN_PAGE_CSS = `${APP_FONT_FACES}
 --shadow-sheet:0 1px 0 rgba(255,255,255,.6) inset,0 12px 40px rgba(14,23,38,.14),0 2px 6px rgba(14,23,38,.06);--r-s:6px;--r-m:10px;--r-l:16px}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%}
-body{font-family:"IBM Plex Sans",system-ui,sans-serif;font-size:.875rem;line-height:1.5;color:var(--ink);background:var(--canvas);-webkit-font-smoothing:antialiased}
+body{font-family:"IBM Plex Sans",system-ui,sans-serif;font-size:.875rem;line-height:1.45;color:var(--ink);background:var(--canvas);-webkit-font-smoothing:antialiased}
 button,input,textarea{font:inherit;color:inherit}
 .muted{color:var(--ink-2)}.faint{color:var(--ink-3)}
 .hint{font-size:.8125rem;color:var(--ink-3);margin:2px 0 0}
@@ -27,7 +27,7 @@ button,input,textarea{font:inherit;color:inherit}
 .btn.lg{height:44px;padding:0 18px;border-radius:var(--r-m);font-size:.95rem;width:100%;justify-content:center}
 .linkish{border:0;background:none;padding:0;color:var(--accent);cursor:pointer;font-size:inherit}
 .dlg-field{display:grid;gap:6px;margin-bottom:14px;font-size:.8125rem}
-.dlg-field input{height:34px;border:1px solid var(--line-strong);border-radius:8px;padding:0 10px;background:var(--surface)}
+.dlg-field input{border:1px solid var(--line-strong);border-radius:8px;padding:8px 10px;background:var(--surface)}
 .dlg-field textarea{border:1px solid var(--line-strong);border-radius:8px;padding:8px 10px;background:var(--surface);resize:vertical}
 .dlg-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:6px}
 .check{display:flex;gap:8px;align-items:flex-start;font-size:.8125rem;margin:0 0 8px}
@@ -47,27 +47,30 @@ button,input,textarea{font:inherit;color:inherit}
 .code input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 18%,transparent)}
 .signwrap{display:grid;grid-template-columns:1fr 340px;gap:24px;max-width:1120px;margin:0 auto;padding:24px 24px 120px;align-items:start}
 .signpanel{position:sticky;top:76px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-l);padding:18px;box-shadow:0 1px 2px rgba(14,23,38,.05)}
-.signpanel h3{margin:0 0 4px;font-size:1rem}
+.signpanel h3{margin:0 0 4px;font-size:1rem;font-weight:700}
 .pad{width:100%;height:120px;border:1px dashed var(--line-strong);border-radius:var(--r-m);background:var(--surface-2);touch-action:none;display:block}
 .typed{font-family:"Snell Roundhand","Segoe Script","Brush Script MT",cursive;font-size:1.6rem;min-height:40px;color:#1B3A8A;padding:4px 2px;border-bottom:1px solid var(--line-strong);margin-bottom:14px}
 .hash{font:.7rem/1.5 "IBM Plex Mono",ui-monospace,monospace;color:var(--ink-3);overflow-wrap:anywhere}
 .paper{width:min(720px,100%);margin:0 auto;background:#fff;border-radius:4px;padding:48px 52px 40px;box-shadow:0 1px 2px rgba(14,23,38,.06),0 8px 28px rgba(14,23,38,.08);font-size:.8125rem;position:relative}
 .paper .parties{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-bottom:28px;line-height:1.55}
 .paper .lbl{font-size:.72rem;color:var(--ink-3);margin-bottom:4px}
-.paper .doc-body h2{font-size:1.125rem;margin:0 0 14px}
-.paper .doc-body h3{font-size:.875rem;margin:18px 0 6px}
-.paper .doc-body h4{font-size:.8125rem;margin:14px 0 4px}
+.paper .doc-body h2{font-size:1.125rem;margin:0 0 14px;font-weight:700}
+.paper .doc-body h3{font-size:.875rem;margin:18px 0 6px;font-weight:700}
+.paper .doc-body h4{font-size:.8125rem;margin:14px 0 4px;font-weight:700}
 .paper .doc-body p{margin:0 0 10px;line-height:1.65;color:var(--ink)}
 .paper .doc-body ul{margin:0 0 10px;padding-left:20px;line-height:1.65}
 .paper .doc-body a{color:var(--accent)}
 .paper.final mark.f{background:none;padding:0}
-.sheet-wrap{display:none;position:fixed;inset:0;z-index:10;background:rgba(14,23,38,.28);padding:16px;place-items:center}
+.sheet-wrap{display:none;position:fixed;inset:0;z-index:10;background:rgba(14,23,38,.28);backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px);padding:16px;place-items:center}
 .sheet-wrap:target{display:grid}
+.sheet-wrap:target .sheet{animation:pop 260ms cubic-bezier(.32,.72,0,1)}
+@keyframes pop{from{opacity:0;transform:scale(.94)}}
+@media (prefers-reduced-motion:reduce){.sheet-wrap:target .sheet{animation:none}}
 .sheet{width:min(440px,100%);background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--r-l);box-shadow:var(--shadow-sheet);padding:20px 22px 18px}
 .sheet h2{margin:0 0 4px;font-size:1.125rem;letter-spacing:-.015em;font-weight:700}
 .sheet p.sub{margin:0 0 16px;color:var(--ink-2);font-size:.8125rem}
 @media (max-width:1240px){.signwrap{grid-template-columns:1fr}.signpanel{position:static}}
-@media (max-width:600px){.paper{padding:32px 22px 28px}.paper .parties{grid-template-columns:1fr}.signbar{padding:12px 16px}.code input{width:40px;height:50px}}`;
+@media (max-width:760px){.signwrap{grid-template-columns:1fr}.paper{padding:28px 20px}.paper .parties{grid-template-columns:1fr}.signpanel{position:static}}`;
 
 /** Everything a signer page needs to say who is asking, read once per request. */
 export interface SignerFacts {
@@ -77,6 +80,8 @@ export interface SignerFacts {
   iconDataUrl: string | null;
   route: DocRouteSummaryRow[];
   timeZone: string;
+  /** Signers' job titles by lowercase email, printed after their name in the signature block. */
+  jobTitles: Map<string, string>;
 }
 
 /** "Sriram at Acme Labs", or just the company when the sender is gone. */
@@ -121,14 +126,16 @@ function signedAtLabel(iso: string, timeZone: string): string {
  * One column per signer, in route order: the client's people "For the Customer", ours "For the Supplier", as the
  * mock words it. A signed column shows the typed name in the signature hand and when; others a blank line.
  */
-export function signatureBlockHtml(route: DocRouteSummaryRow[], timeZone: string): string {
+export function signatureBlockHtml(route: DocRouteSummaryRow[], timeZone: string, jobTitles: Map<string, string>): string {
   const signers = route.filter((r) => r.role === "sign");
   if (signers.length === 0) return "";
   const columns = signers.map((r) => {
     const signed = r.status === "signed";
     const line = signed ? `<div class="typed" style="margin:0 0 4px">${e(r.typed_name || r.name)}</div>` : `<div style="height:44px;border-bottom:1px solid var(--line-strong);margin-bottom:4px"></div>`;
     const when = signed && r.acted_at ? `Signed ${e(signedAtLabel(r.acted_at, timeZone))}` : "Not signed yet";
-    return `<div><div class="lbl">${r.user_id ? "For the Supplier" : "For the Customer"}</div>${line}<b>${e(r.name || r.email)}</b><br><span class="faint">${when}</span></div>`;
+    // "Halima Rahman, Head of Risk", as the mock's sigBlock.
+    const jobTitle = jobTitles.get(r.email.trim().toLowerCase());
+    return `<div><div class="lbl">${r.user_id ? "For the Supplier" : "For the Customer"}</div>${line}<b>${e(r.name || r.email)}</b>${jobTitle ? `, ${e(jobTitle)}` : ""}<br><span class="faint">${when}</span></div>`;
   });
   return `<div class="parties" style="margin-top:32px;align-items:end">${columns.join("")}</div>`;
 }
@@ -149,23 +156,51 @@ export function nextStepSentence(openRows: DocRouteSummaryRow[], companyName: st
   return `Next, ${joinNames(signers.map((r) => r.name || r.email))}${ours ? ` at ${companyName}` : ""} ${verb}. ${after}`;
 }
 
-export function signedPanel(doc: DocumentRow, row: DocRouteSummaryRow, facts: SignerFacts, open: DocRouteSummaryRow[]): string {
+/** The words after signing (mock M:1646-1650). */
+function signedWords(doc: DocumentRow, row: DocRouteSummaryRow, facts: SignerFacts, open: DocRouteSummaryRow[]): { thanks: string; hash: string } {
   const name = row.typed_name || row.name;
   const next = doc.status === "completed" ? nextStepSentence([], facts.companyName) : nextStepSentence(open, facts.companyName);
-  return gate(
-    "Signed",
-    `<p>Thank you, ${e(name)}. ${e(next)}</p><p class="hash">Document fingerprint (SHA-256)<br>${e(doc.original_sha256 ?? "")}</p>`,
-  );
+  return { thanks: `Thank you, ${e(name)}. ${e(next)}`, hash: `Document fingerprint (SHA-256)<br>${e(doc.original_sha256 ?? "")}` };
+}
+
+const declinedWords = (facts: SignerFacts) => `We told ${e(facts.senderName ?? facts.companyName)}. If they send a changed version, you'll get a new email.`;
+
+/** Signed, as a short page in the gate's column: a later visit, without the code session. */
+export function signedPanel(doc: DocumentRow, row: DocRouteSummaryRow, facts: SignerFacts, open: DocRouteSummaryRow[]): string {
+  const words = signedWords(doc, row, facts, open);
+  return gate("Signed", `<p>${words.thanks}</p><p class="hash">${words.hash}</p>`);
 }
 
 export function declinedPanel(facts: SignerFacts): string {
-  const who = facts.senderName ?? facts.companyName;
-  return gate("Declined", `<p>We told ${e(who)}. If they send a changed version, you'll get a new email.</p>`);
+  return gate("Declined", `<p>${declinedWords(facts)}</p>`);
 }
+
+/**
+ * Right after signing or declining, the paper stays beside a Signed or Declined panel, as in the mock
+ * (M:1646-1650, 1667-1668). Only the response to the signer's own sign or decline shows it: the code session
+ * ends with that act, so a later visit to the link gets the short page above and never the text again.
+ */
+export function actedView(doc: DocumentRow, row: DocRouteSummaryRow, facts: SignerFacts, open: DocRouteSummaryRow[], bodyHtml: string): string {
+  const panel =
+    row.status === "signed"
+      ? (() => {
+          const words = signedWords(doc, row, facts, open);
+          return `<h3>Signed</h3><p class="muted" style="font-size:.8125rem;margin:4px 0 14px">${words.thanks}</p><p class="hash">${words.hash}</p>`;
+        })()
+      : `<h3>Declined</h3><p class="muted" style="font-size:.8125rem">${declinedWords(facts)}</p>`;
+  return `<div class="signwrap">${paperHtml(bodyHtml, facts)}<aside class="signpanel">${panel}</aside></div>`;
+}
+
+const paperHtml = (bodyHtml: string, facts: SignerFacts) =>
+  `<div class="paper final"><div class="doc-body">${bodyHtml}</div>${signatureBlockHtml(facts.route, facts.timeZone, facts.jobTitles)}</div>`;
 
 // --- The code gate ----------------------------------------------------------------------------------------
 
-/** Six boxes that move along as you type, take a pasted code, and step back on Backspace. */
+/**
+ * Six one-character boxes (mock M:1639) that move along as you type, spread a pasted code across the boxes, and
+ * step back on Backspace. A phone's one-time-code fill arrives as an input of several characters in the first
+ * box before maxlength trims it in some browsers, so input spreads too.
+ */
 export const CODE_SCRIPT = `(()=>{const box=document.getElementById("code");if(!box)return;const cells=[...box.querySelectorAll("input")];
 const spread=(text,from)=>{const digits=text.replace(/\\D/g,"").split("");digits.forEach((d,i)=>{if(cells[from+i])cells[from+i].value=d});(cells[Math.min(from+digits.length,cells.length-1)]).focus()};
 cells.forEach((c,i)=>{c.addEventListener("input",()=>{if(c.value.length>1){spread(c.value,i);return}if(c.value)cells[i+1]?.focus()});
@@ -183,7 +218,7 @@ export function codeGate(doc: DocumentRow, maskedEmail: string, token: string, f
   const digits = Array.from(
     { length: 6 },
     (_, i) =>
-      `<input name="d${i}" inputmode="numeric" pattern="[0-9]*" maxlength="6" aria-label="Digit ${i + 1}" required${i === 0 ? ' autocomplete="one-time-code"' : ' autocomplete="off"'}>`,
+      `<input name="d${i}" inputmode="numeric" pattern="[0-9]" maxlength="1" aria-label="Digit ${i + 1}" required${i === 0 ? ' autocomplete="one-time-code"' : ' autocomplete="off"'}>`,
   ).join("");
   // Opening the link asks for the first code (the mock sends it straight away). A script posts the same form
   // as "Send a new code", so scanners that only fetch the page send nothing. Scanners that run scripts do send
@@ -202,7 +237,7 @@ ${message}
 
 /** The typed preview, the Sign button's state and the signature pad (mock ink #1B3A8A). */
 export const SIGN_SCRIPT = `(()=>{const name=document.getElementById("sig-name"),typed=document.getElementById("sig-typed"),consent=document.getElementById("sig-consent"),go=document.getElementById("sig-go");
-const ready=()=>{go.disabled=!(name.value.trim().length>=2&&consent.checked)};name.addEventListener("input",()=>{typed.textContent=name.value;ready()});consent.addEventListener("change",ready);ready();
+const ready=()=>{go.disabled=!(name.value.trim().length>3&&consent.checked)};name.addEventListener("input",()=>{typed.textContent=name.value;ready()});consent.addEventListener("change",ready);ready();
 const c=document.getElementById("pad"),f=document.getElementById("sig"),x=c.getContext("2d");let drawn=false,down=false;
 const fit=()=>{const r=c.getBoundingClientRect(),d=window.devicePixelRatio||1;c.width=r.width*d;c.height=r.height*d;x.scale(d,d);x.lineWidth=2;x.lineCap="round";x.strokeStyle="#1B3A8A"};fit();
 const at=v=>{const r=c.getBoundingClientRect();return[v.clientX-r.left,v.clientY-r.top]};
@@ -248,6 +283,5 @@ function declineSheet({ token, facts, declineMessage }: SignViewInput): string {
 }
 
 export function signView(input: SignViewInput): string {
-  const paper = `<div class="paper final"><div class="doc-body">${input.bodyHtml}</div>${signatureBlockHtml(input.facts.route, input.facts.timeZone)}</div>`;
-  return `<div class="signwrap">${paper}${signPanel(input)}</div>${declineSheet(input)}`;
+  return `<div class="signwrap">${paperHtml(input.bodyHtml, input.facts)}${signPanel(input)}</div>${declineSheet(input)}`;
 }
