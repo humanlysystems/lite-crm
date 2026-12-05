@@ -267,6 +267,21 @@ export async function queueDelivery(env: Env, invoiceId: string, viewToken: stri
   return true;
 }
 
+/** Shown after "Email not delivered" when the delivery job threw on every retry and reached the dead-letter queue. */
+export const DELIVERY_JOB_GAVE_UP = "The email could not be sent";
+
+/**
+ * For the dead-letter handler: a delivery job that threw on every retry (D1 unreachable on its first read, say)
+ * never recorded an outcome, and its delivery carries the queued mark, so the reconciler would leave it 'pending'
+ * forever. Marking it failed shows "Email not delivered" with Email again. Guarded on the job's link and on
+ * 'pending', so a newer delivery (Email again, a new view link) or an outcome recorded meanwhile is left alone.
+ */
+export async function failDeadDeliveryJob(env: Env, job: InvoiceDeliverJob): Promise<void> {
+  await env.DB.prepare("UPDATE invoices SET delivery_status = 'failed', delivery_error = ? WHERE id = ? AND view_token_hash = ? AND delivery_status = 'pending'")
+    .bind(DELIVERY_JOB_GAVE_UP, job.invoiceId, await sha256Hex(job.viewToken))
+    .run();
+}
+
 /** Queues the email and the webhook event for a freshly sent invoice, and returns the invoice as it now stands. */
 export async function afterSend(env: Env, invoice: InvoiceRow, viewToken: string): Promise<InvoiceRow> {
   const queued = await queueCommittedDelivery(env, invoice.id, viewToken);

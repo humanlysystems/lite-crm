@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { sendApprovedInvoice, submitForApproval } from "../src/invoices/approvals";
-import { SENT_NOT_QUEUED, SENT_NOT_SHOWN, SendCommittedError, deliverCommittedSend, sentEventId } from "../src/invoices/send";
+import { DELIVERY_JOB_GAVE_UP, SENT_NOT_QUEUED, SENT_NOT_SHOWN, SendCommittedError, deliverCommittedSend, sentEventId } from "../src/invoices/send";
 import { DELIVERY_STALE_AFTER_MS, OWED_EVENT_AFTER_MS, STRANDED_APPROVAL_AFTER_MS, reconcileInvoices } from "../src/jobs/invoice-reconciler";
-import { handleSchedule } from "../src/jobs/queue";
+import { DEAD_LETTER_QUEUE, type Job, handleJobs, handleSchedule } from "../src/jobs/queue";
 import { MINUTE } from "../src/lib/time";
 import { json, sessionAs } from "./helpers";
 import { type Err, type Invoice, draftBody, newInvoice, runJobs, wonDeal } from "./invoice-fixtures";
@@ -522,5 +522,48 @@ describe("a committed send whose email can't be queued or recorded", () => {
     await env.DB.prepare("UPDATE invoices SET delivery_pending_since = ? WHERE id = ?").bind(ago(DELIVERY_STALE_AFTER_MS + MINUTE), inv.id).run();
     await reconcileInvoices(env);
     expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "failed", delivery_error: "The email could not be queued" });
+  });
+});
+
+describe("a delivery job that gave up after its retries", () => {
+  const deadLetter = (env: Env, job: Job) =>
+    handleJobs({ queue: DEAD_LETTER_QUEUE, messages: [{ id: "dead", body: job, attempts: 3, timestamp: new Date(), ack() {}, retry() {} }], ackAll() {}, retryAll() {} } as unknown as MessageBatch<Job>, env);
+
+  it("is marked failed by the dead-letter handler, so Email again shows instead of 'Email queued' forever", async () => {
+    const { env, cookie, user, jobs, sent } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    expect((await send(env, cookie, inv)).body.invoice.deliveryStatus).toBe("pending");
+    const job = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
+    jobs.length = 0;
+    const emailsBefore = sent.length;
+
+    // Every try throws on its first read, so the queue gives up and hands the job to the dead-letter queue.
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let retried = 0;
+    const brokenDb = failingDb(env, (sql) => sql === "SELECT * FROM invoices WHERE id = ?");
+    const tryOnce = { id: "m", body: job, attempts: 1, timestamp: new Date(), ack() {}, retry: () => void retried++ };
+    await handleJobs({ queue: "lite-crm-jobs", messages: [tryOnce], ackAll() {}, retryAll() {} } as unknown as MessageBatch<Job>, brokenDb);
+    expect(retried).toBe(1);
+    // The queued mark keeps the reconciler away, however long it waits.
+    await reconcileInvoices(env, new Date(Date.now() + DELIVERY_STALE_AFTER_MS * 10));
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "pending" });
+
+    await deadLetter(env, job);
+    quiet.mockRestore();
+    expect(sent).toHaveLength(emailsBefore);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "failed", delivery_error: DELIVERY_JOB_GAVE_UP });
+  });
+
+  it("leaves a newer delivery alone when the dead job carried a replaced link", async () => {
+    const { env, cookie, user, jobs } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    const oldJob = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
+    expect((await json(env, cookie, "POST", `/api/invoices/${inv.id}/view-link`)).status).toBe(200);
+
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await deadLetter(env, oldJob);
+    quiet.mockRestore();
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "pending" });
   });
 });

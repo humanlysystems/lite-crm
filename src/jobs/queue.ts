@@ -1,6 +1,6 @@
 import type { WebhookDeliverJob } from "../events";
 import { type EmailReceivedJob, processEmail } from "../intake/email-intake";
-import { type InvoiceDeliverJob, deliverInvoice } from "../invoices/send";
+import { type InvoiceDeliverJob, deliverInvoice, failDeadDeliveryJob } from "../invoices/send";
 import type { ApprovalNotifyJob } from "../invoices/approvals";
 import { type DocumentJob, completeDocument, prepareSentDocument, remindAndExpireDocuments } from "../documents/flow";
 import { type LeadAssignedJob, remindDueTasks, sendInvoiceApproval, sendLeadAssigned } from "../notify";
@@ -82,14 +82,17 @@ export async function handleJobs(batch: MessageBatch<Job>, env: Env): Promise<vo
 }
 
 /**
- * Messages that threw on every try. A webhook delivery is marked dead so the Admin sees it and can replay it;
- * anything else is logged (an email job's raw message is still in R2) and acked.
+ * Messages that threw on every try. A webhook delivery is marked dead so the Admin sees it and can replay it; an
+ * invoice email's delivery is marked failed so the invoice shows Email again; anything else is logged (an email
+ * job's raw message is still in R2) and acked.
  */
 async function handleDeadLetters(batch: MessageBatch<Job>, env: Env): Promise<void> {
   for (const message of batch.messages) {
     try {
-      if (message.body?.type === "webhook.deliver") await markDeliveryDead(env, message.body.deliveryId);
-      else logError(message.body?.type, message.attempts, new Error("job gave up after its retries"));
+      const job = message.body;
+      if (job?.type === "webhook.deliver") await markDeliveryDead(env, job.deliveryId);
+      else if (job?.type === "invoice.deliver") await failDeadDeliveryJob(env, job);
+      else logError(job?.type, message.attempts, new Error("job gave up after its retries"));
       message.ack();
     } catch (error) {
       logError(message.body?.type, message.attempts, error);
