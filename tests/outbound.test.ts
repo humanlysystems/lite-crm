@@ -284,6 +284,13 @@ describe("notifications", () => {
     expect(jobs.length).toBe(before);
   });
 
+  it("a person renames themselves in Your profile; blank names are refused", async () => {
+    const { env, cookie } = await sessionAs("viewer");
+    expect((await json(env, cookie, "PUT", "/api/me/name", { name: "  Jo Doyle  " })).body).toEqual({ name: "Jo Doyle" });
+    expect((await json<{ user: { name: string } }>(env, cookie, "GET", "/api/me")).body.user.name).toBe("Jo Doyle");
+    expect((await json(env, cookie, "PUT", "/api/me/name", { name: "   " })).status).toBe(400);
+  });
+
   it("the profile switch turns notification email off", async () => {
     const { env, cookie, sent } = await sessionAs("sales");
     expect((await json<{ notifyEmail: boolean }>(env, cookie, "GET", "/api/me")).body.notifyEmail).toBe(true);

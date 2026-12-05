@@ -158,6 +158,17 @@ export const meRoutes = new Hono<AppEnv>()
     return c.json({ ownViewCurrency: currency });
   })
 
+  /** Your profile › Name (the approved Settings mock): each person names themselves; the email stays as invited. */
+  .put("/name", requireUser, async (c) => {
+    const { name } = await parseJson(c, z.object({ name: z.string().trim().min(1).max(120) }));
+    const user = c.get("user");
+    await c.env.DB.batch([
+      c.env.DB.prepare("UPDATE users SET name = ?, updated_at = ? WHERE id = ?").bind(name, new Date().toISOString(), user.id),
+      auditStatement(c.env.DB, { actorId: user.id, action: "user.renamed", objectType: "user", objectId: user.id }),
+    ]);
+    return c.json({ name });
+  })
+
   /** "Email me about new leads and due tasks" (design §5). Each person's own choice, on by default. */
   .put("/notify-email", requireUser, async (c) => {
     const { on } = await parseJson(c, z.object({ on: z.boolean() }));

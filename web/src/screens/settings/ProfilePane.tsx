@@ -67,9 +67,7 @@ export function ProfilePane({ me, tab }: { me: Me; tab: ProfileTab }) {
       </PaneHead>
       {tab === "profile" && (
         <>
-          <p>
-            {me.user.name || me.user.email}, {me.user.email}. Role: {rolesLabel(me.user.roles)}.
-          </p>
+          <p>Role: {rolesLabel(me.user.roles)}. An Admin changes roles in People.</p>
           <ProfileRows me={me} />
         </>
       )}
@@ -190,6 +188,11 @@ function ProfileRows({ me }: { me: Me }) {
   return (
     <>
       <div className="list">
+        <NameField me={me} onError={setError} />
+        <div className="field">
+          <label htmlFor="profile-email">Email</label>
+          <input id="profile-email" value={me.user.email} disabled />
+        </div>
         <ViewCurrency me={me} onError={setError} />
         <NotifyEmail me={me} onError={setError} />
       </div>
@@ -234,6 +237,38 @@ function ViewCurrency({ me, onError }: { me: Me; onError: (message: string) => v
           </option>
         ))}
       </select>
+    </div>
+  );
+}
+
+/** The person's own name, saved when the field loses focus or on Enter, like the company name. */
+function NameField({ me, onError }: { me: Me; onError: (message: string) => void }) {
+  const [saved, setSaved] = useState(me.user.name);
+  const [name, setName] = useState(me.user.name);
+  const { track } = useSaveTracker();
+
+  async function save() {
+    const next = name.trim();
+    if (next === saved) return;
+    if (!next) {
+      setName(saved);
+      onError("Enter your name.");
+      return;
+    }
+    onError("");
+    try {
+      await track(api("PUT", "/api/me/name", { name: next }));
+      setSaved(next);
+      setName(next);
+    } catch (e) {
+      onError(errorMessage(e));
+    }
+  }
+
+  return (
+    <div className="field">
+      <label htmlFor="profile-name">Name</label>
+      <input id="profile-name" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} onBlur={() => void save()} onKeyDown={(e) => e.key === "Enter" && void save()} />
     </div>
   );
 }
