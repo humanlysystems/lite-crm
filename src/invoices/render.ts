@@ -152,9 +152,78 @@ export function lineTaxLabel(taxes: readonly Pick<TaxAmount, "name" | "rateBp">[
   return taxes.map((t) => `${t.name} ${formatRate(t.rateBp)}`).join(" + ");
 }
 
-const FONT_FACES = [400, 500, 600, 700]
-  .map((w) => `@font-face{font-family:"IBM Plex Sans";font-weight:${w};src:url("/fonts/ibm-plex-sans-latin-${w}-normal.woff2") format("woff2")}`)
-  .join("");
+// IBM Plex Mono is only drawn by the Ledger layout's figures; a face that no rule uses is never downloaded.
+const FONT_FACES = [
+  ...[400, 500, 600, 700].map((w) => `@font-face{font-family:"IBM Plex Sans";font-weight:${w};src:url("/fonts/ibm-plex-sans-latin-${w}-normal.woff2") format("woff2")}`),
+  ...[400, 500].map((w) => `@font-face{font-family:"IBM Plex Mono";font-weight:${w};src:url("/fonts/ibm-plex-mono-latin-${w}-normal.woff2") format("woff2")}`),
+].join("");
+
+/**
+ * The seven layouts added with the mock's template cards (mocks/settings-regroup.html, `.t-<id>`), each written
+ * as changes to the shared paper rules above them, as the mock writes them. Standard, Modern and Compact keep
+ * their own rules in paperStyle. Colours the mock writes out (#F3F5F8 tints, #D5DAE3 rules) are kept as written.
+ */
+const LAYOUT_CSS: Partial<Record<TemplateLayout, string>> = {
+  // Generous white space, hairline rules, a large total.
+  minimal: `.page{padding:72px 76px 56px}
+.watermark{top:36px;left:76px}
+.mark{border-radius:50%}
+h1{font-weight:400;color:#6B7385}
+th{border-bottom-color:var(--line)}
+td{border-bottom:0;padding:10px 6px}
+.sums{width:380px}
+.sums .tot{border-top:0;font-size:1.875rem;font-weight:500;letter-spacing:-.02em;padding-top:12px;white-space:nowrap}`,
+  // Shaded head row, zebra lines and fixed-width figures.
+  ledger: `th{background:#F3F5F8;padding:9px 10px;border-bottom:0}
+td{padding:10px;border-bottom:0}
+tbody tr:nth-child(even) td{background:#F8F9FB}
+td.r,.sums .r,.meta b{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:.95em}`,
+  // Centred head over a strong rule, seller details under it. The mock's title is weight 300, which isn't one of
+  // the self-hosted weights, so it prints at 400 rather than a synthesised light.
+  executive: `.ph{flex-direction:column;align-items:center;text-align:center;gap:12px;border-bottom:2px solid var(--ink);padding-bottom:22px;margin-bottom:16px}
+.ph .mark,.ph .logo-full{margin:0 auto}
+h1{font-weight:400;font-size:2.125rem;letter-spacing:.02em;text-align:center}
+.meta{text-align:center}
+.seller-line{text-align:center;margin-bottom:32px;line-height:1.55}
+.seller-line .brand-text{margin-top:0}
+.sums .tot{border-top:2px solid var(--ink)}`,
+  // A tinted side column with the seller, the customer and how to pay; the lines and totals beside it.
+  sidebar: `.page{padding:0;display:flex;align-items:stretch}
+.side{width:220px;flex:none;background:#F3F5F8;padding:48px 24px 40px;line-height:1.55}
+.side .logo-full{max-width:100%}
+.side .parties{grid-template-columns:1fr;gap:22px;margin:32px 0 0}
+.side .pay{grid-template-columns:1fr;gap:16px;margin-top:22px;padding-top:0;border-top:0}
+.mainc{flex:1;min-width:0;position:relative;padding:48px 36px 40px}
+.mainc .watermark{left:36px}
+.ph{align-items:flex-start}
+.ph h1{text-align:left}`,
+  // The accent on the top edge, the title and the table head.
+  accent: `.page{border-top:8px solid var(--accent)}
+h1{color:var(--accent)}
+th{color:var(--accent);border-bottom:2px solid var(--accent)}`,
+  // The total and due date in a tinted band under the head, for quick paying.
+  due: `.ph{margin-bottom:28px}
+.due{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:26px;padding:18px 20px;border-radius:10px;background:color-mix(in srgb,var(--accent) 8%,#fff)}
+.due strong{display:block;font-size:1.75rem;letter-spacing:-.02em;font-weight:650;font-variant-numeric:tabular-nums}`,
+  // Bordered table, party boxes and a totals box, like a printed form.
+  boxed: `.parties>div{border:1px solid #D5DAE3;border-radius:6px;padding:12px 14px}
+.parties>div:empty{border:0;padding:0}
+table{border:1px solid #D5DAE3;margin-bottom:0}
+th,td{border:1px solid #D5DAE3;padding:9px 10px}
+th{background:#F8F9FB}
+.sums{border:1px solid #D5DAE3;border-top:0;padding:8px 10px}`,
+};
+
+/** What a layout changes in the phone rules, applied after them. */
+const LAYOUT_PHONE_CSS: Partial<Record<TemplateLayout, string>> = {
+  minimal: ".sums .tot{font-size:1.375rem}",
+  executive: "h1,.meta{text-align:center}",
+  sidebar: `.page{flex-direction:column;padding:0}
+.side,.mainc{width:auto;padding:28px 20px}
+.mainc .watermark{position:static}`,
+  due: `.due{flex-direction:column;align-items:flex-start;gap:6px}
+.due strong{font-size:1.5rem}`,
+};
 
 /**
  * The mock's `.paper` rules with its colour tokens written out. The page is the paper: the app frames it on its
@@ -171,7 +240,8 @@ th,td{padding:8px 3px}
 .ph{flex-direction:column;gap:14px}
 h1,.meta{text-align:left}
 .watermark{position:static;margin-bottom:12px}
-${modern ? ".ph{margin:-28px -20px 24px;padding:24px 20px}" : ""}`;
+${modern ? ".ph{margin:-28px -20px 24px;padding:24px 20px}" : ""}
+${LAYOUT_PHONE_CSS[layout] ?? ""}`;
   return `${fontCss}
 :root{color-scheme:light only;--accent:${accent};--ink:#0E1726;--ink-2:#5B6577;--ink-3:#8A93A3;--line:rgba(14,23,38,.08);--line-strong:rgba(14,23,38,.14)}
 *{box-sizing:border-box}
@@ -213,7 +283,9 @@ ${
 .ph .logo-full{filter:brightness(0) invert(1)}
 .ph .mark{background:#fff;color:var(--ink)}
 th{color:var(--accent);border-bottom-color:var(--accent)}
-.sums .tot{color:var(--accent)}`
+.sums .tot{border-top:0;margin-top:4px;padding:10px 12px;background:var(--accent);color:#fff}
+.sums .tot:not(.r){border-radius:6px 0 0 6px}
+.sums .tot.r{border-radius:0 6px 6px 0;margin-left:-17px;padding-left:13px}`
     : ""
 }
 ${
@@ -227,6 +299,7 @@ td{padding:6px}
 .brand-compact .mark,.brand-compact .icon{margin:0;width:34px;height:34px;border-radius:8px;object-fit:contain}`
     : ""
 }
+${LAYOUT_CSS[layout] ?? ""}
 /* The mock's phone rules, at its 760px breakpoint (see PhoneRules). */
 ${phoneRules === "always" ? phone : phoneRules === "viewport" ? `@media (max-width:760px){\n${phone}\n}` : ""}
 @media print{.page{max-width:none}}`;
@@ -243,10 +316,22 @@ function brandBlock(view: InvoiceView): string {
     const shortAddress = [seller.address.split("\n").filter(Boolean).at(-1), seller.country].filter(Boolean).join(", ");
     return `<div class="brand-compact">${icon}<div><b>${e(legalName || "—")}</b>${shortAddress ? `<br><span class="muted">${e(shortAddress)}</span>` : ""}</div></div>`;
   }
+  return `${brandMark(view)}${brandText(view)}`;
+}
+
+/** The full logo, the icon when the template asks for it, or a letter mark when neither was uploaded. */
+function brandMark(view: InvoiceView): string {
+  const seller = view.seller;
   const image = view.template.options.useIcon ? seller.icon : seller.logo;
-  const mark = image ? `<img class="logo-full" src="${image}" alt="${e(seller.name)}">` : `<div class="mark">${letter}</div>`;
+  return image ? `<img class="logo-full" src="${image}" alt="${e(seller.name)}">` : `<div class="mark">${e((seller.name.trim()[0] ?? "·").toUpperCase())}</div>`;
+}
+
+/** The seller's legal name, address, country and billing email. */
+function brandText(view: InvoiceView): string {
+  const seller = view.seller;
+  const legalName = seller.legalName || seller.name;
   const details = [seller.address ? lines(seller.address) : "", seller.country ? e(seller.country) : "", seller.email ? e(seller.email) : ""].filter(Boolean).join("<br>");
-  return `${mark}<div class="brand-text"><b>${e(legalName || "—")}</b>${details ? `<br><span class="muted">${details}</span>` : ""}</div>`;
+  return `<div class="brand-text"><b>${e(legalName || "—")}</b>${details ? `<br><span class="muted">${details}</span>` : ""}</div>`;
 }
 
 /** Number, Issued, Due "(30 days)"; a credit note names the invoice it credits and has no due date. */
@@ -370,11 +455,66 @@ function approvalBlock(view: InvoiceView): string {
   return "";
 }
 
+/**
+ * Amount first: the total and when it's due, in a band under the head. A credit note has no due date, so its
+ * band says what it is instead.
+ */
+function dueBand(view: InvoiceView): string {
+  const total = `${e(view.currency)} ${formatAmount(view.totalMinor, view.currency)}`;
+  const label = view.kind === "credit_note" ? "Total credit" : `Amount due by ${formatDate(view.dueDate)}`;
+  const which = view.kind === "credit_note" ? "Credit note" : "Invoice";
+  return `<div class="due"><div><div class="lbl">${label}</div><strong>${total}</strong></div><span class="muted">${which}${view.number ? ` ${e(view.number)}` : ""}</span></div>`;
+}
+
+/** Notes, seal and approver, footer: the same closing parts, in the same order, on every layout. */
+function closingBlocks(view: InvoiceView): string {
+  const footer = view.template.options.footer;
+  return `${notesBlock(view)}
+${approvalBlock(view)}
+${footer ? `<div class="foot">${lines(footer)}</div>` : ""}`;
+}
+
+type Money = (minor: number) => string;
+
+/** Every layout but Sidebar: the head across the top, then parties, lines, totals and the rest down the page. */
+function stackedBody(view: InvoiceView, title: string, watermark: string | null, money: Money): string {
+  const layout = view.template.layout;
+  // Executive centres the mark, title and dates over its rule; the seller's details follow under the rule.
+  const head =
+    layout === "executive"
+      ? `<div class="ph"><div>${brandMark(view)}</div><div><h1>${e(title)}</h1>${metaBlock(view)}</div></div>
+<div class="seller-line">${brandText(view)}</div>`
+      : `<div class="ph"><div>${brandBlock(view)}</div><div><h1>${e(title)}</h1>${metaBlock(view)}</div></div>`;
+  return [
+    watermark ? `<div class="watermark">${watermark}</div>` : "",
+    head,
+    ...(layout === "due" ? [dueBand(view)] : []),
+    partiesBlock(view),
+    linesTable(view, money),
+    sumsBlock(view),
+    payBlock(view),
+    closingBlocks(view),
+  ].join("\n");
+}
+
+/** Sidebar: seller, customer and how to pay in the tinted side column; the title, lines and totals beside it. */
+function sidebarBody(view: InvoiceView, title: string, watermark: string | null, money: Money): string {
+  return `<aside class="side">${brandBlock(view)}
+${partiesBlock(view)}
+${payBlock(view)}</aside>
+<div class="mainc">${watermark ? `<div class="watermark">${watermark}</div>` : ""}
+<div class="ph"><h1>${e(title)}</h1>${metaBlock(view)}</div>
+${linesTable(view, money)}
+${sumsBlock(view)}
+${closingBlocks(view)}</div>`;
+}
+
 export function renderInvoiceHtml(view: InvoiceView, options: RenderOptions = {}): string {
   const { template, currency } = view;
   const title = view.kind === "credit_note" ? "Credit note" : template.title;
   const money = (minor: number) => formatAmount(minor, currency);
   const watermark = watermarkText(view);
+  const body = template.layout === "sidebar" ? sidebarBody(view, title, watermark, money) : stackedBody(view, title, watermark, money);
 
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -382,14 +522,6 @@ export function renderInvoiceHtml(view: InvoiceView, options: RenderOptions = {}
 <title>${e(title)}${view.number ? ` ${e(view.number)}` : ""} · ${e(view.seller.name)}</title>
 <style>${paperStyle(template.layout, template.options.accent, options.fontCss, options.phoneRules)}</style></head>
 <body><main class="page tpl-${template.layout}">
-${watermark ? `<div class="watermark">${watermark}</div>` : ""}
-<div class="ph"><div>${brandBlock(view)}</div><div><h1>${e(title)}</h1>${metaBlock(view)}</div></div>
-${partiesBlock(view)}
-${linesTable(view, money)}
-${sumsBlock(view)}
-${payBlock(view)}
-${notesBlock(view)}
-${approvalBlock(view)}
-${template.options.footer ? `<div class="foot">${lines(template.options.footer)}</div>` : ""}
+${body}
 </main></body></html>`;
 }
