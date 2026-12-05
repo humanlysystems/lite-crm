@@ -3,7 +3,7 @@ import { Icon } from "../../components/Icon";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
-import { ROLE_LABEL, type Me, type Role } from "../../lib/types";
+import { EXTRA_ROLES, type ExtraRole, ROLE_LABEL, type Me, type Role } from "../../lib/types";
 import { initials } from "../../lib/initials";
 
 interface Person {
@@ -11,6 +11,8 @@ interface Person {
   email: string;
   name: string;
   role: Role;
+  /** Roles on top of the main one: what they may do is everything any of their roles allows. */
+  extraRoles: ExtraRole[];
   active: number;
   passkeys: number;
   canApproveInvoices: number;
@@ -34,9 +36,18 @@ const PERMISSIONS: { key: "canApproveInvoices" | "canApproveDocuments" | "canApp
   { key: "canApplySeal", label: "Can apply company seal", help: "Puts the company seal on invoices and countersigned documents. Every use is in the audit log." },
 ];
 
-function permissionNote(p: Person): string {
+/** The extra roles offered next to a main role: Admin already does everything, so it gets none. */
+const extrasFor = (main: Role): ExtraRole[] => (main === "admin" ? [] : EXTRA_ROLES.filter((r) => r !== main));
+
+function accessNote(p: Person): string {
+  const roles = p.extraRoles.length;
   const held = PERMISSIONS.filter((perm) => p[perm.key] === 1).length;
-  return held === 0 ? "Permissions" : held === 1 ? "1 permission" : `${held} permissions`;
+  const parts = [roles && `+${roles} ${roles === 1 ? "role" : "roles"}`, held && `${held} ${held === 1 ? "permission" : "permissions"}`].filter(Boolean);
+  return parts.length ? parts.join(", ") : "Roles and permissions";
+}
+
+function withExtra(extras: readonly ExtraRole[], role: ExtraRole, on: boolean): ExtraRole[] {
+  return EXTRA_ROLES.filter((r) => (r === role ? on : extras.includes(r)));
 }
 
 function signInNote(p: Person): string {
@@ -49,7 +60,7 @@ export function PeoplePane({ me }: { me: Me }) {
   const [people, setPeople] = useState<Person[] | null>(null);
   const [error, setError] = useState("");
   const [inviting, setInviting] = useState(false);
-  const [invite, setInvite] = useState({ email: "", name: "", role: "sales" as Role });
+  const [invite, setInvite] = useState({ email: "", name: "", role: "sales" as Role, extraRoles: [] as ExtraRole[] });
   const [deactivating, setDeactivating] = useState<Person | null>(null);
   const [granting, setGranting] = useState<Person | null>(null);
   const [resetting, setResetting] = useState<Person | null>(null);
@@ -80,8 +91,8 @@ export function PeoplePane({ me }: { me: Me }) {
   function sendInvite(event: FormEvent) {
     event.preventDefault();
     setInviting(false);
-    void run(() => api("POST", "/api/users", invite));
-    setInvite({ email: "", name: "", role: "sales" });
+    void run(() => api("POST", "/api/users", { ...invite, extraRoles: invite.extraRoles.filter((r) => extrasFor(invite.role).includes(r)) }));
+    setInvite({ email: "", name: "", role: "sales", extraRoles: [] });
   }
 
   const label = (p: Person) => p.name || p.email;
@@ -132,8 +143,9 @@ export function PeoplePane({ me }: { me: Me }) {
                 ))}
               </select>
             )}
-            <button className="btn quiet" type="button" aria-label={`Permissions for ${label(p)}`} onClick={() => setGranting(p)}>
-              {permissionNote(p)}
+            {p.extraRoles.length > 0 && <span className="pill">+ {p.extraRoles.map((r) => ROLE_LABEL[r]).join(", ")}</span>}
+            <button className="btn quiet" type="button" aria-label={`Roles and permissions for ${label(p)}`} onClick={() => setGranting(p)}>
+              {accessNote(p)}
             </button>
             {p.id !== me.user.id && p.active && p.passkeys > 0 ? (
               <button className="btn quiet" type="button" onClick={() => setResetting(p)}>
@@ -154,6 +166,7 @@ export function PeoplePane({ me }: { me: Me }) {
       </div>
 
       <p className="section-title">What each role can do</p>
+      <p className="muted" style={{ marginTop: -4 }}>One person can hold more than one: a Sales role with Accounts on top, say. Add roles under Roles and permissions.</p>
       <div className="list">
         {ROLES.map((r) => (
           <div className="item" key={r}>
@@ -186,6 +199,21 @@ export function PeoplePane({ me }: { me: Me }) {
               ))}
             </select>
           </div>
+          {extrasFor(invite.role).length > 0 && (
+            <fieldset className="dlg-field plain">
+              <legend>Also works as</legend>
+              {extrasFor(invite.role).map((r) => (
+                <label key={r} className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={invite.extraRoles.includes(r)}
+                    onChange={(e) => setInvite({ ...invite, extraRoles: withExtra(invite.extraRoles, r, e.target.checked) })}
+                  />
+                  {ROLE_LABEL[r]}
+                </label>
+              ))}
+            </fieldset>
+          )}
           <div className="dlg-actions">
             <button className="btn" type="button" onClick={() => setInviting(false)}>
               Cancel
@@ -197,28 +225,8 @@ export function PeoplePane({ me }: { me: Me }) {
         </form>
       </Sheet>
 
-      <Sheet open={granting !== null} title={granting ? label(granting) : ""} sub="Permissions on top of their role." onClose={() => setGranting(null)}>
-        <div className="list">
-          {granting &&
-            PERMISSIONS.map((perm) => {
-              const current = people?.find((x) => x.id === granting.id) ?? granting;
-              return (
-                <div className="item" key={perm.key}>
-                  <span className="grow">
-                    <b>{perm.label}</b>
-                    <span>{perm.help}</span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    className="switch"
-                    aria-label={perm.label}
-                    checked={current[perm.key] === 1}
-                    onChange={(e) => void run(() => api("PATCH", `/api/users/${granting.id}`, { [perm.key]: e.target.checked }))}
-                  />
-                </div>
-              );
-            })}
-        </div>
+      <Sheet open={granting !== null} title={granting ? label(granting) : ""} sub="Extra roles and permissions on top of their main role." onClose={() => setGranting(null)}>
+        {granting && <AccessEditor person={people?.find((x) => x.id === granting.id) ?? granting} isMe={granting.id === me.user.id} run={run} />}
       </Sheet>
 
       <Sheet
@@ -269,5 +277,58 @@ export function PeoplePane({ me }: { me: Me }) {
         </div>
       </Sheet>
     </div>
+  );
+}
+
+/** Extra roles, then permissions, for one person. Each switch saves on its own. */
+function AccessEditor({ person, isMe, run }: { person: Person; isMe: boolean; run: (action: () => Promise<unknown>) => Promise<void> }) {
+  const extras = extrasFor(person.role);
+  const patch = (body: Record<string, unknown>) => void run(() => api("PATCH", `/api/users/${person.id}`, body));
+  return (
+    <>
+      <p className="section-title">Also works as</p>
+      {person.role === "admin" ? (
+        <p className="muted">An Admin can already do everything.</p>
+      ) : (
+        <div className="list">
+          {extras.map((role) => (
+            <div className="item" key={role}>
+              <span className="grow">
+                <b>{ROLE_LABEL[role]}</b>
+                <span>{ROLE_HELP[role]}</span>
+              </span>
+              <input
+                type="checkbox"
+                className="switch"
+                aria-label={`Also ${ROLE_LABEL[role]}`}
+                checked={person.extraRoles.includes(role)}
+                // Your own roles are changed by another Admin; the server refuses it too.
+                disabled={isMe}
+                onChange={(e) => patch({ extraRoles: withExtra(person.extraRoles, role, e.target.checked) })}
+              />
+            </div>
+          ))}
+        </div>
+      )}
+      {isMe && person.role !== "admin" && <p className="muted">Another Admin changes your own roles.</p>}
+      <p className="section-title">Permissions</p>
+      <div className="list">
+        {PERMISSIONS.map((perm) => (
+          <div className="item" key={perm.key}>
+            <span className="grow">
+              <b>{perm.label}</b>
+              <span>{perm.help}</span>
+            </span>
+            <input
+              type="checkbox"
+              className="switch"
+              aria-label={perm.label}
+              checked={person[perm.key] === 1}
+              onChange={(e) => patch({ [perm.key]: e.target.checked })}
+            />
+          </div>
+        ))}
+      </div>
+    </>
   );
 }

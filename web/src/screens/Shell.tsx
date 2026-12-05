@@ -3,7 +3,7 @@ import { Icon, type IconName } from "../components/Icon";
 import { Sheet } from "../components/Sheet";
 import { Link, usePath } from "../lib/router";
 import { initials } from "../lib/initials";
-import { ROLE_LABEL, type Me } from "../lib/types";
+import { type Me, canWriteInvoices, rolesLabel } from "../lib/types";
 import { CompanyNameDialog } from "./CompanyNameDialog";
 import { ReportsView } from "./ReportsView";
 import { ApprovalsView } from "./invoices/ApprovalsView";
@@ -86,7 +86,7 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
   else if (under(path, "/documents") && recordId(path)) view = <DocumentPage key={recordId(path)} me={me} id={recordId(path)!} />;
   else if (under(path, "/invoices") && recordId(path)) view = <InvoicePage key={recordId(path)} me={me} id={recordId(path)!} />;
   else if (current(path, "/approvals") && approver) view = <ApprovalsView />;
-  else if (current(path, "/invoices")) view = <InvoicesView canExport={user.role !== "viewer"} />;
+  else if (current(path, "/invoices")) view = <InvoicesView canExport={canWriteInvoices(user)} />;
   else if (current(path, "/leads")) view = <LeadsView me={user} selectedId={recordId(path)} />;
   else if (current(path, "/contacts")) view = <ContactsView me={user} selectedId={recordId(path)} />;
   else if (current(path, "/companies")) view = <CompaniesView me={user} selectedId={recordId(path)} />;
@@ -146,7 +146,7 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
           <span style={{ minWidth: 0 }}>
             <b>{user.name || user.email}</b>
             <span className="faint" style={{ fontSize: ".75rem" }}>
-              {ROLE_LABEL[user.role]}
+              {rolesLabel(user.roles)}
             </span>
           </span>
         </Link>

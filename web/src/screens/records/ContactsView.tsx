@@ -29,7 +29,7 @@ export function ContactsView({ me, selectedId }: { me: SessionUser; selectedId: 
   const [creating, setCreating] = useState(false);
   const list = usePaged<Contact>("/api/contacts", "contacts");
   const close = useCallback(() => navigate("/contacts"), []);
-  const canWrite = canWriteCrm(me.role);
+  const canWrite = canWriteCrm(me);
 
   return (
     <>

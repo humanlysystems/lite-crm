@@ -1,3 +1,4 @@
+import { limitedSalespersonSql } from "../auth/roles";
 export type TimelineObject = "lead" | "contact" | "company" | "deal";
 
 const LINK_COLUMN: Record<TimelineObject, string> = { lead: "lead_id", contact: "contact_id", company: "company_id", deal: "deal_id" };
@@ -72,7 +73,7 @@ export async function loadTimeline(db: D1Database, object: TimelineObject, id: s
            FROM activities a LEFT JOIN users u ON u.id = a.created_by
           WHERE a.${LINK_COLUMN[object]} = ?1 AND a.archived_at IS NULL
             AND (?2 IS NULL OR COALESCE(a.owner_id, a.created_by) IS NULL OR COALESCE(a.owner_id, a.created_by) = ?2
-                 OR NOT EXISTS (SELECT 1 FROM users o WHERE o.id = COALESCE(a.owner_id, a.created_by) AND o.role = 'sales'))
+                 OR NOT EXISTS (SELECT 1 FROM users o WHERE o.id = COALESCE(a.owner_id, a.created_by) AND ${limitedSalespersonSql("o")}))
           ORDER BY a.created_at DESC LIMIT ${TIMELINE_LIMIT}`,
       )
       .bind(id, activityOwner),

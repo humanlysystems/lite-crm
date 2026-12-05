@@ -4,7 +4,10 @@ export interface SessionUser {
   id: string;
   email: string;
   name: string;
+  /** Main role: Admin checks, the passkey rule and the last-Admin guard read this one. */
   role: Role;
+  /** Main role plus extra roles; what the person may do is everything any of these allows (src/auth/roles.ts). */
+  roles: Role[];
 }
 
 export interface AppEnv {

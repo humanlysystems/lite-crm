@@ -1,4 +1,5 @@
 import type { Context } from "hono";
+import { effectiveRoles } from "./roles";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { randomToken, sha256Hex } from "../lib/crypto";
 import { REQUIRE_PASSKEY_ADMINS_KEY, REQUIRE_PASSKEY_EVERYONE_KEY, passkeyPolicyFrom, passkeyRequiredFor } from "./passkey-policy";
@@ -45,7 +46,7 @@ export async function readSession(db: D1Database, raw: string, opts: { touch?: b
   const row = await db
     .prepare(
       // The passkey policy and count ride along in the same query: every signed-in request needs them.
-      `SELECT u.id, u.email, u.name, u.role, s.created_at AS session_created_at,
+      `SELECT u.id, u.email, u.name, u.role, u.extra_roles, s.created_at AS session_created_at,
               (SELECT COUNT(*) FROM passkeys p WHERE p.user_id = u.id) AS passkey_count,
               (SELECT value FROM settings WHERE key = ?3) AS require_admins,
               (SELECT value FROM settings WHERE key = ?4) AS require_everyone
@@ -53,7 +54,7 @@ export async function readSession(db: D1Database, raw: string, opts: { touch?: b
         WHERE s.id_hash = ?2 AND s.revoked_at IS NULL AND s.expires_at > ?1 AND u.active = 1 AND ${withinLimits}`,
     )
     .bind(now, hash, REQUIRE_PASSKEY_ADMINS_KEY, REQUIRE_PASSKEY_EVERYONE_KEY)
-    .first<SessionUser & { session_created_at: string; passkey_count: number; require_admins: string | null; require_everyone: string | null }>();
+    .first<Omit<SessionUser, "roles"> & { extra_roles: string; session_created_at: string; passkey_count: number; require_admins: string | null; require_everyone: string | null }>();
   if (!row) {
     await revokeRefused(db, hash, now);
     return null;
@@ -69,7 +70,7 @@ export async function readSession(db: D1Database, raw: string, opts: { touch?: b
       return null;
     }
   }
-  const user: SessionUser = { id: row.id, email: row.email, name: row.name, role: row.role };
+  const user: SessionUser = { id: row.id, email: row.email, name: row.name, role: row.role, roles: effectiveRoles(row.role, row.extra_roles) };
   const mustAddPasskey = row.passkey_count === 0 && passkeyRequiredFor(passkeyPolicyFrom(row.require_admins, row.require_everyone), user.role);
   return { user, hash, createdAt: row.session_created_at, mustAddPasskey };
 }

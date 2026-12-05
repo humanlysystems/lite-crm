@@ -11,10 +11,13 @@ import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
 import { parseJson } from "../lib/validate";
-import type { AppEnv } from "../types";
+import type { AppEnv, Role } from "../types";
+import { EXTRA_ROLES, type ExtraRole, effectiveRoles, normalizeExtraRoles } from "../auth/roles";
 
 const RoleSchema = z.enum(["admin", "manager", "sales", "accounts", "viewer"]);
-const InviteBody = z.object({ email: z.email().max(254), name: z.string().max(120), role: RoleSchema });
+// Roles held on top of the main one (src/auth/roles.ts). Normalized before storing: none for an Admin, never the main role.
+const ExtraRolesSchema = z.array(z.enum(EXTRA_ROLES)).max(EXTRA_ROLES.length);
+const InviteBody = z.object({ email: z.email().max(254), name: z.string().max(120), role: RoleSchema, extraRoles: ExtraRolesSchema.optional() });
 // Permissions an Admin grants on top of any role (design §4). Approvals and the company seal are not tied to a
 // role: an accountant may hold Viewer or Accounts and still approve invoices.
 const PERMISSION_COLUMNS = {
@@ -27,6 +30,7 @@ type PermissionKey = keyof typeof PERMISSION_COLUMNS;
 const UpdateBody = z
   .object({
     role: RoleSchema.optional(),
+    extraRoles: ExtraRolesSchema.optional(),
     active: z.boolean().optional(),
     canApproveInvoices: z.boolean().optional(),
     canApproveDocuments: z.boolean().optional(),
@@ -38,7 +42,8 @@ interface UserRow {
   id: string;
   email: string;
   name: string;
-  role: string;
+  role: Role;
+  extra_roles: string;
   active: number;
   can_approve_invoices: number;
   can_approve_documents: number;
@@ -55,7 +60,7 @@ const lastAdminError = () => new AppError(409, "last_admin", "Keep at least one 
 function updateUserStatement(
   db: D1Database,
   id: string,
-  change: { role: string; active: number; permissions: Record<PermissionKey, number> },
+  change: { role: string; extraRoles: ExtraRole[]; active: number; permissions: Record<PermissionKey, number> },
   at: string,
   actorId: string,
   removesAdmin: boolean,
@@ -65,10 +70,10 @@ function updateUserStatement(
   return db
     .prepare(
       `UPDATE users SET role = ?1, active = ?2, updated_at = ?3, updated_by = ?4,
-              can_approve_invoices = ?6, can_approve_documents = ?7, can_apply_seal = ?8
+              can_approve_invoices = ?6, can_approve_documents = ?7, can_apply_seal = ?8, extra_roles = ?9
         WHERE id = ?5${guard}`,
     )
-    .bind(change.role, change.active, at, actorId, id, p.canApproveInvoices, p.canApproveDocuments, p.canApplySeal);
+    .bind(change.role, change.active, at, actorId, id, p.canApproveInvoices, p.canApproveDocuments, p.canApplySeal, JSON.stringify(change.extraRoles));
 }
 
 // The follow-up writes below run in the same batch as the guarded UPDATE, but must only take effect if
@@ -96,12 +101,12 @@ export const userRoutes = new Hono<AppEnv>()
 
   .get("/", async (c) => {
     const { results } = await c.env.DB.prepare(
-      `SELECT u.id, u.email, u.name, u.role, u.active, COUNT(p.id) AS passkeys,
+      `SELECT u.id, u.email, u.name, u.role, u.extra_roles AS extraRoles, u.active, COUNT(p.id) AS passkeys,
               u.can_approve_invoices AS canApproveInvoices, u.can_approve_documents AS canApproveDocuments, u.can_apply_seal AS canApplySeal
          FROM users u LEFT JOIN passkeys p ON p.user_id = u.id
         GROUP BY u.id ORDER BY u.created_at`,
-    ).all();
-    return c.json({ users: results });
+    ).all<{ role: Role; extraRoles: string }>();
+    return c.json({ users: results.map((u) => ({ ...u, extraRoles: effectiveRoles(u.role, u.extraRoles).slice(1) })) });
   })
 
   // Inviting someone, or changing a role or permission, needs a fresh sign-in: from a stolen session an attacker
@@ -114,16 +119,17 @@ export const userRoutes = new Hono<AppEnv>()
     if (exists) throw new AppError(409, "email_taken", "Someone with this email is already on the list.");
     const id = newId();
     const now = nowIso();
+    const extraRoles = normalizeExtraRoles(body.role, body.extraRoles ?? []);
     await c.env.DB.batch([
       c.env.DB.prepare(
-        "INSERT INTO users (id, email, name, role, active, created_at, updated_at, created_by, updated_by) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)",
-      ).bind(id, email, body.name.trim(), body.role, now, now, actor.id, actor.id),
-      auditStatement(c.env.DB, { actorId: actor.id, action: "user.invited", objectType: "user", objectId: id, detail: { role: body.role } }),
+        "INSERT INTO users (id, email, name, role, extra_roles, active, created_at, updated_at, created_by, updated_by) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
+      ).bind(id, email, body.name.trim(), body.role, JSON.stringify(extraRoles), now, now, actor.id, actor.id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "user.invited", objectType: "user", objectId: id, detail: { role: body.role, extraRoles } }),
     ]);
     const rawToken = await issueInviteToken(c.env.DB, id);
     // If sending fails the user still exists; the Admin can re-send from the people list (Plan 7). Surface it as 500 for now.
     await sendSignInEmail(c.env, { to: email, rawToken, purpose: "invite" });
-    return c.json({ user: { id, email, name: body.name.trim(), role: body.role, active: 1 } }, 201);
+    return c.json({ user: { id, email, name: body.name.trim(), role: body.role, extraRoles, active: 1 } }, 201);
   })
 
   // For someone who lost the device their passkey is on: removes all their passkeys and ends their sessions, so
@@ -154,18 +160,22 @@ export const userRoutes = new Hono<AppEnv>()
     const actor = c.get("user");
     const id = c.req.param("id");
     const target = await c.env.DB.prepare(
-      "SELECT id, email, name, role, active, can_approve_invoices, can_approve_documents, can_apply_seal FROM users WHERE id = ?",
+      "SELECT id, email, name, role, extra_roles, active, can_approve_invoices, can_approve_documents, can_apply_seal FROM users WHERE id = ?",
     )
       .bind(id)
       .first<UserRow>();
     if (!target) throw new AppError(404, "not_found", "Not found.");
     // Nobody deactivates or re-roles themselves: one click would lock them out or drop their own access, with no
     // way back from the screen they're on. Another Admin makes that change. Own permission toggles are allowed.
-    if (id === actor.id && ((body.active !== undefined && !body.active) || (body.role !== undefined && body.role !== target.role))) {
+    const role = body.role ?? target.role;
+    const currentExtras = effectiveRoles(target.role, target.extra_roles).slice(1) as ExtraRole[];
+    const extraRoles = normalizeExtraRoles(role, body.extraRoles ?? currentExtras);
+    // Nobody deactivates or re-roles themselves: one click would lock them out or drop their own access, with no
+    // way back from the screen they're on. Another Admin makes that change. Own permission toggles are allowed.
+    const changesOwnRoles = role !== target.role || extraRoles.join() !== normalizeExtraRoles(target.role, currentExtras).join();
+    if (id === actor.id && ((body.active !== undefined && !body.active) || changesOwnRoles)) {
       throw new AppError(400, "not_on_yourself", "Another Admin has to change your own role or deactivate you.");
     }
-
-    const role = body.role ?? target.role;
     const active = body.active === undefined ? target.active : body.active ? 1 : 0;
     const removesAdmin = target.role === "admin" && target.active === 1 && (role !== "admin" || active === 0);
     const at = nowIso();
@@ -178,9 +188,10 @@ export const userRoutes = new Hono<AppEnv>()
     ) as Record<PermissionKey, number>;
 
     const statements = [
-      updateUserStatement(c.env.DB, id, { role, active, permissions }, at, actor.id, removesAdmin),
+      updateUserStatement(c.env.DB, id, { role, extraRoles, active, permissions }, at, actor.id, removesAdmin),
       auditIfApplied(c.env.DB, id, at, actor.id, {
         role,
+        extraRoles,
         active: active === 1,
         ...Object.fromEntries(Object.entries(permissions).map(([k, v]) => [k, v === 1])),
       }),
@@ -194,6 +205,7 @@ export const userRoutes = new Hono<AppEnv>()
         email: target.email,
         name: target.name,
         role,
+        extraRoles,
         active,
         canApproveInvoices: permissions.canApproveInvoices,
         canApproveDocuments: permissions.canApproveDocuments,

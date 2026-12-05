@@ -54,7 +54,7 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
   if (detail.error) return <p className="err">{detail.error}</p>;
   if (!detail.data) return null;
   const { lead, matchedContact, suggestedCompany, timeline } = detail.data;
-  const canWrite = canWriteCrm(me.role);
+  const canWrite = canWriteCrm(me);
   const editable = canWrite && lead.status !== "converted" && lead.archivedAt === null;
 
   async function afterWrite(write: () => Promise<{ lead?: Lead } | unknown>) {
@@ -199,7 +199,7 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
         </>
       )}
 
-      <DocumentsBox subjectType="lead" subjectId={lead.id} canSend={canWriteInvoices(me.role) && lead.archivedAt === null} />
+      <DocumentsBox subjectType="lead" subjectId={lead.id} canSend={canWriteInvoices(me) && lead.archivedAt === null} />
 
       <p className="section-title">Activity</p>
       {editable && <Composer kind="lead" id={lead.id} onSaved={() => void detail.reload()} />}

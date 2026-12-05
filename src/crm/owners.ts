@@ -1,5 +1,6 @@
 import { AppError } from "../lib/errors";
 import type { SessionUser } from "../types";
+import { hasAnyRole } from "../auth/roles";
 
 /**
  * Who may change a record's owner (design §4: reassigning owners is Admin and Manager).
@@ -8,7 +9,7 @@ import type { SessionUser } from "../types";
  */
 export function assertOwnerChangeAllowed(actor: SessionUser, currentOwnerId: string | null, nextOwnerId: string | null): void {
   if (currentOwnerId === nextOwnerId) return;
-  if (actor.role === "admin" || actor.role === "manager") return;
+  if (hasAnyRole(actor, "admin", "manager")) return;
   const claimsUnassigned = currentOwnerId === null && nextOwnerId === actor.id;
   const releasesOwn = currentOwnerId === actor.id && nextOwnerId === null;
   if (claimsUnassigned || releasesOwn) return;

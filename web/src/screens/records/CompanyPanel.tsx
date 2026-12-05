@@ -29,7 +29,7 @@ export function CompanyPanel({ id, me, onClose, onChanged }: { id: string; me: S
   if (detail.error) return <p className="err">{detail.error}</p>;
   if (!detail.data) return null;
   const { company, contacts, timeline } = detail.data;
-  const canWrite = canWriteCrm(me.role);
+  const canWrite = canWriteCrm(me);
   const editable = canWrite && company.archivedAt === null;
   const facts: [string, string][] = (
     [

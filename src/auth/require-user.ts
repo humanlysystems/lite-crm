@@ -2,6 +2,7 @@ import type { MiddlewareHandler } from "hono";
 import { AppError } from "../lib/errors";
 import type { AppEnv, Role } from "../types";
 import { PASSKEY_REQUIRED_CODE, allowedWhileEnrolling } from "./passkey-policy";
+import { hasAnyRole } from "./roles";
 import { readSession, readSessionCookie } from "./sessions";
 
 export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
@@ -18,10 +19,10 @@ export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   await next();
 };
 
-/** Use after requireUser. */
+/** Use after requireUser. Passes when any of the person's roles is allowed. */
 export function requireRole(...allowed: Role[]): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
-    if (!allowed.includes(c.get("user").role)) {
+    if (!hasAnyRole(c.get("user"), ...allowed)) {
       throw new AppError(403, "forbidden", "You don't have access to this.");
     }
     await next();

@@ -1,3 +1,4 @@
+import { isLimitedSalesperson } from "../auth/roles";
 import type { Context, MiddlewareHandler } from "hono";
 import { getSetting } from "../settings-repo";
 import type { AppEnv } from "../types";
@@ -29,7 +30,7 @@ export async function ownerScope(c: Context<AppEnv>): Promise<string | null> {
   const cached = c.get("ownerScope");
   if (cached !== undefined) return cached;
   const user = c.get("user");
-  const scope = user.role === "sales" && (await getSetting(c.env.DB, OWN_RECORDS_KEY)) === "1" ? user.id : null;
+  const scope = isLimitedSalesperson(user) && (await getSetting(c.env.DB, OWN_RECORDS_KEY)) === "1" ? user.id : null;
   c.set("ownerScope", scope);
   return scope;
 }

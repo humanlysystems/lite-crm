@@ -30,7 +30,7 @@ export function TasksView({ me }: { me: SessionUser }) {
   const [tasks, setTasks] = useState<Task[] | null>(null);
   const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [error, setError] = useState("");
-  const canWrite = canWriteCrm(me.role);
+  const canWrite = canWriteCrm(me);
 
   const load = useCallback(
     async (offset: number) => {
