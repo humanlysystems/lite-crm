@@ -715,6 +715,7 @@ mark.f.missing { background: color-mix(in srgb, var(--bad) 16%, transparent); }
 .route button.who2 { border: 0; background: none; padding: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
 .route button.who2:hover b { text-decoration: underline; }
 .paper .doc-body h4 { font-size: .8125rem; margin: 14px 0 4px; font-weight: 700; }
-.paper .doc-body ul { margin: 0 0 10px; padding-left: 20px; line-height: 1.65; }
+/* list-style: disc restores the bullets Tailwind's preflight removes; the signer page keeps the browser's. */
+.paper .doc-body ul { margin: 0 0 10px; padding-left: 20px; line-height: 1.65; list-style: disc; }
 .paper .doc-body a { color: var(--accent); }
 .paper img.seal { object-fit: contain; }

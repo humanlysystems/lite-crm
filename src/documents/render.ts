@@ -1,5 +1,5 @@
 import { escapeHtml } from "../invoices/render";
-import { renderMarkdown } from "../legal/markdown";
+import { type MarkdownOptions, renderMarkdown } from "../legal/markdown";
 import { type MergeValues, PLACEHOLDER, isMergeField, markPlaceholders } from "./merge";
 
 // One HTML document per document copy (design §9): the in-app preview, the signer's page and both PDFs use it,
@@ -76,6 +76,9 @@ function fieldMark(name: string, values: MergeValues): string {
   return value ? `<mark class="f">${e(value)}</mark>` : `<mark class="f missing">{{${e(name)}}}</mark>`;
 }
 
+/** Documents render each ordinary line as its own paragraph, as the mock's paper (M:1545-1546); the PDF too. */
+const DOCUMENT_MARKDOWN: MarkdownOptions = { eachLineAParagraph: true };
+
 /**
  * The body as HTML for the paper, title first. With `fieldValues` (a draft's preview) every {{field}} shows
  * what Send will put there, highlighted, and the ones nothing fills show in red. Without it (a sent copy) the
@@ -85,7 +88,7 @@ export function paperBodyHtml(title: string, bodyMarkdown: string, fieldValues: 
   const text = bodyMarkdown.replace(/[]/g, "");
   const fieldNames: string[] = [];
   const shielded = fieldValues ? text.replace(PLACEHOLDER, (_, name: string) => `${FIELD_OPEN}${fieldNames.push(name) - 1}${FIELD_CLOSE}`) : text;
-  let html = stepHeadingsDown(renderMarkdown(shielded));
+  let html = stepHeadingsDown(renderMarkdown(shielded, DOCUMENT_MARKDOWN));
   if (fieldValues) html = html.replace(FIELD_MARKER, (_, index: string) => fieldMark(fieldNames[Number(index)] ?? "", fieldValues));
   return `<h2>${e(title)}</h2>${html}`;
 }
@@ -152,7 +155,7 @@ function certificatePage(final: NonNullable<RenderDocumentOptions["final"]>): st
 }
 
 export function renderDocumentHtml(view: DocumentView, options: RenderDocumentOptions = {}): string {
-  let body = renderMarkdown(view.bodyMarkdown);
+  let body = renderMarkdown(view.bodyMarkdown, DOCUMENT_MARKDOWN);
   if (options.markMissing) body = markPlaceholders(body);
   const extra = options.final ? signaturePage(options.final.signatures) + certificatePage(options.final) : "";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${e(view.title)}</title>

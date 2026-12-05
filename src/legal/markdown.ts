@@ -30,25 +30,68 @@ function inline(escaped: string): string {
     });
 }
 
-export function renderMarkdown(source: string): string {
+const LIST_ITEM = /^\s*[-*]\s+/;
+
+/** "## Terms" → <h2>; null when the line isn't a heading. "\# x" stays text: the backslash stops the pattern. */
+function headingHtml(line: string): string | null {
+  const heading = line.trim().match(/^(#{1,3})\s+(.+)$/);
+  if (!heading) return null;
+  // The page title is the only h1; Admin headings start at h2.
+  const level = Math.max(2, heading[1]!.length);
+  return `<h${level}>${inline(escapeHtml(heading[2]!.trim()))}</h${level}>`;
+}
+
+export interface MarkdownOptions {
+  /**
+   * Documents: every nonempty ordinary line is its own paragraph, as the mock's docBody renders it (M:1545-1546),
+   * so lines written one under another keep the paper's paragraph spacing. Legal pages join such lines with <br>.
+   */
+  eachLineAParagraph?: boolean;
+}
+
+/**
+ * One blank-line-delimited block. A heading line is a heading wherever it sits, even with body text right under
+ * it (M:1546); consecutive "- " lines are one list; other lines form paragraphs.
+ */
+function renderBlock(lines: string[], options: MarkdownOptions): string[] {
+  const html: string[] = [];
+  let paragraph: string[] = [];
+  let listItems: string[] = [];
+  const flushParagraph = () => {
+    if (paragraph.length > 0) html.push(`<p>${paragraph.map((l) => inline(escapeHtml(l))).join("<br>")}</p>`);
+    paragraph = [];
+  };
+  const flushList = () => {
+    if (listItems.length > 0) html.push(`<ul>${listItems.map((l) => `<li>${inline(escapeHtml(l.replace(LIST_ITEM, "")))}</li>`).join("")}</ul>`);
+    listItems = [];
+  };
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const heading = headingHtml(line);
+    if (heading) {
+      flushParagraph();
+      flushList();
+      html.push(heading);
+    } else if (LIST_ITEM.test(line)) {
+      flushParagraph();
+      listItems.push(line);
+    } else {
+      flushList();
+      paragraph.push(line.trim());
+      if (options.eachLineAParagraph) flushParagraph();
+    }
+  }
+  flushParagraph();
+  flushList();
+  return html;
+}
+
+export function renderMarkdown(source: string, options: MarkdownOptions = {}): string {
   // NUL is the placeholder marker in inline(); it has no business in text anyway.
   const blocks = source.replace(/\u0000/g, "").replace(/\r\n?/g, "\n").split(/\n{2,}/);
   return blocks
     .map((block) => block.trim())
     .filter(Boolean)
-    .map((block) => {
-      // "\# x" or "\- x" is text, not a heading or list: the backslash stops both patterns below.
-      const heading = block.match(/^(#{1,3})\s+(.+)$/);
-      if (heading && !block.includes("\n")) {
-        // The page title is the only h1; Admin headings start at h2.
-        const level = Math.max(2, heading[1]!.length);
-        return `<h${level}>${inline(escapeHtml(heading[2]!))}</h${level}>`;
-      }
-      const lines = block.split("\n");
-      if (lines.every((l) => /^\s*[-*]\s+/.test(l))) {
-        return `<ul>${lines.map((l) => `<li>${inline(escapeHtml(l.replace(/^\s*[-*]\s+/, "")))}</li>`).join("")}</ul>`;
-      }
-      return `<p>${lines.map((l) => inline(escapeHtml(l))).join("<br>")}</p>`;
-    })
+    .flatMap((block) => renderBlock(block.split("\n"), options))
     .join("\n");
 }
