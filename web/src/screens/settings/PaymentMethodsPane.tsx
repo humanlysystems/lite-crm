@@ -273,7 +273,8 @@ function OnlineMethodSheet({
       onClose={onClose}
     >
       <form onSubmit={submit}>
-        <div className="dlg-field">
+        {/* The mock's two-column label and field rows (M:1905-1909). */}
+        <div className="field-row sheet-rows">
           <label htmlFor="om-kind">Type</label>
           <select id="om-kind" value="link" disabled={!adding} onChange={() => undefined}>
             <option value="link">Payment link</option>
@@ -281,15 +282,11 @@ function OnlineMethodSheet({
               {stripeConfigured ? "Stripe (connected)" : "Stripe (set up when deploying)"}
             </option>
           </select>
+          <label htmlFor="om-name">Name on invoice</label>
+          <input id="om-name" value={name} maxLength={80} required autoFocus placeholder="Razorpay payment link" onChange={(e) => setName(e.target.value)} />
+          <label htmlFor="om-url">Link</label>
+          <input id="om-url" type="url" value={url} maxLength={500} required placeholder="https://" onChange={(e) => setUrl(e.target.value)} />
         </div>
-        <label className="dlg-field">
-          Name on invoice
-          <input value={name} maxLength={80} required autoFocus placeholder="Razorpay payment link" onChange={(e) => setName(e.target.value)} />
-        </label>
-        <label className="dlg-field">
-          Link
-          <input type="url" value={url} maxLength={500} required placeholder="https://" onChange={(e) => setUrl(e.target.value)} />
-        </label>
         <SheetActions submitLabel={adding ? "Add method" : "Save method"} onCancel={onClose} />
       </form>
     </Sheet>

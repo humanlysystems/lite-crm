@@ -6,6 +6,8 @@ export interface Owner {
   email: string;
   /** From the directory only: may approve documents (Plan 10 route picker). */
   canApproveDocuments?: boolean;
+  /** From the directory only: their main role's name ("Manager"). */
+  role?: string;
 }
 
 export type LeadStatus = "new" | "working" | "qualified" | "disqualified" | "converted";

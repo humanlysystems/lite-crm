@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
+import { Icon } from "../../components/Icon";
 import { api } from "../../lib/api";
+import type { Owner } from "../../lib/crm";
 import { type Stage, loadStages } from "../../lib/deals";
 import { usePeople } from "../../lib/directory";
-import { type DocTemplate, type DocumentOptions, MERGE_FIELDS, ROLE_LABEL, type RouteRole, type Who } from "../../lib/documents";
+import { type DocTemplate, type DocumentOptions, MERGE_FIELDS, ROUTE_ROLE_WORD, type RouteRole, type Who } from "../../lib/documents";
 import { errorMessage } from "../../lib/errors";
 import { EmptyRow, FaintNote, PaneHead, PrimaryAdd } from "./pane-bits";
 
@@ -91,7 +93,7 @@ export function DocumentTemplatesPane() {
             <div className="item" key={t.id}>
               <span className="grow">
                 <b>{t.name}</b>
-                <span>{templateSummary(t, nameOf)}</span>
+                <span>{templateSummary(t, nameOf, approverRoleName(people))}</span>
               </span>
               {t.options.needsSeal && <span className="pill">Needs seal</span>}
               <button className="btn quiet" type="button" aria-label={`Edit ${t.name}`} onClick={() => setEditing({ ...t })}>
@@ -109,21 +111,31 @@ export function DocumentTemplatesPane() {
   );
 }
 
-const WHO_SHORT: Record<string, string> = { primary_contact: "client", record_owner: "the owner", any_approver: "an approver" };
+const WHO_SHORT: Record<string, string> = { primary_contact: "client", record_owner: "the owner" };
+
+/**
+ * Who "any approver" is, by role, for "Legal approves" (mock M:1745): the one main role all document approvers
+ * share ("Manager"), or plain "an approver" when they differ or nobody may approve yet.
+ */
+export function approverRoleName(people: Owner[]): string {
+  const roles = new Set(people.filter((p) => p.canApproveDocuments).map((p) => p.role ?? ""));
+  const [only] = [...roles];
+  return roles.size === 1 && only ? only : "an approver";
+}
 const ROLE_VERB: Record<RouteRole, string> = { approve: "approves", sign: "signs", copy: "gets a copy" };
 
 /**
  * "v3. Client signs, then Sriram countersigns. Shows Create invoice when signed" (M:1745). One of our people
  * signing after the client is a countersignature.
  */
-export function templateSummary(t: Pick<DocTemplate, "version" | "defaultRoute" | "options">, nameOf: (userId: string) => string): string {
+export function templateSummary(t: Pick<DocTemplate, "version" | "defaultRoute" | "options">, nameOf: (userId: string) => string, approverName = "an approver"): string {
   const steps = [...new Set(t.defaultRoute.map((r) => r.step))].sort((a, b) => a - b);
   let clientHasSigned = false;
   const phrases = steps.map((step) => {
     const rows = t.defaultRoute.filter((r) => r.step === step);
     const phrase = rows
       .map((r) => {
-        const who = r.who.startsWith("user:") ? nameOf(r.who.slice(5)) : (WHO_SHORT[r.who] ?? r.who);
+        const who = r.who.startsWith("user:") ? nameOf(r.who.slice(5)) : r.who === "any_approver" ? approverName : (WHO_SHORT[r.who] ?? r.who);
         const verb = r.role === "sign" && clientHasSigned && r.who !== "primary_contact" ? "countersigns" : ROLE_VERB[r.role];
         return `${who} ${verb}`;
       })
@@ -137,6 +149,15 @@ export function templateSummary(t: Pick<DocTemplate, "version" | "defaultRoute" 
 }
 
 const WHO_LABEL: Record<string, string> = { primary_contact: "The client contact on the record", record_owner: "The record's owner", any_approver: "Any approver" };
+
+/** The card's second line, as the mock's route subtitles: what the choice means when a document is made. */
+function whoLine(who: Who, people: Owner[]): string {
+  if (who === "primary_contact") return "Filled from the record";
+  if (who === "record_owner") return "Whoever owns the record";
+  if (who === "any_approver") return "Anyone who can approve documents";
+  const person = people.find((p) => p.id === who.slice(5));
+  return person ? [person.role, person.email].filter(Boolean).join(", ") : "";
+}
 
 function TemplateEditor({
   draft,
@@ -208,47 +229,68 @@ function TemplateEditor({
       <p className="muted" style={{ fontSize: ".8rem" }}>
         Filled in when a document is made from this template; the sender can change it on each one.
       </p>
-      <div className="route-rows" aria-label="Default route">
+      {/* The mock's route cards (M:421-430, 1596): step, who (with a line saying what that means), role. */}
+      <ol className="route" aria-label="Default route">
         {d.defaultRoute.map((r, i) => (
-          <div className="route-row template-route" key={i}>
-            <input type="number" min={1} max={20} value={r.step} aria-label={`Row ${i + 1} step`} onChange={(e) => setRow(i, { step: Math.max(1, Number(e.target.value) || 1) })} />
-            <select value={r.role} aria-label={`Row ${i + 1} role`} onChange={(e) => {
-                const role = e.target.value as RouteRole;
-                // Keep "who" valid for the new role: approvers are our people, signers can be the client.
-                const who = role === "approve" ? (r.who.startsWith("user:") ? r.who : "any_approver") : r.who === "any_approver" ? "primary_contact" : r.who;
-                setRow(i, { role, who });
-              }}>
-              {(Object.keys(ROLE_LABEL) as RouteRole[]).map((role) => (
-                <option key={role} value={role}>
-                  {ROLE_LABEL[role]}
-                </option>
-              ))}
-            </select>
-            <select value={r.who} aria-label={`Row ${i + 1} who`} onChange={(e) => setRow(i, { who: e.target.value as Who })}>
-              {(r.role === "approve" ? ["any_approver"] : ["primary_contact", "record_owner"]).map((w) => (
-                <option key={w} value={w}>
-                  {WHO_LABEL[w]}
-                </option>
-              ))}
-              {people
-                .filter((p) => r.role !== "approve" || p.canApproveDocuments)
-                .map((p) => (
-                  <option key={p.id} value={`user:${p.id}`}>
-                    {p.name || p.email}
+          <li key={i}>
+            <input
+              className="stepin"
+              inputMode="numeric"
+              value={r.step}
+              aria-label={`Row ${i + 1} step`}
+              onChange={(e) => setRow(i, { step: Math.max(1, Math.min(20, Number(e.target.value.replace(/\D/g, "")) || 1)) })}
+            />
+            <span className="who2">
+              <select className="who-pick" value={r.who} aria-label={`Row ${i + 1} who`} onChange={(e) => setRow(i, { who: e.target.value as Who })}>
+                {(r.role === "approve" ? ["any_approver"] : ["primary_contact", "record_owner"]).map((w) => (
+                  <option key={w} value={w}>
+                    {WHO_LABEL[w]}
                   </option>
                 ))}
-            </select>
-            <button className="btn quiet" type="button" aria-label={`Remove row ${i + 1}`} onClick={() => setD({ ...d, defaultRoute: d.defaultRoute.filter((_, j) => j !== i) })}>
-              Remove
-            </button>
-          </div>
+                {people
+                  .filter((p) => r.role !== "approve" || p.canApproveDocuments)
+                  .map((p) => (
+                    <option key={p.id} value={`user:${p.id}`}>
+                      {p.name || p.email}
+                    </option>
+                  ))}
+              </select>
+              <span>{whoLine(r.who, people)}</span>
+            </span>
+            <span className="route-end">
+              <select
+                className="inline"
+                value={r.role}
+                aria-label={`Row ${i + 1} role`}
+                onChange={(e) => {
+                  const role = e.target.value as RouteRole;
+                  // Keep "who" valid for the new role: approvers are our people, signers can be the client.
+                  const who = role === "approve" ? (r.who.startsWith("user:") ? r.who : "any_approver") : r.who === "any_approver" ? "primary_contact" : r.who;
+                  setRow(i, { role, who });
+                }}
+              >
+                {(Object.keys(ROUTE_ROLE_WORD) as RouteRole[]).map((role) => (
+                  <option key={role} value={role}>
+                    {ROUTE_ROLE_WORD[role]}
+                  </option>
+                ))}
+              </select>
+              <button className="btn quiet" type="button" aria-label={`Remove row ${i + 1}`} onClick={() => setD({ ...d, defaultRoute: d.defaultRoute.filter((_, j) => j !== i) })}>
+                <Icon name="close" />
+              </button>
+            </span>
+          </li>
         ))}
-        <div className="row-actions">
-          <button className="btn quiet" type="button" onClick={() => setD({ ...d, defaultRoute: [...d.defaultRoute, { role: "sign", step: d.defaultRoute.length + 1, who: "primary_contact" }] })}>
-            Add a row
-          </button>
-        </div>
-      </div>
+      </ol>
+      <button
+        className="btn quiet"
+        type="button"
+        style={{ margin: "-4px 0 14px" }}
+        onClick={() => setD({ ...d, defaultRoute: [...d.defaultRoute, { role: "sign", step: d.defaultRoute.length + 1, who: "primary_contact" }] })}
+      >
+        <Icon name="plus" />
+        Add person
+      </button>
 
       <p className="section-title">Reminders and after signing</p>
       <label className="dlg-field">
@@ -279,18 +321,19 @@ function TemplateEditor({
         Offer Create invoice on the deal (for an SOW or order form)
       </label>
 
-      <div className="row-actions" style={{ marginTop: 16 }}>
-        <button className="btn primary" type="submit">
-          Save template
-        </button>
-        <button className="btn" type="button" onClick={onCancel}>
-          Cancel
-        </button>
+      {/* The mock's sheet actions (M:286, 1353): Cancel, then the primary action, at the right. Archive is app-only. */}
+      <div className="dlg-actions" style={{ marginTop: 16 }}>
         {onArchive && (
-          <button className="btn quiet" type="button" onClick={onArchive}>
+          <button className="btn quiet" type="button" style={{ marginRight: "auto" }} onClick={onArchive}>
             Archive
           </button>
         )}
+        <button className="btn" type="button" onClick={onCancel}>
+          Cancel
+        </button>
+        <button className="btn primary" type="submit">
+          Save template
+        </button>
       </div>
     </form>
   );

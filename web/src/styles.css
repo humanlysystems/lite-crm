@@ -670,6 +670,10 @@ textarea.doc-body { width: 100%; min-height: 320px; font: inherit; font-size: .8
 .upload .thumb { width: 64px; height: 64px; border-radius: var(--r-m); border: 1px dashed var(--line-strong); display: grid; place-items: center; background: var(--surface); flex: none; overflow: hidden; }
 .upload .thumb img { max-width: 56px; max-height: 56px; display: block; }
 .sheet-body .dlg-field textarea { width: 100%; }
+/* The mock's .field-row inside a sheet (M:405-408, 1905-1909): label left, field right. */
+.field-row.sheet-rows { grid-template-columns: 180px 1fr; gap: 10px 16px; align-items: center; margin: 14px 0; }
+.field-row.sheet-rows label { color: var(--ink-2); }
+.field-row.sheet-rows input, .field-row.sheet-rows select { height: 32px; min-width: 0; border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 10px; background: var(--surface); }
 @media (max-width: 760px) {
   .pane .field-row { grid-template-columns: 1fr; gap: 6px; }
   .pane .hide-m { display: none; }
@@ -684,6 +688,10 @@ mark.f.missing { background: color-mix(in srgb, var(--bad) 16%, transparent); }
 /* Once sent, fields are plain text: highlights are only a sender's preview aid. */
 .paper.final mark.f { background: none; padding: 0; }
 .route select.inline { height: 26px; font-size: .78rem; }
+/* A template's route card picks who in place of the name; the role select and remove sit together on the right. */
+.route .who2 select.who-pick { display: block; width: 100%; border: 0; background: transparent; padding: 0; font: inherit; font-weight: 550; color: inherit; }
+.route .route-end { display: flex; align-items: center; gap: 2px; }
+.route .route-end .btn { height: 26px; padding: 0 6px; }
 .route .stepin { width: 24px; height: 24px; border: 1px solid var(--line-strong); border-radius: 50%; text-align: center; font-size: .72rem; font-weight: 600; padding: 0; }
 .editor { width: 100%; min-height: 520px; border: 1px solid var(--line-strong); border-radius: var(--r-m); padding: 16px; font: .8125rem/1.7 "IBM Plex Mono", ui-monospace, monospace; background: #fff; resize: vertical; display: block; max-width: 720px; margin: 0 auto; }
 /* end shared docview */
