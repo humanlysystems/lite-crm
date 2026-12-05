@@ -32,11 +32,10 @@ const FIELDS: { key: keyof Fields; label: string; type?: string; placeholder?: s
   { key: "website", label: "Website", type: "url", placeholder: "https://" },
 ];
 
-// Mock copy (M:1865-1871), except the icon: here it is only used by invoice templates set to show it, so the
-// line says that instead of the mock's browser tab, email headers and signing page.
+// Mock copy (M:1854-1857), word for word.
 const SLOTS: { slot: Slot; label: string; help: string }[] = [
   { slot: "logo", label: "Logo", help: "Your full logo, any shape: wide, tall or square. Shown up to 200 × 64 on invoices and documents." },
-  { slot: "icon", label: "Icon", help: "Square, at least 256 × 256. Used where the full logo doesn't fit, such as compact invoices." },
+  { slot: "icon", label: "Icon", help: "Square, at least 256 × 256. Used where the full logo doesn't fit: browser tab, email headers, the signing page, compact invoices." },
   { slot: "seal", label: "Company seal", help: "Transparent PNG. Never shown as a link, only drawn into PDFs. Each use is logged." },
 ];
 
@@ -243,10 +242,31 @@ function FieldRow(props: {
   );
 }
 
-/** The logo in its 200 × 64 dashed box, icon and seal in 64 × 64 ones. The seal file is never served, so it shows as a word. */
+/** The seal as a data URL from the Admin-only preview (the seal has no URL of its own), or null. */
+function useSealPreview(present: boolean, version: number): string | null {
+  const [image, setImage] = useState<string | null>(null);
+  useEffect(() => {
+    if (!present) {
+      setImage(null);
+      return;
+    }
+    let live = true;
+    api<{ image: string }>("GET", "/api/billing/profile/seal-preview").then(
+      (r) => live && setImage(r.image),
+      () => live && setImage(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [present, version]);
+  return image;
+}
+
+/** The logo in its 200 × 64 dashed box, icon and seal in 64 × 64 ones, each showing the image as in the mock. */
 function ImagePreview({ slot, present, version }: { slot: Slot; present: boolean; version: number }) {
-  const content =
-    present && slot !== "seal" ? <img src={`/api/billing/profile/${slot}?v=${version}`} alt="" /> : <span className="faint" style={{ fontSize: ".72rem" }}>{present ? "Seal" : "None"}</span>;
+  const sealImage = useSealPreview(slot === "seal" && present, version);
+  const source = slot === "seal" ? sealImage : present ? `/api/billing/profile/${slot}?v=${version}` : null;
+  const content = source ? <img src={source} alt="" /> : <span className="faint" style={{ fontSize: ".72rem" }}>{present ? "Seal" : "None"}</span>;
   return slot === "logo" ? <span className="logo-box">{content}</span> : <span className="upload"><span className="thumb">{content}</span></span>;
 }
 

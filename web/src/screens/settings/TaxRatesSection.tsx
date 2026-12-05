@@ -71,8 +71,9 @@ export function TaxRatesSection({
         <div className="item">
           <span className="grow">
             <b>Start from</b>
-            {/* v3 differs from the mock's harness note: this replaces the rates for real, so it asks first. */}
-            <span>Your country's usual rates. You can rename, add or remove any rate afterwards.</span>
+            {/* The mock's line (M:1884) without its "Mock:" harness note. v3 differs: there is no invoice beside
+                this pane to watch change, so "switch to see the invoice change" reads "switch to change the rates". */}
+            <span>Switch to change the rates. You can rename, add or remove any rate afterwards.</span>
           </span>
           <select className="inline" aria-label="Start from" value={preset ?? ""} onChange={(e) => setPendingPreset(e.target.value as PresetKey)}>
             {preset === null && <option value="">Choose…</option>}

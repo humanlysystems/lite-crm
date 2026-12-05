@@ -28,17 +28,15 @@ const NEW_TEMPLATE: Draft = {
   options: { showTaxIds: true, showPaymentMethods: true, showNotes: true, showApprover: false, showSeal: false, useIcon: false, accent: "#2F86FF", footer: "" },
 };
 
-/** "Full logo, tax details, seal and approver line": the mock's row description, built from the options. */
-export function templateDescription(t: Pick<InvoiceTemplate, "layout" | "options">): string {
-  const o = t.options;
-  const opening = [o.useIcon ? "Icon instead of logo" : "Full logo"];
-  if (t.layout === "modern") opening.push("dark header band");
-  if (t.layout === "compact") opening.push("smaller type");
-  const blocks = [o.showTaxIds && "tax details", o.showPaymentMethods && "payment details", o.showApprover && "approver line"].filter(
-    (b): b is string => Boolean(b),
-  );
-  const all = [...opening, ...blocks];
-  return all.length > 1 ? `${all.slice(0, -1).join(", ")} and ${all.at(-1)}` : all[0]!;
+/** The mock's row descriptions, word for word (M:1878): each layout says what makes it look the way it does. */
+const LAYOUT_DESCRIPTION: Record<InvoiceTemplate["layout"], string> = {
+  standard: "Full logo, tax details, seal and approver line",
+  modern: "Dark header band with the logo in white, accent colour on totals",
+  compact: "Icon instead of logo, smaller type, fits more lines on a page",
+};
+
+export function templateDescription(t: Pick<InvoiceTemplate, "layout">): string {
+  return LAYOUT_DESCRIPTION[t.layout];
 }
 
 /** The mock's page thumbnail: a dark band for Modern, a short heading line for the others (M:405-408). */

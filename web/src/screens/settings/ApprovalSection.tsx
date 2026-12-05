@@ -9,7 +9,12 @@ import { SectionTitle, SheetActions } from "./pane-bits";
 export interface Approver {
   id: string;
   name: string;
+  /** Their main role ("Accounts"), as the paper prints it. */
+  role: string;
 }
+
+/** "Nadia Saleh (Accounts)", as the mock (M:1894). Admins read as their name alone, like its "Sriram". */
+const withRole = (a: Approver) => (a.role && a.role !== "Admin" ? `${a.name} (${a.role})` : a.name);
 
 const MODE_OPTIONS: { mode: ApprovalRule["mode"]; label: string }[] = [
   { mode: "above", label: "Above an amount" },
@@ -29,13 +34,16 @@ function thresholdSummary(thresholds: Record<string, number>): string {
   return entries.length ? entries.map(([code, minor]) => formatMoney(minor, code)).join(", ") : "None set: no invoice needs approval yet";
 }
 
-/** "Nadia Saleh, Sriram. Any one of them can approve." or the steps in order. */
+/** "Nadia Saleh (Accounts), Sriram. Any one of them can approve." or the steps in order. */
 function approverSummary(rule: ApprovalRule, approvers: Approver[]): string {
-  const name = (id: string) => approvers.find((a) => a.id === id)?.name ?? "Someone";
+  const name = (id: string) => {
+    const approver = approvers.find((a) => a.id === id);
+    return approver ? withRole(approver) : "Someone";
+  };
   const steps = rule.steps.filter((s) => s.length > 0);
   if (steps.length === 0) {
     if (approvers.length === 0) return "Nobody can approve yet. Give someone the Can approve invoices permission in People.";
-    return `${approvers.map((a) => a.name).join(", ")}. Any one of them can approve.`;
+    return `${approvers.map(withRole).join(", ")}. Any one of them can approve.`;
   }
   if (steps.length === 1) return `${steps[0]!.map(name).join(", ")}. All of them approve.`;
   return steps.map((s, i) => `Step ${i + 1}: ${s.map(name).join(", ")}`).join("; ");
@@ -60,7 +68,8 @@ export function ApprovalSection({
 }) {
   const [sheet, setSheet] = useState<"amount" | "approvers" | null>(null);
   const saveRule = (patch: Partial<ApprovalRule>) => run(() => api("PUT", "/api/billing/approval", { ...rule, ...patch }));
-  const printSample = approvers[0] ? `"Approved by ${approvers[0].name}"` : "Approved by, with the approver's name";
+  // The paper prints the approver's role after the name (render.ts approvalBlock): "Approved by Nadia Saleh, Accounts".
+  const printSample = approvers[0] ? `"Approved by ${[approvers[0].name, approvers[0].role].filter(Boolean).join(", ")}"` : "Approved by, with the approver's name";
 
   return (
     <>

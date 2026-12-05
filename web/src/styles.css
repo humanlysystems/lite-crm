@@ -384,6 +384,8 @@ dl.cycle dd { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 .defpick { display: flex; gap: 6px; align-items: center; cursor: pointer; }
 .defpick input { margin: 0; accent-color: var(--accent); }
 .code { width: 36px; font-weight: 600; font-variant-numeric: tabular-nums; }
+/* The mock's later signer .code rule (M:448) also lands on its currency codes: they keep its 14px below. */
+.list .code { margin-bottom: 14px; }
 .switch { appearance: none; width: 38px; height: 22px; border-radius: 22px; background: var(--line-strong); position: relative; transition: background 200ms; flex: none; margin: 0; }
 .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25); transition: transform 260ms var(--spring); }
 .switch:checked { background: var(--ok); }
@@ -429,8 +431,6 @@ dl.cycle dd { margin: 0; font-weight: 600; letter-spacing: -.01em; }
   .deal { grid-template-columns: 1fr; padding: 20px 16px 140px; gap: 24px; }
   dl.cycle { grid-template-columns: 1fr 1fr; gap: 10px 16px; }
   .poc dl.poc-dates { grid-template-columns: 96px 1fr; }
-  .poc header { flex-wrap: wrap; }
-  .menu { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--surface); }
 }
 
 @media (max-width: 760px) {
@@ -445,7 +445,7 @@ dl.cycle dd { margin: 0; font-weight: 600; letter-spacing: -.01em; }
   .split, .split.open { grid-template-columns: 1fr; }
   .inspector { position: fixed; inset: 44px 0 0; z-index: 110; transform: translateY(100%); transition: transform 420ms var(--spring); border: 0; box-shadow: var(--shadow-sheet); border-radius: 14px 14px 0 0; visibility: hidden; }
   .split.open .inspector { transform: none; visibility: visible; }
-  .inspector-inner { width: auto; padding-bottom: 96px; }
+  .inspector-inner { width: auto; padding-bottom: 20px; }
   .inspector-inner::before { content: ""; display: block; width: 36px; height: 5px; border-radius: 3px; background: var(--line-strong); margin: -8px auto 14px; }
   .field-row { grid-template-columns: 1fr; }
 }
@@ -463,8 +463,7 @@ dl.cycle dd { margin: 0; font-weight: 600; letter-spacing: -.01em; }
   .settings { grid-template-columns: 1fr; grid-template-rows: max-content 1fr; }
   .settings nav { display: flex; overflow: auto; gap: 4px; padding: 8px; border-right: 0; border-bottom: 1px solid var(--line); }
   .settings nav a { white-space: nowrap; }
-  .pane { padding: 20px 16px 32px; }
-  .list .item { flex-wrap: wrap; }
+  .pane { padding: 20px 16px 96px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .flock { animation: none; transform: translateX(420px); }
@@ -475,7 +474,8 @@ dl.cycle dd { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 }
 
 /* lead capture settings (Plan 5): code snippets and inline tabs, as in the mock */
-pre.snippet { margin: 0; padding: 14px; border-radius: var(--r-m); background: var(--ink); color: #DCE3F0; font: .78rem/1.6 ui-monospace, "SF Mono", Menlo, monospace; overflow: auto; white-space: pre; }
+pre.snippet { margin: 0; padding: 14px; border-radius: var(--r-m); background: var(--ink); color: #DCE3F0; font: .78rem/1.6 "IBM Plex Mono", ui-monospace, monospace; overflow: auto; white-space: pre; }
+pre.snippet .k { color: #8CB8FF; } pre.snippet .s { color: #9BE3B4; }
 .tabs-inline { display: flex; gap: 18px; border-bottom: 1px solid var(--line); margin: 18px 0 14px; overflow-x: auto; }
 .tabs-inline button { border: 0; background: transparent; padding: 0 0 9px; color: var(--ink-2); font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
 .tabs-inline button[aria-pressed="true"] { color: var(--ink); border-color: var(--ink); }
@@ -486,7 +486,6 @@ pre.snippet { margin: 0; padding: 14px; border-radius: var(--r-m); background: v
 .list button.item:last-child { border-bottom: 0; }
 .extra-fields dd { overflow-wrap: anywhere; }
 .settings nav .group { font-size: .72rem; color: var(--ink-3); padding: 14px 10px 4px; }
-.settings nav .group:first-child { padding-top: 2px; }
 button.link { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left; }
 button.link:hover { text-decoration: underline; }
 @media (max-width: 760px) { .settings nav .group { display: none; } }
@@ -658,15 +657,8 @@ textarea.doc-body { width: 100%; min-height: 320px; font: inherit; font-size: .8
 .pane .field-row label { color: var(--ink-2); }
 .pane .field-row input, .pane .field-row select { height: 32px; border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 10px; background: var(--surface); font: inherit; min-width: 0; }
 .pane .field-row input:disabled { background: var(--surface-2); color: var(--ink-2); }
-/* shared docview (mock ~361-434) */
-/* The preview needs ~760px; below that the side panel moves under the paper. */
-@media (max-width: 1240px) {
-  .docview { grid-template-columns: 1fr; height: auto; }
-  .side { border-left: 0; border-top: 1px solid var(--line); padding-bottom: 120px; }
-  .desk { padding-bottom: 28px; }
-  .signwrap { grid-template-columns: 1fr; }
-  .signpanel { position: static; }
-}
+/* shared docview (mock ~361-434). Its 1240px rule sits with .docview above, before the phone rules, so the
+   phone's 140px side and 24px desk padding (M:518-519) win, as in the mock. */
 .paper input, .paper select { width: 100%; border: 1px solid var(--line-strong); border-radius: 6px; height: 30px; padding: 0 8px; background: var(--surface); }
 .tpl-thumb { width: 54px; height: 70px; border-radius: 4px; border: 1px solid var(--line-strong); background: #fff; padding: 6px 5px; display: grid; gap: 3px; align-content: start; flex: none; }
 .tpl-thumb i { display: block; height: 3px; border-radius: 2px; background: var(--line-strong); }

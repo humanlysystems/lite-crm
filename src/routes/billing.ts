@@ -23,6 +23,7 @@ import {
   getStripeSwitch,
 } from "../invoices/billing-settings";
 import { stripeEnabled } from "../invoices/stripe";
+import { dataUrl } from "../invoices/images";
 import { type BusinessImage, MAX_IMAGE_BYTES, imageProblem, readImageInfo } from "../invoices/images";
 import { TemplateOptionsSchema, parseTemplateOptions } from "../invoices/templates";
 import { parseTaxParts } from "../invoices/repo";
@@ -34,7 +35,8 @@ import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
 import { parseJson } from "../lib/validate";
 import { getSetting, putSettingStatement } from "../settings-repo";
-import type { AppEnv } from "../types";
+import { ROLE_LABEL } from "../invoices/approvals";
+import type { AppEnv, Role } from "../types";
 
 // Settings → Billing (design §7). Who may change what follows the §4 matrix:
 //   business identity (names, address, logo, icon, seal): Admin
@@ -277,7 +279,17 @@ export const billingRoutes = new Hono<AppEnv>()
     ]);
     return c.json({ ok: true });
   })
-  // Logo and icon are shown in the app. The seal is never served: it is only drawn into a PDF (Plan 9b).
+  // The seal's thumbnail on the Admin's Business profile (mock M:1857). Not a link anyone can open: Admin only,
+  // inline in a no-store JSON answer, like the seal the signed-in invoice preview already draws. (Plan 9b kept
+  // the seal off every URL; this is the one view of it, for the person who uploads and replaces it.)
+  .get("/profile/seal-preview", ADMIN_ONLY, async (c) => {
+    const key = (await getBusinessProfile(c.env.DB)).sealKey;
+    const object = key ? await c.env.FILES.get(key) : null;
+    if (!object) throw notFound();
+    const image = dataUrl(object.httpMetadata?.contentType ?? "image/png", await object.arrayBuffer());
+    return c.json({ image }, 200, { "Cache-Control": "private, no-store" });
+  })
+  // Logo and icon are shown in the app. The seal is never served as a file: it is only drawn into a PDF (Plan 9b).
   .get("/profile/:slot{logo|icon}", async (c) => {
     const slot = c.req.param("slot") as "logo" | "icon";
     const key = (await getBusinessProfile(c.env.DB))[IMAGE_KEY_FIELD[slot]];
@@ -343,8 +355,14 @@ export const billingRoutes = new Hono<AppEnv>()
   })
   /** People who can approve, for the step pickers. */
   .get("/approvers", async (c) => {
-    const { results } = await c.env.DB.prepare("SELECT id, name, email FROM users WHERE can_approve_invoices = 1 AND active = 1 ORDER BY name, email").all<{ id: string; name: string; email: string }>();
-    return c.json({ approvers: results.map((u) => ({ id: u.id, name: u.name || u.email })) });
+    const { results } = await c.env.DB.prepare("SELECT id, name, email, role FROM users WHERE can_approve_invoices = 1 AND active = 1 ORDER BY name, email").all<{
+      id: string;
+      name: string;
+      email: string;
+      role: Role;
+    }>();
+    // The main role, as the paper prints it beside "Approved by" and the mock's "Nadia Saleh (Accounts)".
+    return c.json({ approvers: results.map((u) => ({ id: u.id, name: u.name || u.email, role: ROLE_LABEL[u.role] })) });
   })
   .get("/seal", async (c) => {
     const [mode, profile] = await Promise.all([getSealMode(c.env.DB), getBusinessProfile(c.env.DB)]);

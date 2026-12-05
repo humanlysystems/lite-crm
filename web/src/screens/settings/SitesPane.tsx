@@ -5,6 +5,7 @@ import { errorMessage } from "../../lib/errors";
 import { type IntakeForm, type Site, leadsThisMonthText, plural } from "../../lib/intake";
 import { CopyButton, DefaultOwnerField } from "./intake-bits";
 import { ConfirmSheet, EmptyRow, PaneHead, PrimaryAdd, SectionTitle } from "./pane-bits";
+import { SnippetCode } from "./SnippetCode";
 
 type Snippet = "html" | "embed" | "api";
 const SNIPPET_LABEL: Record<Snippet, string> = { html: "HTML form", embed: "Embed script", api: "Server API" };
@@ -90,7 +91,8 @@ export function SitesPane() {
         <div className="list gap" role="list" aria-label="Websites">
           {sites.length === 0 && <EmptyRow>No websites yet. Leads can still come in by API, webhook or email.</EmptyRow>}
           {sites.map((s) => (
-            <div key={s.id} role="listitem" className={`item${s.id === selected ? " selected" : ""}`}>
+            // The mock's website rows carry no selected shade (M:1314-1317); the Forms title below names the site.
+            <div key={s.id} role="listitem" className="item">
               {/* App-only: with more than one website, choosing a row shows its forms below. */}
               <button className="grow row-open" type="button" aria-current={s.id === selected ? "true" : undefined} onClick={() => setSelected(s.id)}>
                 <b>{s.name}</b>
@@ -196,7 +198,7 @@ function SiteDetail({ site, turnstileKey, onAddForm, onEditForm, onArchiveForm, 
             {snippet === "api" && "For your own server or a tool without a browser. Retries with the same Idempotency-Key never make a second lead."}
           </p>
           <pre className="snippet" aria-label={`${SNIPPET_LABEL[snippet]} code`}>
-            {code}
+            <SnippetCode code={code} />
           </pre>
           <div className="row-actions" style={{ marginTop: 12 }}>
             <CopyButton text={code} label="Copy code" />
