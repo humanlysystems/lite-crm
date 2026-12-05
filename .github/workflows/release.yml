@@ -13,8 +13,7 @@ permissions:
 
 # One run per tag: a re-push of the same tag waits for the first. Not one group for all releases: GitHub keeps
 # only the newest pending run in a group and cancels the others, so a third tag pushed during a release would
-# never publish. Runs of different tags can't race over "latest" either: each run's last step sets it from the
-# releases that exist by then (see the end of this file).
+# never publish. "latest" is set by its own job in one shared queue (see the end of this file).
 concurrency:
   group: release-${{ github.ref_name }}
   cancel-in-progress: false
@@ -59,7 +58,7 @@ jobs:
           grep -qxF "PINNED_VERSION=\"$GITHUB_REF_NAME\"" dist-installers/install.sh
           grep -qxF "\$PinnedVersion = '$GITHUB_REF_NAME'" dist-installers/install.ps1
 
-      # Every release is created as not-latest, then the next step picks latest from the releases that exist.
+      # Every release is created as not-latest, then the latest job picks latest from the releases that exist.
       # Deciding it here, before publishing, raced: a v1.0.0 run that fetched tags before v1.1.0 was pushed
       # would still choose latest, and if it published after v1.1.0 it rolled installs back.
       - name: Publish the release with the installers attached
@@ -70,16 +69,30 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" dist-installers/install.sh dist-installers/install.ps1 "${flags[@]}"
 
-      # Latest is the highest stable version among published releases. Every release run ends with this, reading
-      # the releases as they are now, so whichever run finishes last leaves the right one: two runs at once read
-      # the same set and agree. Only releases this workflow made exist (each passed the checks above), so a
-      # stray tag can't take it, and a prerelease (v1.3.0-rc.1) never does. Tagging an old commit (a backport)
-      # can't roll installs back. `|| true`: before the first stable release, nothing matches.
+  # Latest is the highest stable version among published releases, set after each publish. Its own job in one
+  # queue for every release run, so two runs never read and write latest at the same time (a run that read the
+  # releases, then paused while a newer run set latest, would roll it back). GitHub keeps only the newest
+  # waiting job in a queue and cancels older ones; that is safe here, because the one that runs reads every
+  # release published before it starts.
+  latest:
+    needs: publish
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-latest
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      # Only releases this workflow made exist (each passed the checks above), so a stray tag can't become
+      # latest, and a prerelease (v1.3.0-rc.1) never does. Tagging an old commit (a backport) can't roll installs
+      # back. --paginate reads every release: a capped list, newest-created first, could miss the highest
+      # version behind later backports. `|| true`: before the first stable release, nothing matches.
       - name: Point latest at the highest stable release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          highest="$(gh release list --limit 1000 --json tagName,isPrerelease,isDraft \
-            --jq '.[] | select((.isPrerelease or .isDraft) | not) | .tagName' \
+          highest="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select((.prerelease or .draft) | not) | .tag_name' \
             | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)"
           if [[ -n "$highest" ]]; then gh release edit "$highest" --latest; fi
