@@ -2,12 +2,15 @@ import type { Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { randomToken, sha256Hex } from "../lib/crypto";
 import { REQUIRE_PASSKEY_ADMINS_KEY, REQUIRE_PASSKEY_EVERYONE_KEY, passkeyPolicyFrom, passkeyRequiredFor } from "./passkey-policy";
-import { DAY, addMs, iso } from "../lib/time";
+import { DAY, MINUTE, addMs, iso } from "../lib/time";
 import type { AppEnv, SessionUser } from "../types";
 
 export const SESSION_COOKIE = "__Host-session";
-export const IDLE_LIMIT_MS = 7 * DAY;
-const ABSOLUTE_LIMIT_MS = 30 * DAY;
+// The owner chose these: a session ends after 15 minutes without a request, and after 24 hours in any case.
+// 15 minutes idle is the NIST SP 800-63B-4 figure for its highest level (AAL3); with passkeys, signing back
+// in is one touch, so the strict limit costs little. Every API request counts as activity (the app doesn't poll).
+export const IDLE_LIMIT_MS = 15 * MINUTE;
+const ABSOLUTE_LIMIT_MS = DAY;
 
 /** Creates a session and returns the raw cookie value. Only its hash is stored. */
 export async function createSession(db: D1Database, userId: string): Promise<string> {
