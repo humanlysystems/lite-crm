@@ -6,7 +6,7 @@ import { currentStep } from "../routing/engine";
 import type { Role } from "../types";
 import { getInvoiceApproval, needsApproval } from "./billing-settings";
 import { type InvoiceRow, loadInvoice } from "./repo";
-import { afterSend, sealCheck, sendInvoice } from "./send";
+import { afterSend, assertReadyToSend, sealCheck, sendInvoice } from "./send";
 
 // Approval before delivery (design §7), on the routing table shared with documents (design §8).
 // The invoice has no number while it waits: the number is taken only when the last step approves.
@@ -177,6 +177,10 @@ export async function approveInvoice(env: Env, invoiceId: string, actor: { id: s
   const route = await loadRoute(env.DB, invoiceId);
   const row = await actionableRow(env.DB, invoice, route, actor.id);
   if (!row) throw new AppError(403, "not_your_step", "This invoice isn't waiting for your approval.");
+  const completesRoute = currentStep(route.map((r) => (r.id === row.id ? { ...r, status: "approved" as const } : r))) === null;
+  // Checked before the approval is recorded: a refusal after it would leave the route done but the invoice
+  // stuck awaiting approval with nobody able to act on it.
+  if (completesRoute) await assertReadyToSend(env, invoice, invoice.submitted_by ?? actor.id);
   const now = nowIso();
   const update = await env.DB.prepare("UPDATE route_recipients SET status = 'approved', acted_by = ?, note = ?, acted_at = ? WHERE id = ? AND status = 'waiting'")
     .bind(actor.id, note, now, row.id)

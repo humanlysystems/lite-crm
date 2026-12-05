@@ -35,6 +35,16 @@ export async function sealCheck(env: Env, invoice: Pick<InvoiceRow, "apply_seal"
   return true;
 }
 
+/**
+ * The refusals Send can make that depend on today's settings rather than on the draft's version: the seal
+ * permission and a tax rate edited since an older line was saved. The last approver runs this before their
+ * approval is recorded, so a refusal leaves the approval step open instead of approved-but-unsent.
+ */
+export async function assertReadyToSend(env: Env, invoice: InvoiceRow, sealUserId: string): Promise<void> {
+  await sealCheck(env, invoice, sealUserId);
+  await buildSnapshot(env, invoice, "send");
+}
+
 export interface SendOptions {
   /** The status the invoice must be in: a draft for a direct send, awaiting_approval for the last approval. */
   from?: "draft" | "awaiting_approval";

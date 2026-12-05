@@ -72,6 +72,36 @@ describe("tax labels on the paper", () => {
     expect(await paperTaxLabels(session, credit.body.invoice.id)).toEqual(["VAT 5%"]);
   });
 
+  it("a rate-change refusal at the last approval leaves that approval step open", async () => {
+    const session = await sessionAs("admin");
+    const { env, cookie } = session;
+    const approver = await sessionAs("accounts");
+    await env.DB.prepare("UPDATE users SET can_approve_invoices = 1 WHERE id = ?").bind(approver.user.id).run();
+    await env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('invoice_approval', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .bind(JSON.stringify({ mode: "all", thresholds: {}, steps: [] }), new Date().toISOString())
+      .run();
+    try {
+      const { invoice, rateId } = await draftAtVat5(session);
+      const waiting = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${invoice.id}/send`, { version: invoice.version });
+      expect(waiting.body.invoice.status).toBe("awaiting_approval");
+      await forgetStoredLabels(session, invoice.id);
+      await setRatePercent(session, rateId, 10);
+
+      const refused = await json<Err>(approver.env, approver.cookie, "POST", `/api/invoices/${invoice.id}/approve`, { note: "" });
+      expect(refused.status).toBe(409);
+      expect(refused.body.error.code).toBe("tax_rates_changed");
+      const route = await env.DB.prepare("SELECT status FROM route_recipients WHERE subject_type = 'invoice' AND subject_id = ?").bind(invoice.id).all<{ status: string }>();
+      expect(route.results.map((r) => r.status)).toEqual(["waiting"]);
+      expect(await loadInvoice(env.DB, invoice.id)).toMatchObject({ status: "awaiting_approval", number: null });
+      // The step is still actionable: the approver can return it so the draft can be saved again.
+      const returned = await json<{ invoice: Invoice }>(approver.env, approver.cookie, "POST", `/api/invoices/${invoice.id}/return`, { note: "Rates changed" });
+      expect(returned.status).toBe(200);
+      expect(returned.body.invoice.status).toBe("draft");
+    } finally {
+      await env.DB.prepare("DELETE FROM settings WHERE key = 'invoice_approval'").run();
+    }
+  });
+
   it("an older line with no stored label sends with today's label while today's rate still gives its amounts", async () => {
     const session = await sessionAs("admin");
     const { invoice } = await draftAtVat5(session);
