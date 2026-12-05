@@ -176,12 +176,12 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
 
       <dl className="props">
         <dt>Email</dt>
-        <dd>{lead.email ? <a href={`mailto:${lead.email}`}>{lead.email}</a> : <span className="faint">None</span>}</dd>
+        <dd>{lead.email ? <a className="plain" href={`mailto:${lead.email}`}>{lead.email}</a> : <span className="faint">None</span>}</dd>
         {lead.phone && (
           <>
             <dt>Phone</dt>
             <dd>
-              <a href={`tel:${lead.phone.replace(/[^+\d]/g, "")}`}>{lead.phone}</a>
+              <a className="plain" href={`tel:${lead.phone.replace(/[^+\d]/g, "")}`}>{lead.phone}</a>
             </dd>
           </>
         )}
