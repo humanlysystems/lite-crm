@@ -11,6 +11,7 @@ import {
   invoiceMoney,
   namedApprovers,
   paperDate,
+  thresholdMoney,
 } from "../../lib/invoices";
 import { Link } from "../../lib/router";
 import type { InvoiceDraft } from "./invoice-draft";
@@ -119,7 +120,7 @@ function approvalRuleNote(lists: BillingLists, invoice: Invoice): string {
   const where = "Change it in Settings, Invoices.";
   if (rule.mode === "all") return `Every invoice needs ${ruleApproval(lists, invoice)}. ${where}`;
   const threshold = rule.thresholds[invoice.currency];
-  if (rule.mode === "above" && threshold !== undefined) return `Invoices over ${invoiceMoney(threshold, invoice.currency)} need ${ruleApproval(lists, invoice)}. ${where}`;
+  if (rule.mode === "above" && threshold !== undefined) return `Invoices over ${thresholdMoney(threshold, invoice.currency)} need ${ruleApproval(lists, invoice)}. ${where}`;
   return `Invoices go to the customer without approval. ${where}`;
 }
 
@@ -465,7 +466,16 @@ export function historyLines(invoice: Pick<Invoice, "history" | "billTo" | "paid
         lines.push({ icon: "globe", text: `${recipient} opened the invoice page`, when: longWhen(entry.at) });
         break;
       case "invoice.emailed":
-        lines.push({ icon: "mail", text: `Emailed to ${entry.detail.to ?? recipient} with PDF${entry.detail.copyTo ? `, copy to ${entry.detail.copyTo}` : ""}`, when: longWhen(entry.at) });
+        // The mock names the person it went to (M:1491); the address it was sent to stays one hover away.
+        lines.push({
+          icon: "mail",
+          text: (
+            <>
+              Emailed to <span title={entry.detail.to ?? undefined}>{recipient}</span> with PDF{entry.detail.copyTo ? `, copy to ${entry.detail.copyTo}` : ""}
+            </>
+          ),
+          when: longWhen(entry.at),
+        });
         break;
       case "invoice.sent":
       case "credit_note.sent": {

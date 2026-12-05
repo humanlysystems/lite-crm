@@ -192,7 +192,8 @@ export function ApprovalsView() {
             ))}
           </tbody>
         </table>
-        <p className="faint" style={{ fontSize: ".78rem", padding: "12px 20px" }}>
+        {/* margin 1em 0: the mock's paragraph keeps the browser's margins (M:938), which Tailwind's preflight removes. */}
+        <p className="faint" style={{ fontSize: ".78rem", padding: "12px 20px", margin: "1em 0" }}>
           You see this list because you can approve invoices and documents. Oldest first.
         </p>
       </div>

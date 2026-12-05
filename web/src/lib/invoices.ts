@@ -204,6 +204,14 @@ export function invoiceMoney(minor: number, currency: string): string {
   return `${currency} ${(minor / 10 ** digits).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 }
 
+/** A threshold as the mock's rule note prints it (M:1467): "AED 50,000" when whole, decimals only when it has them. */
+export function thresholdMoney(minor: number, currency: string): string {
+  const digits = minorDigits(currency);
+  const hasFraction = minor % 10 ** digits !== 0;
+  const shownDigits = hasFraction ? digits : 0;
+  return `${currency} ${(minor / 10 ** digits).toLocaleString("en-US", { minimumFractionDigits: shownDigits, maximumFractionDigits: shownDigits })}`;
+}
+
 /** Class for the status dot (styles.css .status.inv-*). */
 export const statusClass = (inv: Pick<Invoice, "status" | "overdue">) => `status inv-${inv.status === "sent" && inv.overdue ? "overdue" : inv.status}`;
 
