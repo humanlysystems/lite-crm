@@ -72,10 +72,11 @@ function sidebarCurrent(path: string, navPath: string): "page" | undefined {
   return current(path, navPath);
 }
 
-/** The tab bar lights Settings for the pages a phone reaches from the top of Settings. */
+/** The tab bar lights Settings for the pages a phone reaches from the top of Settings, and Pipeline on a
+ *  document page as the sidebar does (M:1047-1048 light both navigation surfaces from one key). */
 function tabCurrent(path: string, tabPath: string): "page" | undefined {
   if (tabPath === "/settings") return REACHED_FROM_SETTINGS_ON_PHONES.some((prefix) => under(path, prefix)) ? "page" : undefined;
-  return current(path, tabPath);
+  return sidebarCurrent(path, tabPath);
 }
 
 export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: string) => void }) {
