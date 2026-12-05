@@ -27,7 +27,10 @@ async function addSiteAndForm(page: Page, siteName: string, formName: string): P
   await siteSheet.getByRole("button", { name: "Add website" }).click();
   await expect(siteSheet).toBeHidden();
 
-  await page.getByRole("listitem").filter({ hasText: siteName }).getByRole("button", { name: siteName }).click();
+  // The row's own button opens the site; its Edit button ("Edit <site>") also contains the name, so match the
+  // name only at the start of the accessible name.
+  const siteNamePattern = new RegExp(`^${siteName.replaceAll(".", "\\.")}`);
+  await page.getByRole("listitem").filter({ hasText: siteName }).getByRole("button", { name: siteNamePattern }).click();
   await page.getByRole("button", { name: "Add form" }).click();
   const formSheet = page.getByRole("dialog", { name: "Add form" });
   await formSheet.getByLabel("Name").fill(formName);

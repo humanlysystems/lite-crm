@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { freshIpHeader, seedUser, setCompanyName, signInLink, sql } from "./support";
 
 async function signInAs(page: Page, role: "admin" | "manager" | "sales" | "accounts", name: string) {
@@ -17,6 +17,9 @@ test.beforeEach(() => {
   setCompanyName("Acme Labs");
   // Approval is workspace-wide: reset so only the approval test sees it on.
   sql("DELETE FROM settings WHERE key IN ('currencies', 'invoice_approval')");
+  // No default tax rate, so a new line starts with no tax: on phones the mock hides the line's tax picker,
+  // and the first rate the Accounts test adds would otherwise become the default for later tests.
+  sql("UPDATE tax_rates SET is_default = 0");
 });
 
 test.afterAll(() => sql("DELETE FROM settings WHERE key = 'invoice_approval'"));
@@ -34,7 +37,7 @@ async function wonDealDraft(page: Page, name: string) {
   await page.getByRole("dialog", { name: "Mark as won" }).getByRole("button", { name: "Mark won" }).click();
   await expect(page.getByRole("status").getByText(/^Won on/)).toBeVisible();
   await page.getByRole("button", { name: "Create invoice" }).click();
-  await expect(page.getByRole("heading", { name: "New invoice", level: 2 })).toBeVisible();
+  await expect(toolbarHeading(page)).toHaveText("New invoice");
   // Edit puts the paper in edit mode; who it's billed to moves into the side panel while editing.
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   const side = page.getByRole("complementary", { name: "Invoice details" });
@@ -43,14 +46,27 @@ async function wonDealDraft(page: Page, name: string) {
   const paper = page.getByRole("form", { name: "Edit draft" });
   await paper.getByLabel("Line 1 description").fill("Support plan");
   await paper.getByLabel("Line 1 unit price").fill("12000");
-  await paper.getByLabel("Line 1 tax").selectOption({ label: "No tax" });
+  await chooseNoTaxWhereShown(paper);
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(paperFrame(page).getByText("USD 12,000.00").first()).toBeVisible();
+}
+
+/**
+ * Picks "No tax" on line 1 where the tax column shows. The mock hides that column on phones, so there the line
+ * keeps its starting tax, which beforeEach makes "No tax" by clearing the default rate.
+ */
+async function chooseNoTaxWhereShown(paper: Locator) {
+  const lineTax = paper.getByLabel("Line 1 tax");
+  // The paper is already drawn (the line's other fields were just filled), so isVisible needn't wait.
+  if (await lineTax.isVisible()) await lineTax.selectOption({ label: "No tax" });
 }
 
 /** The invoice paper as the server draws it (preview, public link and PDF share it). */
 const paperFrame = (page: Page) => page.frameLocator("iframe.paper-frame");
 const toolbarStatus = (page: Page) => page.locator(".toolbar .status");
+// The invoice's number (or "New invoice") in the toolbar. The mock hides it on phones, so tests read its text
+// rather than its visibility, and scope it to the toolbar so an open sheet's own heading isn't matched too.
+const toolbarHeading = (page: Page) => page.locator(".toolbar h2");
 
 test("Accounts sets up a tax rate and payment link; the business profile stays read-only for them", async ({ page }) => {
   await signInAs(page, "accounts", "Avery Accounts");
@@ -60,10 +76,12 @@ test("Accounts sets up a tax rate and payment link; the business profile stays r
   const rate = `Tax ${tag()}`;
   await page.getByRole("button", { name: "Add rate" }).click();
   const rateSheet = page.getByRole("dialog", { name: "Add rate" });
-  await rateSheet.getByLabel("Name").fill(rate);
+  // Exact: each part of the rate has its own "Part N name" field as well.
+  await rateSheet.getByLabel("Name", { exact: true }).fill(rate);
   await rateSheet.getByLabel("Part 1 percent").fill("5");
   await rateSheet.getByRole("button", { name: "Add rate" }).click();
-  await expect(page.getByText(`${rate} 5%`)).toBeVisible();
+  // Exact: the row's "Prints as …" line repeats the label.
+  await expect(page.getByText(`${rate} 5%`, { exact: true })).toBeVisible();
   await expect(page.getByText(`Prints as ${rate} 5%`)).toBeVisible();
   await expect(page.getByLabel("Next invoice number")).toHaveValue(/\d{4}$/);
 
@@ -101,7 +119,7 @@ test("a won deal becomes an invoice: edit the draft, send it, share the link, ma
   await expect(page.getByRole("status").getByText(/^Won on/)).toBeVisible();
 
   await page.getByRole("button", { name: "Create invoice" }).click();
-  await expect(page.getByRole("heading", { name: "New invoice", level: 2 })).toBeVisible();
+  await expect(toolbarHeading(page)).toHaveText("New invoice");
   await expect(toolbarStatus(page)).toHaveText("Draft");
   await expect(paperFrame(page).getByText("Draft. Not sent yet.")).toBeVisible();
   await page.getByRole("button", { name: "Edit", exact: true }).click();
@@ -113,7 +131,7 @@ test("a won deal becomes an invoice: edit the draft, send it, share the link, ma
   await paper.getByLabel("Line 1 quantity").fill("2");
   await paper.getByLabel("Line 1 unit price").fill("6000");
   // No tax, so the total is exactly the lines (other tests may have added default rates).
-  await paper.getByLabel("Line 1 tax").selectOption({ label: "No tax" });
+  await chooseNoTaxWhereShown(paper);
   await expect(paper.getByLabel("Totals")).toContainText("USD 12,000.00");
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(paperFrame(page).getByText("Globex Corporation")).toBeVisible();
@@ -123,7 +141,7 @@ test("a won deal becomes an invoice: edit the draft, send it, share the link, ma
   await expect(send).toContainText("ap@globex.example");
   await expect(send).toContainText("USD 12,000.00 to Globex Corporation.");
   await send.getByRole("button", { name: "Send" }).click();
-  const heading = page.getByRole("heading", { level: 2 });
+  const heading = toolbarHeading(page);
   await expect(heading).toHaveText(/^INV-\d{4,}$/);
   const number = (await heading.textContent())!;
   await expect(toolbarStatus(page)).toHaveText("Sent");
@@ -176,7 +194,7 @@ test("an invoice waits for approval, and gets its number when the approver appro
   await page.getByRole("dialog", { name: "Send for approval?" }).getByRole("button", { name: "Send for approval" }).click();
   await expect(toolbarStatus(page)).toHaveText("Waiting for approval");
   // No number while it waits, and the sender can't approve their own; they can only withdraw it.
-  await expect(page.getByRole("heading", { level: 2 })).not.toHaveText(/^INV-/);
+  await expect(toolbarHeading(page)).not.toHaveText(/^INV-/);
   await expect(page.getByRole("button", { name: "Approve and send" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Withdraw" })).toBeVisible();
 
@@ -194,7 +212,7 @@ test("an invoice waits for approval, and gets its number when the approver appro
   await expect(page).toHaveURL(draftUrl);
   // Approve acts at once, as in the mock: no dialog.
   await page.getByRole("button", { name: "Approve and send" }).click();
-  await expect(page.getByRole("heading", { level: 2 })).toHaveText(/^INV-\d{4,}$/);
+  await expect(toolbarHeading(page)).toHaveText(/^INV-\d{4,}$/);
   await expect(toolbarStatus(page)).toHaveText("Sent");
   await expect(page.locator(".route").getByText("Ada Approver")).toBeVisible();
 });

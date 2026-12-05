@@ -1,5 +1,11 @@
-import { expect, test, type Page } from "@playwright/test";
-import { seedUser, setCompanyName, freshIpHeader, signInLink } from "./support";
+import { expect, type Locator, test, type Page } from "@playwright/test";
+import { seedUser, setCompanyName, freshIpHeader, signInLink, sql } from "./support";
+
+/** The row's pill: the mock shows it on desktop and hides it on phones, where only its text is checked. */
+async function expectPill(pill: Locator, isMobile: boolean) {
+  if (isMobile) await expect(pill).toBeAttached();
+  else await expect(pill).toBeVisible();
+}
 
 async function signInAs(page: Page, role: "admin" | "sales") {
   const user = seedUser(role);
@@ -13,7 +19,7 @@ async function signInAs(page: Page, role: "admin" | "sales") {
 
 test.beforeEach(() => setCompanyName("Acme Labs"));
 
-test("an Admin invites a person, changes their role and deactivates them", async ({ page }) => {
+test("an Admin invites a person, changes their role and deactivates them", async ({ page, isMobile }) => {
   await signInAs(page, "admin");
   await page.goto("/settings/people");
   await page.getByRole("button", { name: "Invite person" }).click();
@@ -26,7 +32,7 @@ test("an Admin invites a person, changes their role and deactivates them", async
 
   const row = page.locator(".item", { hasText: email });
   await expect(row).toBeVisible();
-  await expect(row.getByText("Invited, not signed in yet")).toBeVisible();
+  await expectPill(row.getByText("Invited, not signed in yet"), isMobile);
   await row.getByLabel("Role for Jo Doyle").selectOption("sales");
   await expect(row.getByLabel("Role for Jo Doyle")).toHaveValue("sales");
 
@@ -35,7 +41,7 @@ test("an Admin invites a person, changes their role and deactivates them", async
   const sheet = page.getByRole("dialog", { name: "Jo Doyle" });
   await sheet.getByRole("button", { name: "Deactivate" }).click();
   await page.getByRole("button", { name: "Deactivate Jo Doyle" }).click();
-  await expect(row.getByText("Deactivated")).toBeVisible();
+  await expectPill(row.getByText("Deactivated"), isMobile);
   await sheet.getByRole("button", { name: "Reactivate" }).click();
   await expect(row.getByText("Deactivated")).toHaveCount(0);
 });
@@ -47,9 +53,11 @@ test("People is not offered to non-Admins", async ({ page }) => {
   await expect(page.getByRole("link", { name: "People" })).toHaveCount(0);
 });
 
-test("an Admin gives a salesperson Accounts as well, and the sheet closes with its Esc pill", async ({ page }) => {
+test("an Admin gives a salesperson Accounts as well, and the sheet closes with its Esc pill", async ({ page, isMobile }) => {
   await signInAs(page, "admin");
   const rep = seedUser("sales");
+  // Someone who has signed in: until then the row's one pill says "Invited, not signed in yet" instead.
+  sql(`UPDATE users SET first_signed_in_at = '${new Date().toISOString()}' WHERE id = '${rep.id}'`);
   await page.goto("/settings/people");
   const row = page.locator(".item", { hasText: rep.email });
   await row.getByRole("button", { name: /^Open / }).click();
@@ -61,7 +69,7 @@ test("an Admin gives a salesperson Accounts as well, and the sheet closes with i
   await expect(sheet.getByLabel("Can approve invoices")).toBeChecked();
   await sheet.getByRole("button", { name: "Close" }).click();
   await expect(sheet).toBeHidden();
-  await expect(row.getByText("Approves invoices")).toBeVisible();
+  await expectPill(row.getByText("Approves invoices"), isMobile);
 });
 
 test("your own role can't be changed, and your sheet has no Deactivate or Reset passkeys", async ({ page }) => {
