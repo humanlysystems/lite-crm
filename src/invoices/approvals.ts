@@ -6,7 +6,7 @@ import { currentStep } from "../routing/engine";
 import type { Role } from "../types";
 import { getInvoiceApproval, needsApproval } from "./billing-settings";
 import { type InvoiceRow, loadInvoice } from "./repo";
-import { afterSend, assertReadyToSend, sealCheck, sendInvoice } from "./send";
+import { SendCommittedError, afterSend, assertReadyToSend, deliverCommittedSend, sealCheck, sendInvoice } from "./send";
 
 // Approval before delivery (design §7), on the routing table shared with documents (design §8).
 // The invoice has no number while it waits: the number is taken only when the last step approves.
@@ -207,6 +207,8 @@ export async function approveInvoice(env: Env, invoiceId: string, actor: { id: s
       sealUserId: invoice.submitted_by ?? actor.id,
     });
   } catch (error) {
+    // This request committed the send itself: deliver it, never mistake it for another approver's send.
+    if (error instanceof SendCommittedError) return deliverCommittedSend(env, error);
     return recoverRefusedSend(env, invoiceId, fresh.version, actor.id, error);
   }
   // Outside the recovery on purpose: once numbered, a queue failure is a delivery problem on a sent invoice,
@@ -230,7 +232,9 @@ function isInLastStep(route: readonly RouteRow[], row: RouteRow): boolean {
  * which is deliberate: the approvals were given for amounts that the fix may change. The approved rows stay
  * as history, an audit row records why, and the submitter is told as for a Return.
  *
- * When the invoice already left awaiting_approval (another last approver sent it), that result stands.
+ * When the invoice already left awaiting_approval, another last approver sent it (a send this request committed
+ * never reaches here: approveInvoice delivers it through deliverCommittedSend), so that result stands and its
+ * delivery is that request's to queue.
  */
 async function recoverRefusedSend(env: Env, invoiceId: string, version: number, actorId: string, error: unknown): Promise<InvoiceRow> {
   const current = await loadInvoice(env.DB, invoiceId);

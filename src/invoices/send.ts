@@ -45,6 +45,27 @@ export async function assertReadyToSend(env: Env, invoice: InvoiceRow, sealUserI
   await buildSnapshot(env, invoice, "send");
 }
 
+/**
+ * Thrown by sendInvoice when this request numbered and sent the invoice but a step after that commit failed (the
+ * audit rows or the reload). The invoice is sent and its delivery is pending: the caller must still queue it, or
+ * record that it could not be queued (see deliverCommittedSend), never treat it as a refused Send.
+ */
+export class SendCommittedError extends Error {
+  constructor(
+    readonly invoiceId: string,
+    readonly viewToken: string,
+    postCommitFailure: unknown,
+  ) {
+    super(`Invoice ${invoiceId} was sent, but a step after sending failed: ${postCommitFailure instanceof Error ? postCommitFailure.message : String(postCommitFailure)}`);
+  }
+}
+
+/** Finishes a send that sendInvoice committed but could not report: queues the email (or records why not). */
+export async function deliverCommittedSend(env: Env, committed: SendCommittedError): Promise<InvoiceRow> {
+  console.error(JSON.stringify({ level: "error", message: committed.message }));
+  return afterSend(env, await loadInvoice(env.DB, committed.invoiceId), committed.viewToken);
+}
+
 export interface SendOptions {
   /** The status the invoice must be in: a draft for a direct send, awaiting_approval for the last approval. */
   from?: "draft" | "awaiting_approval";
@@ -117,14 +138,20 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
     }
     const results = await env.DB.batch(statements);
     if (results[1]!.meta.changes === 1) {
-      await env.DB.batch([
-        auditStatement(env.DB, { actorId, action: invoice.kind === "credit_note" ? "credit_note.sent" : "invoice.sent", objectType: "invoice", objectId: invoiceId, detail: { number, total: invoice.total_minor, currency: invoice.currency } }),
-        ...(sealed
-          ? [auditStatement(env.DB, { actorId: options.sealUserId ?? actorId, action: "invoice.seal_applied", objectType: "invoice", objectId: invoiceId, detail: { number } })]
-          : []),
-      ]);
-      const sent = await loadInvoice(env.DB, invoiceId);
-      return { invoice: sent, viewToken };
+      // Committed: the invoice is numbered and sent. Anything that fails from here must not look like a refused
+      // Send, or a caller would treat this invoice as sent by someone else and never queue its email.
+      try {
+        await env.DB.batch([
+          auditStatement(env.DB, { actorId, action: invoice.kind === "credit_note" ? "credit_note.sent" : "invoice.sent", objectType: "invoice", objectId: invoiceId, detail: { number, total: invoice.total_minor, currency: invoice.currency } }),
+          ...(sealed
+            ? [auditStatement(env.DB, { actorId: options.sealUserId ?? actorId, action: "invoice.seal_applied", objectType: "invoice", objectId: invoiceId, detail: { number } })]
+            : []),
+        ]);
+        const sent = await loadInvoice(env.DB, invoiceId);
+        return { invoice: sent, viewToken };
+      } catch (cause) {
+        throw new SendCommittedError(invoiceId, viewToken, cause);
+      }
     }
     // Someone else took the number in between (or edited the draft): read again and retry with fresh values.
   }

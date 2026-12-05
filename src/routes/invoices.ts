@@ -28,7 +28,7 @@ import {
   replaceLinesStatements,
   todayIso,
 } from "../invoices/repo";
-import { afterSend, queueDelivery, sendInvoice, viewPath } from "../invoices/send";
+import { SendCommittedError, afterSend, deliverCommittedSend, queueDelivery, sendInvoice, viewPath } from "../invoices/send";
 import { randomToken, sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
@@ -439,8 +439,16 @@ export const invoiceRoutes = new Hono<AppEnv>()
     if (await approvalRequired(c.env.DB, invoice)) {
       return c.json({ invoice: await fullJson(c, await submitForApproval(c.env, invoice.id, version, c.get("user").id)) });
     }
-    const { invoice: sent, viewToken } = await sendInvoice(c.env, invoice.id, version, c.get("user").id);
-    return c.json({ invoice: await fullJson(c, await afterSend(c.env, sent, viewToken)) });
+    let delivered: InvoiceRow;
+    try {
+      const { invoice: sent, viewToken } = await sendInvoice(c.env, invoice.id, version, c.get("user").id);
+      delivered = await afterSend(c.env, sent, viewToken);
+    } catch (error) {
+      // Numbered and sent, but a step after the commit failed: still queue the email (or record why not).
+      if (!(error instanceof SendCommittedError)) throw error;
+      delivered = await deliverCommittedSend(c.env, error);
+    }
+    return c.json({ invoice: await fullJson(c, delivered) });
   })
 
   // Approvers act on their step whatever their role; the permission is checked against the route.

@@ -214,6 +214,35 @@ describe("approval before delivery", () => {
     expect(again.body.invoice.deliveryStatus).toBe("pending");
   });
 
+  it("still queues the email when the last approval sent the invoice but a step after numbering failed", async () => {
+    const { env, cookie, user } = await sessionAs("sales", { name: "Sam Sales" });
+    const approver = await sessionAs("accounts", { name: "Nadia Saleh" });
+    await grant(env, approver.user.id, "can_approve_invoices");
+    await setting(env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [] }));
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    expect((await send(env, cookie, inv)).body.invoice.status).toBe("awaiting_approval");
+
+    // The numbering batch commits; the separate audit batch after it fails.
+    await env.DB.prepare("CREATE TRIGGER fail_sent_audit BEFORE INSERT ON audit_log WHEN NEW.action = 'invoice.sent' BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END").run();
+    try {
+      const approved = await json<{ invoice: Full }>(approver.env, approver.cookie, "POST", `/api/invoices/${inv.id}/approve`, {});
+      expect(approved.status).toBe(200);
+      expect(approved.body.invoice).toMatchObject({ status: "sent", deliveryStatus: "pending" });
+      expect(approver.jobs.some((j) => j.type === "invoice.deliver" && (j as { invoiceId: string }).invoiceId === inv.id)).toBe(true);
+
+      // The ordinary Send path finishes the same way.
+      const direct = await sessionAs("admin");
+      await setting(env, "invoice_approval", null);
+      const other = await newInvoice(direct.env, direct.cookie, (await wonDeal(env, direct.user.id)).dealId);
+      const sent = await send(direct.env, direct.cookie, other);
+      expect(sent.status).toBe(200);
+      expect(sent.body.invoice).toMatchObject({ status: "sent", deliveryStatus: "pending" });
+      expect(direct.jobs.some((j) => j.type === "invoice.deliver" && (j as { invoiceId: string }).invoiceId === other.id)).toBe(true);
+    } finally {
+      await env.DB.prepare("DROP TRIGGER fail_sent_audit").run();
+    }
+  });
+
   it("marks Email again not delivered, with Email again still offered, when its job can't be queued", async () => {
     const { env, cookie, user } = await sessionAs("sales", { name: "Sam Sales" });
     const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
