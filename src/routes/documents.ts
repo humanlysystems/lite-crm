@@ -326,7 +326,7 @@ async function fullJson(c: Context<AppEnv>, doc: DocumentRow, facts: SubjectFact
     sealImage: await appliedSealImage(c.env, doc),
     afterCompletion: await afterCompletion(db, doc, route),
     /** Signers' job titles by lowercase email, for the paper's signature block. */
-    signerTitles: Object.fromEntries(await signerJobTitles(db, signerEmails)),
+    signerTitles: Object.fromEntries(await signerJobTitles(db, signerEmails, await ownerScope(c))),
   };
 }
 

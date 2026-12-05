@@ -1,4 +1,5 @@
 import { notFound } from "../crm/common";
+import { scopeFilter } from "../crm/visibility";
 import { getBusinessProfile } from "../invoices/billing-settings";
 import { formatAmount } from "../invoices/render";
 import { getTimeZone } from "../settings-repo";
@@ -300,15 +301,27 @@ export async function documentOffersInvoice(db: D1Database, dealId: string): Pro
  * Signers' job titles for the paper's signature block (mock sigBlock: "Halima Rahman, Head of Risk"), keyed by
  * lowercase email. From the contact with that email, else a lead's. People who use the CRM have no job title,
  * so our own signers print their name alone.
+ *
+ * `viewerOwnerScope` is the reader's ownerScope (src/crm/visibility.ts), or null for no limit. The route's emails
+ * are typed by the person editing the draft, so without it a limited Sales rep could add another rep's contact
+ * as a signer and read that hidden contact's title. Leads and contacts outside the scope give no title. Pages
+ * for outside signers pass null: the route there was set by the sender, not by the person reading it.
  */
-export async function signerJobTitles(db: D1Database, emails: readonly string[]): Promise<Map<string, string>> {
+export async function signerJobTitles(db: D1Database, emails: readonly string[], viewerOwnerScope: string | null = null): Promise<Map<string, string>> {
   const wanted = [...new Set(emails.map((email) => email.trim().toLowerCase()).filter(Boolean))];
   const titles = new Map<string, string>();
   if (wanted.length === 0) return titles;
   const marks = wanted.map(() => "?").join(", ");
+  const scope = scopeFilter(viewerOwnerScope, "owner_id");
   const [leads, contacts] = await Promise.all([
-    db.prepare(`SELECT email, title FROM leads WHERE email IN (${marks}) AND title != '' ORDER BY created_at`).bind(...wanted).all<{ email: string; title: string }>(),
-    db.prepare(`SELECT email, title FROM contacts WHERE email IN (${marks}) AND title != ''`).bind(...wanted).all<{ email: string; title: string }>(),
+    db
+      .prepare(`SELECT email, title FROM leads WHERE email IN (${marks}) AND title != ''${scope.sql} ORDER BY created_at`)
+      .bind(...wanted, ...scope.binds)
+      .all<{ email: string; title: string }>(),
+    db
+      .prepare(`SELECT email, title FROM contacts WHERE email IN (${marks}) AND title != ''${scope.sql}`)
+      .bind(...wanted, ...scope.binds)
+      .all<{ email: string; title: string }>(),
   ]);
   // Contacts last, so a contact's title wins over a lead's with the same email.
   for (const row of [...leads.results, ...contacts.results]) titles.set(row.email, row.title);

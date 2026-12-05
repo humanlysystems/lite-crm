@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { json, seedUser, sessionAs, signIn } from "./helpers";
+import { wonDeal } from "./invoice-fixtures";
 
 /**
  * "Sales see only their own records" must also hold on the side doors: lead dedupe, customer tax IDs and
@@ -264,5 +265,32 @@ describe("own records only: a rep's deal linked to another rep's company and con
     expect(resent.status).toBe(200);
     const row = await env.DB.prepare("SELECT company_id, primary_contact_id FROM deals WHERE id = ?").bind(dealId).first<{ company_id: string; primary_contact_id: string }>();
     expect(row).toEqual({ company_id: theirCompany.id, primary_contact_id: theirContact.id });
+  });
+});
+
+describe("own records only: signer titles on a document draft", () => {
+  it("a rep's draft shows no job title for another rep's contact or lead put on the route", async () => {
+    const { env, admin, otherRep, rep } = await twoRepsWithOwnRecordsOnly();
+    const theirContactEmail = uniqueEmail("their-contact");
+    const theirLeadEmail = uniqueEmail("their-lead");
+    const ownContactEmail = uniqueEmail("own-contact");
+    expect((await json(env, admin.cookie, "POST", "/api/contacts", { firstName: "Hidden", email: theirContactEmail, title: "Chief Secret Officer", ownerId: otherRep.id })).status).toBe(201);
+    expect((await json(env, admin.cookie, "POST", "/api/leads", { name: "Hidden Lead", email: theirLeadEmail, title: "Head of Hidden", ownerId: otherRep.id })).status).toBe(201);
+    expect((await json(env, rep.cookie, "POST", "/api/contacts", { firstName: "Mine", email: ownContactEmail, title: "Head of Risk" })).status).toBe(201);
+
+    const template = await json<{ template: { id: string } }>(env, admin.cookie, "POST", "/api/doc-templates", { name: `NDA ${crypto.randomUUID().slice(0, 6)}`, typeLabel: "NDA", body: "Plain text." });
+    expect(template.status).toBe(201);
+    const { dealId } = await wonDeal(env, rep.id);
+    const created = await json<{ document: { id: string; version: number; body: string } }>(env, rep.cookie, "POST", "/api/documents", { templateId: template.body.template.id, subjectType: "deal", subjectId: dealId });
+    expect(created.status).toBe(201);
+    const doc = created.body.document;
+    const route = [theirContactEmail, theirLeadEmail, ownContactEmail].map((email, index) => ({ role: "sign", step: index + 1, userId: null, email, name: email }));
+    const saved = await json<{ signerTitles: Record<string, string> }>(env, rep.cookie, "PUT", `/api/documents/${doc.id}`, { version: doc.version, title: "NDA", body: doc.body, route });
+    expect(saved.status).toBe(200);
+    expect(saved.body.signerTitles).toEqual({ [ownContactEmail]: "Head of Risk" });
+
+    // The Admin sees everyone, so the same draft shows all three titles.
+    const asAdmin = await json<{ signerTitles: Record<string, string> }>(env, admin.cookie, "GET", `/api/documents/${doc.id}`);
+    expect(asAdmin.body.signerTitles).toEqual({ [ownContactEmail]: "Head of Risk", [theirContactEmail]: "Chief Secret Officer", [theirLeadEmail]: "Head of Hidden" });
   });
 });
