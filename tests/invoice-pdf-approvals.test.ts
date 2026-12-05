@@ -253,8 +253,20 @@ describe("approval before delivery", () => {
     const mail = sent.findLast((m) => m.subject?.includes("Invoice "));
     expect(mail?.bcc).toBe(user.email);
     const token = (approver.jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id) as { viewToken: string }).viewToken;
-    await app.request(`/i/${token}`, {}, env);
-    await app.request(`/i/${token}`, {}, env);
+    // Fetching the page (as a mail scanner does) records nothing; its beacon does, once, however many fire.
+    const pageRes = await app.request(`/i/${token}`, {}, env);
+    const nonce = (await pageRes.text()).match(/<script nonce="([^"]+)">/)?.[1];
+    expect(pageRes.headers.get("Content-Security-Policy")).toContain(`script-src 'nonce-${nonce}'; connect-src 'self'`);
+    expect(pageRes.headers.get("Content-Security-Policy")).not.toMatch(/script-src[^;]*unsafe-inline/);
+    const opens = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE object_type = 'invoice' AND object_id = ? AND action = 'invoice.opened'").bind(inv.id).first<{ n: number }>())!.n;
+    expect(await opens()).toBe(0);
+    const beacon = (origin: string) => app.request(`/i/${token}/opened`, { method: "POST", headers: { Origin: origin } }, env);
+    expect((await beacon("https://elsewhere.example")).status).toBe(403);
+    expect(await opens()).toBe(0);
+    const fired = await Promise.all([beacon(ORIGIN), beacon(ORIGIN), beacon(ORIGIN)]);
+    expect(fired.map((r) => r.status)).toEqual([204, 204, 204]);
+    expect(await opens()).toBe(1);
+    expect((await app.request(`/i/${"x".repeat(43)}/opened`, { method: "POST", headers: { Origin: ORIGIN } }, env)).status).toBe(404);
 
     const history = (await json<{ invoice: { history: { action: string; actor: string | null; detail: Record<string, string> }[] } }>(env, cookie, "GET", `/api/invoices/${inv.id}`)).body.invoice.history;
     // Newest first; approval and numbering happen in the same moment, so only the outer order is fixed.

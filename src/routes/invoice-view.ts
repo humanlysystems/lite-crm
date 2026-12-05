@@ -1,12 +1,13 @@
 import { type Context, Hono } from "hono";
-import { auditStatement } from "../audit";
 import { storedPdfResponse } from "../invoices/pdf";
 import { renderInvoiceHtml } from "../invoices/render";
 import { type InvoiceRow, invoiceView, loadLines } from "../invoices/repo";
 import { getStripeSwitch } from "../invoices/billing-settings";
 import { canPayOnline, createCheckoutSession, handleCheckoutCompleted, stripeEnabled, verifyStripeSignature } from "../invoices/stripe";
 import { readTextCapped } from "../lib/body";
-import { sha256Hex } from "../lib/crypto";
+import { randomToken, sha256Hex } from "../lib/crypto";
+import { newId } from "../lib/ids";
+import { nowIso } from "../lib/time";
 import { clientIp } from "../lib/rate-limit";
 import type { AppEnv } from "../types";
 import { INVOICE_HTML_HEADERS } from "./invoices";
@@ -52,11 +53,39 @@ const PUBLIC_PAGE_CSS = `body{background:#F4F6F9}
 
 /**
  * The first time the customer opens the page, for the invoice's History and the route's "opened 10:31".
- * Recorded once per invoice (the audit log is indexed by object); a failure never stops the page.
+ * Recorded from the page's beacon (OPENED_BEACON_SCRIPT), not the GET: mail scanners fetch links ahead of the
+ * customer. One statement, so two opens at once can't both write it: the NOT EXISTS reads the audit log's
+ * object index.
  */
 async function recordFirstOpen(db: D1Database, invoiceId: string): Promise<void> {
-  const seen = await db.prepare("SELECT 1 AS yes FROM audit_log WHERE object_type = 'invoice' AND object_id = ? AND action = 'invoice.opened' LIMIT 1").bind(invoiceId).first();
-  if (!seen) await auditStatement(db, { actorId: null, action: "invoice.opened", objectType: "invoice", objectId: invoiceId }).run();
+  await db
+    .prepare(
+      `INSERT INTO audit_log (id, at, actor_id, action, object_type, object_id, detail)
+       SELECT ?, ?, NULL, 'invoice.opened', 'invoice', ?, '{}'
+        WHERE NOT EXISTS (SELECT 1 FROM audit_log WHERE object_type = 'invoice' AND object_id = ? AND action = 'invoice.opened')`,
+    )
+    .bind(newId(), nowIso(), invoiceId, invoiceId)
+    .run();
+}
+
+/** How long the page must have been on screen before it counts as opened by a person. */
+const OPENED_AFTER_VISIBLE_MS = 2000;
+
+/**
+ * Posts to /i/:token/opened once the page has been visible for two seconds in a row. Scanners that only fetch
+ * the link run no script; ones that render it in a hidden or short-lived browser don't stay visible that long.
+ * referrerPolicy "same-origin" so the browser sends our real Origin (this page's own policy is no-referrer, under
+ * which a POST carries "Origin: null").
+ */
+const OPENED_BEACON_SCRIPT = `(()=>{let timer=0,sent=false;const send=()=>{if(sent)return;sent=true;
+fetch(location.pathname+"/opened",{method:"POST",keepalive:true,credentials:"omit",referrerPolicy:"same-origin"}).catch(()=>{})};
+const watch=()=>{clearTimeout(timer);if(document.visibilityState==="visible")timer=setTimeout(send,${OPENED_AFTER_VISIBLE_MS})};
+document.addEventListener("visibilitychange",watch);watch()})();`;
+
+/** The beacon's post must come from our own page. */
+function sameOrigin(c: Context<AppEnv>): boolean {
+  const origin = c.req.header("Origin");
+  return origin === new URL(c.env.APP_ORIGIN).origin || origin === new URL(c.req.url).origin;
 }
 
 export const invoiceViewRoutes = new Hono<AppEnv>()
@@ -69,12 +98,26 @@ export const invoiceViewRoutes = new Hono<AppEnv>()
     // The customer's PDF carries the seal when the invoice is sealed, so their page shows the same seal.
     const view = await invoiceView(c.env, invoice, await loadLines(c.env.DB, invoice.id), { withSeal: true });
     const bar = actionsBar(token, invoice, payable, c.req.query("paid") === "1");
-    const html = renderInvoiceHtml(view).replace("</style>", `${PUBLIC_PAGE_CSS}</style>`).replace("<body>", `<body>${bar}`);
-    // Awaited, not waitUntil: one indexed read, and a write only on the very first open.
-    await recordFirstOpen(c.env.DB, invoice.id).catch(() => undefined);
+    // The only script is the "opened" beacon, allowed by a per-response nonce; it may only talk to us.
+    const nonce = randomToken(16);
+    const html = renderInvoiceHtml(view)
+      .replace("</style>", `${PUBLIC_PAGE_CSS}</style>`)
+      .replace("<body>", `<body>${bar}`)
+      .replace("</body>", `<script nonce="${nonce}">${OPENED_BEACON_SCRIPT}</script></body>`);
     // The Pay form posts to us and we redirect to Stripe, so form-action must allow both.
-    const csp = INVOICE_HTML_HEADERS["Content-Security-Policy"].replace("form-action 'none'", payable ? "form-action 'self' https://checkout.stripe.com" : "form-action 'none'");
+    const csp = `${INVOICE_HTML_HEADERS["Content-Security-Policy"].replace("form-action 'none'", payable ? "form-action 'self' https://checkout.stripe.com" : "form-action 'none'")}; script-src 'nonce-${nonce}'; connect-src 'self'`;
     return new Response(html, { headers: { ...INVOICE_HTML_HEADERS, "Content-Security-Policy": csp } });
+  })
+
+  // The page's beacon: the customer has had the invoice on screen. Rate-limited like the page (invoiceForToken).
+  .post(`${TOKEN}/opened`, async (c) => {
+    if (!sameOrigin(c)) return c.text("Forbidden.", 403);
+    const invoice = await invoiceForToken(c);
+    if (invoice === "limited") return c.text("Too many requests. Try again in a minute.", 429);
+    if (!invoice) return c.text(GONE, 404, { "X-Robots-Tag": "noindex" });
+    // A failure never shows: the customer is reading their invoice, and this is only for our History.
+    await recordFirstOpen(c.env.DB, invoice.id).catch(() => undefined);
+    return c.body(null, 204);
   })
 
   .get(`${TOKEN}/pdf`, async (c) => {
