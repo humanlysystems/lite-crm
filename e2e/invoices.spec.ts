@@ -90,6 +90,8 @@ test("Accounts sets up a tax rate and payment link; the business profile stays r
 
   // Templates: the mock's cards, each drawn from the server's sample paper. A card opens the wide preview;
   // "Copy and edit" starts a new template from it. Nothing is saved, so the default stays as other tests expect.
+  await page.getByRole("link", { name: "Templates", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings\/invoices\/templates$/);
   const cards = page.getByLabel("Invoice templates");
   await expect(cards.getByRole("button", { name: "Preview Amount first" })).toBeVisible();
   await cards.getByRole("button", { name: "Preview Ledger" }).click();
