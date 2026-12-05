@@ -6,6 +6,7 @@ import { todayYmd } from "../../lib/deals";
 import { errorMessage } from "../../lib/errors";
 import { approveAndRefresh } from "../../lib/invoice-approve";
 import { emailAgainAndRefresh } from "../../lib/invoice-resend";
+import { sendAndRefresh } from "../../lib/invoice-send";
 import {
   type BillingLists,
   type Invoice,
@@ -420,7 +421,7 @@ function SendSheet({ open, invoice, lists, busy, error, onClose, onSent, act }: 
           className="btn primary"
           type="button"
           disabled={busy}
-          onClick={() => void act(async () => onSent((await api<{ invoice: Invoice }>("POST", `/api/invoices/${invoice.id}/send`, { version: invoice.version })).invoice))}
+          onClick={() => void act(() => sendAndRefresh<Invoice>(invoice.id, invoice.version, onSent, api))}
         >
           {forApproval ? "Send for approval" : isCredit ? "Issue" : "Send"}
         </button>
