@@ -47,7 +47,8 @@ test.beforeEach(() => setCompanyName("Acme Labs"));
 
 test("an NDA goes from a deal through approval and two signatures to a verified signed PDF", async ({ page, context }) => {
   test.slow();
-  const sender = seedUser("sales", "Sol Sender");
+  // A Manager: they both edit templates and send documents (Sales send documents but don't edit templates).
+  const sender = seedUser("manager", "Sol Sender");
   const approver = seedUser("accounts", "Lee Legal");
   // Picked by id below: the desktop and mobile runs each seed a user with these names.
   const director = seedUser("admin", "Dana Director");

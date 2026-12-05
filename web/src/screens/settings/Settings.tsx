@@ -34,6 +34,8 @@ interface PaneLink {
 const ADMIN: Role[] = ["admin"];
 const WRITERS: Role[] = ["admin", "manager", "sales"];
 const BILLING: Role[] = ["admin", "accounts"];
+/** Approval rules and document templates (which carry approval routes): kept from the people they apply to. */
+const APPROVAL_SETUP: Role[] = ["admin", "manager"];
 
 // Plan 10: Documents (templates) for the roles that edit them.
 const PANES: PaneLink[] = [
@@ -53,8 +55,8 @@ const PANES: PaneLink[] = [
   { path: "/settings/payment-details", label: "Payment details", roles: BILLING, group: "Billing" },
   { path: "/settings/invoice-templates", label: "Invoice templates", roles: BILLING, group: "Billing" },
   { path: "/settings/numbering", label: "Invoice numbering", roles: BILLING, group: "Billing" },
-  { path: "/settings/approval", label: "Approval and seal", roles: BILLING, group: "Billing" },
-  { path: "/settings/documents", label: "Document templates", roles: WRITERS, group: "Documents" },
+  { path: "/settings/approval", label: "Approval and seal", roles: APPROVAL_SETUP, group: "Billing" },
+  { path: "/settings/documents", label: "Document templates", roles: APPROVAL_SETUP, group: "Documents" },
   { path: "/settings/data", label: "Import and export", roles: WRITERS, group: "Data" },
   { path: "/settings/audit", label: "Audit log", roles: ADMIN, group: "Data" },
 ];

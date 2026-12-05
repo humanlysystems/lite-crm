@@ -17,7 +17,7 @@ const SEAL_LABELS: Record<SealMode, string> = {
 };
 
 /**
- * Admin and Accounts: when invoices need approval and who approves, in order (design §7). The seal rule is
+ * Admin and Manager: when invoices need approval and who approves, in order (design §7). The seal rule is
  * Admin only, because the seal is part of the business identity.
  */
 export function ApprovalPane({ isAdmin }: { isAdmin: boolean }) {

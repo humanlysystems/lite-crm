@@ -11,9 +11,12 @@ import { nowIso } from "../lib/time";
 import { jsonCapForText, parseJson } from "../lib/validate";
 import type { AppEnv } from "../types";
 
-// Document templates (design §8): Admin, Manager and Sales edit; everyone signed in reads. Changing the text
-// adds a version; documents keep the version they were made from.
-const TEMPLATE_EDITORS = requireRole("admin", "manager", "sales");
+// Document templates (design §8): Admin and Manager edit; everyone signed in reads. Changing the text adds a
+// version; documents keep the version they were made from.
+// Sales no longer edit: a template carries its default approval route, and the people whose documents need
+// approval shouldn't be able to take the approval step out (separation of duties, as approval setup is
+// admin-level in mainstream CRMs).
+const TEMPLATE_EDITORS = requireRole("admin", "manager");
 
 /** Who fills a default-route row when a document is made from the template. */
 const Who = z.union([z.enum(["primary_contact", "record_owner", "any_approver"]), z.string().regex(/^user:[A-Za-z0-9-]{1,64}$/)]);
