@@ -709,8 +709,8 @@ dialog.sheet.wide { width: min(900px, calc(100% - 32px)); }
 /* The mock's .field-row inside a sheet (M:405-408, 1905-1909): label left, field right. */
 .field-row.sheet-rows { grid-template-columns: 180px 1fr; gap: 10px 16px; align-items: center; margin: 14px 0; }
 .field-row.sheet-rows label { color: var(--ink-2); }
-.field-row.sheet-rows input { height: 32px; min-width: 0; border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 10px; background: var(--surface); }
-.field-row.sheet-rows select { min-width: 0; justify-self: start; }
+/* The select takes the same control style as the inputs and stretches across its column, as the mock's grid select (A:1905-1909). */
+.field-row.sheet-rows input, .field-row.sheet-rows select { height: 32px; min-width: 0; border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 10px; background: var(--surface); }
 /* Label-and-field rows inside a list (settings-regroup mock: General › Regional). */
 .pane .list .field { display: grid; grid-template-columns: 200px 1fr; gap: 12px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .pane .list .field:last-child { border: 0; }
