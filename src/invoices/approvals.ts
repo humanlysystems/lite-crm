@@ -21,6 +21,12 @@ export interface RouteRow {
   note: string;
   acted_at: string | null;
   created_at: string;
+  /**
+   * The invoice version this row's route was created for (submitForApproval). Only rows of the invoice's current
+   * version count as its route when deciding whether every step is approved; NULL rows (documents, and invoice
+   * routes older than migration 0020) never do.
+   */
+  route_version: number | null;
 }
 
 /** Queued to email approvers when a step opens, or the submitter when the invoice comes back. */
@@ -34,7 +40,7 @@ export interface ApprovalNotifyJob {
 
 export async function loadRoute(db: D1Database, invoiceId: string): Promise<RouteRow[]> {
   const { results } = await db
-    .prepare("SELECT id, step, role, user_id, status, acted_by, note, acted_at, created_at FROM route_recipients WHERE subject_type = 'invoice' AND subject_id = ? ORDER BY step, created_at")
+    .prepare("SELECT id, step, role, user_id, status, acted_by, note, acted_at, created_at, route_version FROM route_recipients WHERE subject_type = 'invoice' AND subject_id = ? ORDER BY step, created_at")
     .bind(invoiceId)
     .all<RouteRow>();
   return results;
@@ -98,7 +104,7 @@ export async function loadRoutes(db: D1Database, invoiceIds: readonly string[]):
   // One JSON array bind instead of one "?" per id: D1 caps bound parameters per statement.
   const { results } = await db
     .prepare(
-      `SELECT subject_id, id, step, role, user_id, status, acted_by, note, acted_at, created_at FROM route_recipients
+      `SELECT subject_id, id, step, role, user_id, status, acted_by, note, acted_at, created_at, route_version FROM route_recipients
         WHERE subject_type = 'invoice' AND subject_id IN (SELECT value FROM json_each(?)) ORDER BY subject_id, step, created_at`,
     )
     .bind(JSON.stringify(invoiceIds))
@@ -113,8 +119,22 @@ export async function approvalRequired(db: D1Database, invoice: Pick<InvoiceRow,
 }
 
 /**
+ * True when the route created for `version` exists and every one of its approve/sign rows is approved. Rows of
+ * any other version (an earlier route, before a Return, Withdraw or refused send) are ignored: their approvals
+ * were given for another revision of the invoice.
+ */
+export function routeApprovedFor(route: readonly RouteRow[], version: number): boolean {
+  const acting = route.filter((r) => r.route_version === version && r.role !== "copy");
+  return acting.length > 0 && acting.every((r) => r.status === "approved");
+}
+
+/**
  * Send, when approval applies: the draft becomes awaiting_approval and gets its route, in one batch guarded by
  * the draft version. The seal permission is checked now, against the person submitting.
+ *
+ * Every statement of the batch is conditioned on this request's own transition from `version`, so of two
+ * concurrent submits only the winner writes anything: the loser cancels nothing (the winner's fresh route
+ * included), inserts no rows and answers "stale".
  */
 export async function submitForApproval(env: Env, invoiceId: string, version: number, actorId: string): Promise<InvoiceRow> {
   const invoice = await loadInvoice(env.DB, invoiceId);
@@ -125,9 +145,20 @@ export async function submitForApproval(env: Env, invoiceId: string, version: nu
   // Named steps lose anyone who no longer can approve; an empty step falls back to "any approver".
   const steps = rule.steps.length ? rule.steps : [[]];
   const now = nowIso();
-  const guard = "EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'awaiting_approval' AND submitted_by = ? AND updated_at = ?)";
+  const routeVersion = version + 1;
+  // changes() = 1: the statement just before (the invoice UPDATE for the first insert, then each previous insert)
+  // wrote its row, so these rows exist only when this request's own UPDATE moved the invoice. The EXISTS part
+  // additionally pins the version and stamp it wrote.
+  const guard = "changes() = 1 AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'awaiting_approval' AND version = ? AND submitted_by = ? AND updated_at = ?)";
   const statements = [
-    env.DB.prepare("UPDATE route_recipients SET status = 'cancelled' WHERE subject_type = 'invoice' AND subject_id = ? AND status = 'waiting'").bind(invoiceId),
+    // Runs before the invoice UPDATE, so it is conditioned on the draft still being at the version read here: a
+    // submit that lost the race finds the invoice moved on and leaves the winner's waiting rows alone.
+    env.DB
+      .prepare(
+        `UPDATE route_recipients SET status = 'cancelled' WHERE subject_type = 'invoice' AND subject_id = ? AND status = 'waiting'
+            AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'draft' AND version = ?)`,
+      )
+      .bind(invoiceId, invoiceId, version),
     env.DB
       .prepare("UPDATE invoices SET status = 'awaiting_approval', submitted_by = ?, version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'draft' AND version = ?")
       .bind(actorId, now, actorId, invoiceId, version),
@@ -138,17 +169,17 @@ export async function submitForApproval(env: Env, invoiceId: string, version: nu
       statements.push(
         env.DB
           .prepare(
-            `INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, created_at)
-             SELECT ?, 'invoice', ?, ?, 'approve', ?, ? WHERE ${guard}`,
+            `INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, created_at, route_version)
+             SELECT ?, 'invoice', ?, ?, 'approve', ?, ?, ? WHERE ${guard}`,
           )
-          .bind(newId(), invoiceId, i + 1, userId, now, invoiceId, actorId, now),
+          .bind(newId(), invoiceId, i + 1, userId, now, routeVersion, invoiceId, routeVersion, actorId, now),
       );
     }
   });
   statements.push(
     env.DB
       .prepare(`INSERT INTO audit_log (id, at, actor_id, action, object_type, object_id, detail) SELECT ?, ?, ?, 'invoice.submitted', 'invoice', ?, ? WHERE ${guard}`)
-      .bind(newId(), now, actorId, invoiceId, JSON.stringify({ total: invoice.total_minor, currency: invoice.currency, steps: steps.length }), invoiceId, actorId, now),
+      .bind(newId(), now, actorId, invoiceId, JSON.stringify({ total: invoice.total_minor, currency: invoice.currency, steps: steps.length }), invoiceId, routeVersion, actorId, now),
   );
   const results = await env.DB.batch(statements);
   if (results[1]!.meta.changes !== 1) throw new AppError(409, "stale", "This invoice changed since you opened it. Reload and try again.");
@@ -218,16 +249,18 @@ export interface FinalApprover {
  *
  * `approvedVersion` is the invoice version the completed route was given for, and every write here is guarded on
  * it. If the submitter withdrew, edited and resubmitted the invoice since, its version moved on and it has a new
- * route with its own approvers: this call then sends nothing and changes nothing. The version doubles as the
- * route's generation, because route rows are inserted only by submitForApproval, in the batch that bumps the
- * version, so a route other than the one approved always comes with a different version.
+ * route with its own approvers: this call then sends nothing and changes nothing.
+ *
+ * Route membership is explicit: each row carries the version it was created for (route_version), and the send
+ * goes ahead only when the rows of `approvedVersion` exist and are all approved (routeApprovedFor). Approved rows
+ * of an earlier route never stand in for a route that is missing or was cancelled.
  */
 export async function sendApprovedInvoice(env: Env, invoiceId: string, approvedVersion: number, approver: FinalApprover, approvedAt: string): Promise<InvoiceRow> {
   const [fresh, route, role] = await Promise.all([loadInvoice(env.DB, invoiceId), loadRoute(env.DB, invoiceId), mainRoleLabel(env.DB, approver.id)]);
   // A concurrent last approver already delivered it: this approval is recorded and there is nothing left to do.
   if (fresh.status !== "awaiting_approval") return fresh;
   // Superseded by a newer submission, or a route with someone still to act: never adopt it, its own route decides.
-  if (fresh.version !== approvedVersion || currentStep(route) !== null) return fresh;
+  if (fresh.version !== approvedVersion || currentStep(route) !== null || !routeApprovedFor(route, approvedVersion)) return fresh;
   let sendResult: Awaited<ReturnType<typeof sendInvoice>>;
   try {
     // sendInvoice's numbering UPDATE is conditioned on this same version, so a resubmission that lands between the

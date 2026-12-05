@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { sendApprovedInvoice } from "../src/invoices/approvals";
+import { sendApprovedInvoice, submitForApproval } from "../src/invoices/approvals";
 import { SENT_NOT_QUEUED, SENT_NOT_SHOWN, SendCommittedError, deliverCommittedSend, sentEventId } from "../src/invoices/send";
 import { DELIVERY_STALE_AFTER_MS, OWED_EVENT_AFTER_MS, STRANDED_APPROVAL_AFTER_MS, reconcileInvoices } from "../src/jobs/invoice-reconciler";
 import { handleSchedule } from "../src/jobs/queue";
@@ -64,6 +64,27 @@ function afterSelection(env: Env, race: () => Promise<void>): Env {
               },
             }),
           };
+        };
+      }
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { ...env, DB };
+}
+
+/** An Env whose first D1 batch runs `race` before it executes: a concurrent request committing first. */
+function beforeBatch(env: Env, race: () => Promise<void>): Env {
+  let raced = false;
+  const DB = new Proxy(env.DB, {
+    get(target, key) {
+      if (key === "batch") {
+        return async (statements: D1PreparedStatement[]) => {
+          if (!raced) {
+            raced = true;
+            await race();
+          }
+          return target.batch(statements);
         };
       }
       const value = Reflect.get(target, key);
@@ -234,6 +255,47 @@ describe("stranded final approvals", () => {
 
     const after = await sendApprovedInvoice(env, inv.id, approvedVersion, { id: approver.user.id, name: "Nadia Saleh", email: "nadia@example.com" }, ago(MINUTE));
     expect(after).toMatchObject({ status: "awaiting_approval", number: null });
+    expect(jobs.some((j) => j.type === "invoice.deliver")).toBe(false);
+  });
+
+  it("sends nothing after two racing resubmissions, keeps the winner's route, and never counts an older route's approval", async () => {
+    const { env, cookie, user, inv, jobs } = await strandedApproval(STRANDED_APPROVAL_AFTER_MS + MINUTE);
+    const withdrawn = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${inv.id}/withdraw`);
+    expect(withdrawn.status).toBe(200);
+    const draftVersion = withdrawn.body.invoice.version;
+
+    // Both submits read the same draft; the loser's batch runs only after the winner's submit has committed.
+    let winner: Awaited<ReturnType<typeof submitForApproval>> | undefined;
+    const loserEnv = beforeBatch(env, async () => {
+      winner = await submitForApproval(env, inv.id, draftVersion, user.id);
+    });
+    await expect(submitForApproval(loserEnv, inv.id, draftVersion, user.id)).rejects.toMatchObject({ status: 409, code: "stale" });
+    expect(winner).toMatchObject({ status: "awaiting_approval", version: draftVersion + 1 });
+
+    // The winner's route is intact and waiting; the old route's approval is still only history.
+    const routeRows = async () =>
+      (
+        await env.DB.prepare("SELECT status, route_version FROM route_recipients WHERE subject_type = 'invoice' AND subject_id = ? ORDER BY created_at")
+          .bind(inv.id)
+          .all<{ status: string; route_version: number | null }>()
+      ).results;
+    const oldVersion = draftVersion - 1;
+    expect(await routeRows()).toEqual([
+      { status: "approved", route_version: oldVersion },
+      { status: "waiting", route_version: draftVersion + 1 },
+    ]);
+    const submitted = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'invoice.submitted' AND object_id = ?").bind(inv.id).first<{ n: number }>();
+    expect(submitted!.n).toBe(2);
+
+    let result = await reconcileInvoices(env);
+    expect(result.approvalsSent).toBe(0);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ status: "awaiting_approval", number: null, delivery_status: null });
+
+    // Even a current route lost some other way (cancelled under the invoice) never lets the older approval send it.
+    await env.DB.prepare("UPDATE route_recipients SET status = 'cancelled' WHERE subject_type = 'invoice' AND subject_id = ? AND status = 'waiting'").bind(inv.id).run();
+    result = await reconcileInvoices(env);
+    expect(result.approvalsSent).toBe(0);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ status: "awaiting_approval", number: null, delivery_status: null });
     expect(jobs.some((j) => j.type === "invoice.deliver")).toBe(false);
   });
 

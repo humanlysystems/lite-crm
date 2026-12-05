@@ -13,3 +13,19 @@ CREATE INDEX invoices_delivery_pending ON invoices(delivery_pending_since) WHERE
 -- emits whatever is still owed. Invoices sent before this column existed already had their chance: 0.
 ALTER TABLE invoices ADD COLUMN sent_event_owed INTEGER NOT NULL DEFAULT 0 CHECK (sent_event_owed IN (0, 1));
 CREATE INDEX invoices_sent_event_owed ON invoices(sent_at) WHERE sent_event_owed = 1;
+
+-- The invoice version an approval route was created for: submitForApproval inserts the rows in the batch that
+-- moves the invoice to that version. "Every step approved" (the last approval's send, and the reconciler) counts
+-- only rows of the invoice's current version, so approvals left over from an earlier route never send a later
+-- revision. Documents leave it NULL.
+--
+-- Backfill: an invoice awaiting approval now owns the rows of its newest route (every row of one route shares
+-- the created_at of its submit batch) at its current version. Rows of earlier or cancelled routes stay NULL and
+-- never count toward a send.
+ALTER TABLE route_recipients ADD COLUMN route_version INTEGER;
+UPDATE route_recipients
+   SET route_version = (SELECT i.version FROM invoices i WHERE i.id = route_recipients.subject_id)
+ WHERE subject_type = 'invoice'
+   AND EXISTS (SELECT 1 FROM invoices i WHERE i.id = route_recipients.subject_id AND i.status = 'awaiting_approval')
+   AND created_at = (SELECT MAX(r.created_at) FROM route_recipients r WHERE r.subject_type = 'invoice' AND r.subject_id = route_recipients.subject_id);
+CREATE INDEX route_recipients_route_version ON route_recipients(subject_id, route_version) WHERE subject_type = 'invoice';

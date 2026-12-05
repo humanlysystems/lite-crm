@@ -101,9 +101,10 @@ interface StrandedApproval {
 }
 
 /**
- * Invoices awaiting approval with no approve step left waiting, whose last approval is older than
- * STRANDED_APPROVAL_AFTER_MS. The newest approved row is the current route's last approval: rows of an
- * earlier route (before a Return or Withdraw) are all older.
+ * Invoices awaiting approval whose current route (the rows created for the invoice's current version) exists and
+ * is wholly approved, with nothing waiting anywhere, and whose last approval is older than
+ * STRANDED_APPROVAL_AFTER_MS. Rows of an earlier route (before a Return, Withdraw or refused send) carry another
+ * route_version and are never counted: an old approval must not send a later revision.
  */
 async function findStrandedApprovals(db: D1Database, now: Date): Promise<StrandedApproval[]> {
   const { results } = await db
@@ -112,12 +113,14 @@ async function findStrandedApprovals(db: D1Database, now: Date): Promise<Strande
          FROM invoices i
          JOIN route_recipients last ON last.id = (
                 SELECT r.id FROM route_recipients r
-                 WHERE r.subject_type = 'invoice' AND r.subject_id = i.id AND r.role = 'approve' AND r.status = 'approved'
+                 WHERE r.subject_type = 'invoice' AND r.subject_id = i.id AND r.route_version = i.version
+                   AND r.role = 'approve' AND r.status = 'approved'
                  ORDER BY r.acted_at DESC LIMIT 1)
          JOIN users u ON u.id = last.acted_by
         WHERE i.status = 'awaiting_approval'
           AND NOT EXISTS (SELECT 1 FROM route_recipients w
-                           WHERE w.subject_type = 'invoice' AND w.subject_id = i.id AND w.role != 'copy' AND w.status = 'waiting')
+                           WHERE w.subject_type = 'invoice' AND w.subject_id = i.id AND w.role != 'copy'
+                             AND (w.status = 'waiting' OR (w.route_version = i.version AND w.status != 'approved')))
           AND last.acted_at <= ?
         ORDER BY last.acted_at LIMIT ?`,
     )
