@@ -1,6 +1,6 @@
 import { auditStatement } from "../audit";
 import { sendMail } from "../email/send-mail";
-import { emitSafely } from "../events";
+import { emitEvent } from "../events";
 import { randomToken, sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
 import { nowIso } from "../lib/time";
@@ -64,6 +64,14 @@ export class SendCommittedError extends Error {
 export const SENT_BUT_NOT_SHOWN = "The invoice was sent, but it could not be shown. Reload the page to see it.";
 
 /**
+ * The error code when an invoice is numbered and sent but neither its email job nor the record that the job is
+ * missing could be written. The invoice stays 'pending' with no job until the cron's reconciler marks it failed
+ * (src/jobs/invoice-reconciler.ts), which brings up Email again.
+ */
+export const SENT_NOT_QUEUED = "sent_not_queued";
+export const SENT_NOT_QUEUED_MESSAGE = "The invoice was sent, but its email could not be queued. Reload the page later: it will show the email as not delivered, with Email again.";
+
+/**
  * Finishes a send that sendInvoice committed but could not report: queues the email (or records why not).
  *
  * The queueing uses only the id and view token the error carries, and runs before any read of the invoice: the
@@ -72,14 +80,14 @@ export const SENT_BUT_NOT_SHOWN = "The invoice was sent, but it could not be sho
  */
 export async function deliverCommittedSend(env: Env, committed: SendCommittedError): Promise<InvoiceRow> {
   console.error(JSON.stringify({ level: "error", message: committed.message }));
-  await queueDeliveryReportingFailure(env, committed.invoiceId, committed.viewToken);
+  await queueCommittedDelivery(env, committed.invoiceId, committed.viewToken);
   let sent: InvoiceRow;
   try {
     sent = await loadInvoice(env.DB, committed.invoiceId);
   } catch (reloadFailure) {
     console.error(JSON.stringify({ level: "error", invoiceId: committed.invoiceId, message: reloadFailure instanceof Error ? reloadFailure.message : String(reloadFailure) }));
-    // Delivery is already queued, or marked failed so Email again shows once the page reloads. Deferred: the
-    // invoice.sent webhook needs the row, so it is not emitted on this path.
+    // Delivery is already queued, or marked failed so Email again shows once the page reloads. The invoice.sent
+    // event stays owed (sent_event_owed, set with the numbering) and the cron's reconciler emits it.
     throw new AppError(503, "sent_not_shown", SENT_BUT_NOT_SHOWN);
   }
   await emitSentEvent(env, sent);
@@ -87,15 +95,17 @@ export async function deliverCommittedSend(env: Env, committed: SendCommittedErr
 }
 
 /**
- * queueDelivery, except that a failure to record the queue failure (the database is unreachable too) is logged
- * rather than thrown, so the caller can still answer. The invoice then stays 'pending' with no job; nothing
- * more can be written about it until the database is back.
+ * queueDelivery for an invoice this request has just numbered and sent. When even the record of a queue failure
+ * can't be written (the database is unreachable too), the request answers SENT_NOT_QUEUED instead of a success:
+ * the invoice is 'pending' with no job behind it, which the cron's reconciler repairs once the delivery has been
+ * pending longer than any live job could take.
  */
-async function queueDeliveryReportingFailure(env: Env, invoiceId: string, viewToken: string): Promise<void> {
+async function queueCommittedDelivery(env: Env, invoiceId: string, viewToken: string): Promise<boolean> {
   try {
-    await queueDelivery(env, invoiceId, viewToken);
+    return await queueDelivery(env, invoiceId, viewToken);
   } catch (recordFailure) {
     console.error(JSON.stringify({ level: "error", invoiceId, message: recordFailure instanceof Error ? recordFailure.message : String(recordFailure) }));
+    throw new AppError(503, SENT_NOT_QUEUED, SENT_NOT_QUEUED_MESSAGE);
   }
 }
 
@@ -151,11 +161,13 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
       env.DB
         .prepare(
           `UPDATE invoices SET number = ?, status = 'sent', snapshot = ?, issue_date = ?, sent_at = ?, view_token_hash = ?,
-                  delivery_status = 'pending', delivery_error = '', version = version + 1, updated_at = ?, updated_by = ?
+                  delivery_status = 'pending', delivery_error = '', delivery_pending_since = ?,
+                  sent_event_owed = CASE WHEN kind = 'invoice' THEN 1 ELSE 0 END,
+                  version = version + 1, updated_at = ?, updated_by = ?
             WHERE id = ? AND status = ? AND version = ?
               AND (SELECT value FROM settings WHERE key = ?) = ?`,
         )
-        .bind(number, JSON.stringify(snapshot), today, now, await sha256Hex(viewToken), now, actorId, invoiceId, from, version, counterKey, String(counter)),
+        .bind(number, JSON.stringify(snapshot), today, now, await sha256Hex(viewToken), now, now, actorId, invoiceId, from, version, counterKey, String(counter)),
       env.DB.prepare("UPDATE settings SET value = ?, updated_at = ? WHERE key = ? AND value = ? AND changes() = 1").bind(String(counter + 1), now, counterKey, String(counter)),
     ];
     // A credit note voids the invoice it credits when it is sent, in the same transaction.
@@ -225,15 +237,40 @@ export async function queueDelivery(env: Env, invoiceId: string, viewToken: stri
 
 /** Queues the email and the webhook event for a freshly sent invoice, and returns the invoice as it now stands. */
 export async function afterSend(env: Env, invoice: InvoiceRow, viewToken: string): Promise<InvoiceRow> {
-  const queued = await queueDelivery(env, invoice.id, viewToken);
+  const queued = await queueCommittedDelivery(env, invoice.id, viewToken);
   const current = queued ? invoice : await loadInvoice(env.DB, invoice.id);
   await emitSentEvent(env, invoice);
   return current;
 }
 
-/** The invoice.sent webhook event; credit notes have none. */
+/** The fixed id of an invoice's invoice.sent event, so a receiver can drop a repeat sent after a partial failure. */
+export const sentEventId = (invoiceId: string) => `evt_invoice_sent_${invoiceId}`;
+
+/**
+ * Emits the invoice.sent webhook event that Send recorded as owed (sent_event_owed), then marks it emitted.
+ * Credit notes owe none. Throws on failure, leaving the event owed for the cron's reconciler.
+ *
+ * Emit first, mark after: a failure between the two emits it again later (at least once, under the same event
+ * id) rather than never. The request that sent the invoice is the only emitter until the reconciler's window
+ * has passed, so the normal path emits exactly once.
+ */
+export async function emitOwedSentEvent(env: Env, invoice: InvoiceRow): Promise<void> {
+  if (invoice.kind === "invoice") {
+    await emitEvent(env, "invoice.sent", { invoice: invoiceJson(invoice, await loadLines(env.DB, invoice.id)) }, { eventId: sentEventId(invoice.id) });
+  }
+  await env.DB.prepare("UPDATE invoices SET sent_event_owed = 0 WHERE id = ? AND sent_event_owed = 1").bind(invoice.id).run();
+}
+
+/**
+ * For request handlers: the invoice is already sent, so a webhook failure is logged and swallowed (design §5).
+ * The event stays owed and the cron's reconciler emits it.
+ */
 async function emitSentEvent(env: Env, invoice: InvoiceRow): Promise<void> {
-  if (invoice.kind === "invoice") await emitSafely(env, "invoice.sent", async () => ({ invoice: invoiceJson(invoice, await loadLines(env.DB, invoice.id)) }));
+  try {
+    await emitOwedSentEvent(env, invoice);
+  } catch (error) {
+    console.error(JSON.stringify({ level: "error", event: "invoice.sent", invoiceId: invoice.id, message: error instanceof Error ? error.message : String(error) }));
+  }
 }
 
 /** The deal owner who gets a copy of the invoice email: an active person, and not the customer address itself. */
@@ -256,6 +293,10 @@ export async function dealOwnerCopy(db: D1Database, dealId: string | null, custo
 export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<void> {
   const invoice = await env.DB.prepare("SELECT * FROM invoices WHERE id = ?").bind(job.invoiceId).first<InvoiceRow>();
   if (!invoice || !invoice.number) return;
+  // Only a delivery still waiting is sent. Once the cron's reconciler has given up on a job that never ran (marked
+  // 'failed' so Email again shows), a late copy of that job must not email the customer as well: a person
+  // decides. A repeat of a job that already delivered ('sent') is dropped the same way.
+  if (invoice.delivery_status !== "pending") return;
   const billTo = JSON.parse(invoice.bill_to) as { name: string; contactName: string; email: string };
   // Who it's from comes from the frozen snapshot, like the invoice itself: a rename after Send changes neither.
   const snapshot = invoice.snapshot ? (JSON.parse(invoice.snapshot) as InvoiceSnapshot) : null;

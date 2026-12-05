@@ -482,7 +482,9 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const invoice = await visibleInvoice(c);
     if (!invoice.number) throw new AppError(409, "not_sent", "Send the invoice first.");
     const viewToken = randomToken();
-    await c.env.DB.prepare("UPDATE invoices SET view_token_hash = ?, delivery_status = 'pending', delivery_error = '' WHERE id = ?").bind(await sha256Hex(viewToken), invoice.id).run();
+    await c.env.DB.prepare("UPDATE invoices SET view_token_hash = ?, delivery_status = 'pending', delivery_error = '', delivery_pending_since = ? WHERE id = ?")
+      .bind(await sha256Hex(viewToken), nowIso(), invoice.id)
+      .run();
     // A queue failure is recorded as "Email not delivered" (Email again stays available), as on Send. Unlike
     // Send, nothing else happened on this request, so it is answered as an error rather than a success.
     if (!(await queueDelivery(c.env, invoice.id, viewToken))) {
