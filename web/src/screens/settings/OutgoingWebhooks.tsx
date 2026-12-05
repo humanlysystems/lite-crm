@@ -14,6 +14,7 @@ import {
   shortUrl,
 } from "../../lib/webhooks";
 import { ShowOnce } from "./intake-bits";
+import { ConfirmSheet, EmptyRow, SectionTitle } from "./pane-bits";
 
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
@@ -59,25 +60,17 @@ export function OutgoingWebhooks() {
 
   return (
     <>
-      <p className="section-title">
-        <span className="grow">Outgoing</span>
-        <button className="btn" type="button" onClick={() => setCreating(true)}>
-          Add outgoing webhook
-        </button>
-      </p>
+      <SectionTitle addLabel="Add outgoing webhook" onAdd={() => setCreating(true)}>
+        Outgoing
+      </SectionTitle>
       {error && (
         <p className="err" role="alert">
           {error}
         </p>
       )}
-      {webhooks && webhooks.length === 0 && (
-        <div className="empty">
-          <b>No outgoing webhooks</b>
-          Add one to tell another system when a lead comes in or a deal moves.
-        </div>
-      )}
-      {webhooks && webhooks.length > 0 && (
+      {webhooks && (
         <div className="list">
+          {webhooks.length === 0 && <EmptyRow>No outgoing webhooks yet. Add one to tell another system when a lead comes in or a deal moves.</EmptyRow>}
           {webhooks.map((w) => (
             <div className="item" key={w.id}>
               <span className="grow">
@@ -87,7 +80,7 @@ export function OutgoingWebhooks() {
                   {w.failed > 0 ? `${w.failed} failed.` : w.lastSentAt ? `Last sent ${when(w.lastSentAt)}.` : "Nothing sent yet."}
                 </span>
               </span>
-              <button className="btn" type="button" aria-label={`Deliveries for ${shortUrl(w.url)}`} onClick={() => setOpen(w)}>
+              <button className="btn quiet" type="button" aria-label={`Deliveries for ${shortUrl(w.url)}`} onClick={() => setOpen(w)}>
                 Deliveries
               </button>
               <input
@@ -204,6 +197,7 @@ function DeliveriesSheet({ webhook, onClose, onChanged }: { webhook: OutgoingWeb
   const [deliveries, setDeliveries] = useState<Delivery[] | null>(null);
   const [secret, setSecret] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [confirming, setConfirming] = useState<"rotate" | "remove" | null>(null);
   const id = webhook?.id;
 
   const load = useCallback(async () => {
@@ -234,10 +228,15 @@ function DeliveriesSheet({ webhook, onClose, onChanged }: { webhook: OutgoingWeb
   }
 
   async function remove() {
-    if (!webhook || !window.confirm(`Remove the webhook to ${shortUrl(webhook.url)}? Nothing more will be sent to it.`)) return;
+    if (!webhook) return;
     await run(() => api("POST", `/api/webhooks/${webhook.id}/archive`));
     onClose();
   }
+
+  const rotateSecret = () =>
+    void run(async () => {
+      if (webhook) setSecret((await api<{ secret: string }>("POST", `/api/webhooks/${webhook.id}/rotate-secret`)).secret);
+    });
 
   return (
     <Sheet open={webhook !== null} title={webhook ? shortUrl(webhook.url) : ""} sub={webhook ? eventsSummary(webhook.events) : undefined} onClose={onClose}>
@@ -250,16 +249,11 @@ function DeliveriesSheet({ webhook, onClose, onChanged }: { webhook: OutgoingWeb
             <button
               className="btn"
               type="button"
-              onClick={() =>
-                void run(async () => {
-                  if (!window.confirm("Make a new signing secret? The current one stops working now.")) return;
-                  setSecret((await api<{ secret: string }>("POST", `/api/webhooks/${webhook.id}/rotate-secret`)).secret);
-                })
-              }
+              onClick={() => setConfirming("rotate")}
             >
               Rotate secret
             </button>
-            <button className="btn quiet" type="button" onClick={() => void remove()}>
+            <button className="btn quiet" type="button" onClick={() => setConfirming("remove")}>
               Remove
             </button>
           </div>
@@ -315,6 +309,23 @@ function DeliveriesSheet({ webhook, onClose, onChanged }: { webhook: OutgoingWeb
           )}
         </>
       )}
+      {/* Nested over the deliveries sheet; native dialogs stack. */}
+      <ConfirmSheet
+        open={confirming === "rotate"}
+        title="Make a new signing secret?"
+        sub="The current one stops working now. Update the receiver with the new one."
+        confirmLabel="Rotate secret"
+        onClose={() => setConfirming(null)}
+        onConfirm={rotateSecret}
+      />
+      <ConfirmSheet
+        open={confirming === "remove"}
+        title={`Remove the webhook to ${webhook ? shortUrl(webhook.url) : ""}?`}
+        sub="Nothing more will be sent to it."
+        confirmLabel="Remove webhook"
+        onClose={() => setConfirming(null)}
+        onConfirm={() => void remove()}
+      />
     </Sheet>
   );
 }

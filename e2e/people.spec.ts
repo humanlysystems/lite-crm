@@ -26,13 +26,17 @@ test("an Admin invites a person, changes their role and deactivates them", async
 
   const row = page.locator(".item", { hasText: email });
   await expect(row).toBeVisible();
+  await expect(row.getByText("Invited, not signed in yet")).toBeVisible();
   await row.getByLabel("Role for Jo Doyle").selectOption("sales");
   await expect(row.getByLabel("Role for Jo Doyle")).toHaveValue("sales");
 
-  await row.getByRole("button", { name: "Deactivate" }).click();
+  // Everything else about a person is in the sheet their row opens.
+  await row.getByRole("button", { name: "Open Jo Doyle" }).click();
+  const sheet = page.getByRole("dialog", { name: "Jo Doyle" });
+  await sheet.getByRole("button", { name: "Deactivate" }).click();
   await page.getByRole("button", { name: "Deactivate Jo Doyle" }).click();
   await expect(row.getByText("Deactivated")).toBeVisible();
-  await row.getByRole("button", { name: "Reactivate" }).click();
+  await sheet.getByRole("button", { name: "Reactivate" }).click();
   await expect(row.getByText("Deactivated")).toHaveCount(0);
 });
 
@@ -48,23 +52,26 @@ test("an Admin gives a salesperson Accounts as well, and the sheet closes with i
   const rep = seedUser("sales");
   await page.goto("/settings/people");
   const row = page.locator(".item", { hasText: rep.email });
-  await row.getByRole("button", { name: /^Roles and permissions for/ }).click();
+  await row.getByRole("button", { name: /^Open / }).click();
   const sheet = page.getByRole("dialog");
   // The switch shows what the server holds, so it flips once the save comes back.
   await sheet.getByLabel("Also Accounts").click();
   await expect(sheet.getByLabel("Also Accounts")).toBeChecked();
-  await expect(row.getByText("+ Accounts")).toBeVisible();
+  await sheet.getByLabel("Can approve invoices").click();
+  await expect(sheet.getByLabel("Can approve invoices")).toBeChecked();
   await sheet.getByRole("button", { name: "Close" }).click();
   await expect(sheet).toBeHidden();
-  await expect(row.getByRole("button", { name: /^Roles and permissions for/ })).toHaveText("+1 role");
+  await expect(row.getByText("Approves invoices")).toBeVisible();
 });
 
-test("your own row has no role picker, Deactivate or Reset passkeys", async ({ page }) => {
+test("your own role can't be changed, and your sheet has no Deactivate or Reset passkeys", async ({ page }) => {
   const admin = await signInAs(page, "admin");
   await page.goto("/settings/people");
   const mine = page.locator(".item", { hasText: `${admin.email}` }).filter({ hasText: "(you)" });
   await expect(mine).toBeVisible();
-  await expect(mine.getByRole("combobox")).toHaveCount(0);
-  await expect(mine.getByRole("button", { name: "Deactivate" })).toHaveCount(0);
-  await expect(mine.getByRole("button", { name: "Reset passkeys" })).toHaveCount(0);
+  await expect(mine.getByRole("combobox")).toBeDisabled();
+  await mine.getByRole("button", { name: /^Open / }).click();
+  const sheet = page.getByRole("dialog");
+  await expect(sheet.getByRole("button", { name: "Deactivate" })).toHaveCount(0);
+  await expect(sheet.getByRole("button", { name: "Reset passkeys" })).toHaveCount(0);
 });

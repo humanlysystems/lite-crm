@@ -90,8 +90,8 @@ test("with own records on, a Sales rep sees only their leads and ticks off their
   );
 
   await signIn(page, admin.id);
-  await page.goto("/settings/general");
-  const toggle = page.getByLabel("Sales see only their own records");
+  await page.goto("/settings/people");
+  const toggle = page.getByLabel("Sales see only records they own");
   await toggle.click();
   await expect(toggle).toBeChecked();
 

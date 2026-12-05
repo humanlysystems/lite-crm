@@ -75,7 +75,7 @@ export function ProfilePane({ me }: { me: Me }) {
           </button>
         )}
       </p>
-      <div className="list">
+      <div className="list gap">
         {passkeys?.length === 0 && (
           <div className="item">
             <span className="grow">
@@ -114,7 +114,7 @@ export function ProfilePane({ me }: { me: Me }) {
       <ErrorNote message={error} />
 
       <p className="section-title">Sessions</p>
-      <div className="list">
+      <div className="list gap">
         <div className="item">
           <span className="grow">
             <b>Sign out</b>
@@ -200,7 +200,7 @@ function ViewCurrency({ me }: { me: Me }) {
   return (
     <>
       <p className="section-title">View currency</p>
-      <div className="list" style={{ marginBottom: 22 }}>
+      <div className="list gap">
         <div className="item">
           <span className="grow">
             <b>Show pipeline totals in</b>
@@ -244,7 +244,7 @@ function NotifyEmail({ me }: { me: Me }) {
   return (
     <>
       <p className="section-title">Email</p>
-      <div className="list" style={{ marginBottom: 22 }}>
+      <div className="list gap">
         <div className="item">
           <span className="grow">
             <b>Email me about my work</b>

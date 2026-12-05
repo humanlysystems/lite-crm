@@ -1,37 +1,34 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useState } from "react";
+import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { type CurrencySettings, forgetDealSettings } from "../../lib/deals";
-import { errorMessage } from "../../lib/errors";
+import { DefaultPick, FaintNote, PaneHead, PrimaryAdd, SheetActions, useLoadOnOpen, usePaneActions } from "./pane-bits";
 
-// Offered without typing. Any other ISO 4217 code can be added by hand below the list.
-const COMMON = ["USD", "EUR", "GBP", "AED", "SAR", "INR", "JPY", "CNY", "AUD", "CAD", "SGD", "CHF", "QAR", "KWD", "BHD", "OMR", "ZAR", "BRL"];
+// The few currencies offered as rows while off, as in the mock. Any other ISO 4217 code comes in through
+// "Add currency".
+const LIKELY = ["AED", "USD", "EUR", "GBP", "INR", "SAR"];
 
 const displayNames = typeof Intl.DisplayNames === "function" ? new Intl.DisplayNames(undefined, { type: "currency" }) : null;
 const currencyName = (code: string) => displayNames?.of(code) ?? code;
 
-const openDealsText = (n: number | undefined) => (n ? `${n} open ${n === 1 ? "deal" : "deals"}` : "No open deals");
+const openDealsText = (n: number | undefined) => (n ? `${n} open ${n === 1 ? "deal" : "deals"}` : "No deals yet");
 
 /** Admin: which currencies deals can use, and the default. Each switch saves at once, like the mock. */
 export function CurrenciesPane() {
   const [settings, setSettings] = useState<CurrencySettings | null>(null);
-  const [extra, setExtra] = useState("");
-  const [error, setError] = useState("");
+  const [adding, setAdding] = useState(false);
 
-  useEffect(() => {
-    api<CurrencySettings>("GET", "/api/settings/currencies").then(setSettings, (e) => setError(errorMessage(e)));
-  }, []);
+  const load = useCallback(async () => setSettings(await api<CurrencySettings>("GET", "/api/settings/currencies")), []);
+  const { run, errorNote, setError } = usePaneActions(load);
+  useLoadOnOpen(run);
 
-  async function save(enabled: string[], defaultCode: string) {
-    setError("");
-    try {
-      setSettings(await api<CurrencySettings>("PUT", "/api/settings/currencies", { enabled, default: defaultCode }));
+  if (!settings) return <div className="pane">{errorNote}</div>;
+
+  const save = (enabled: string[], defaultCode: string) =>
+    run(async () => {
+      await api<CurrencySettings>("PUT", "/api/settings/currencies", { enabled, default: defaultCode });
       forgetDealSettings();
-    } catch (e) {
-      setError(errorMessage(e));
-    }
-  }
-
-  if (!settings) return <div className="pane">{error && <p className="err">{error}</p>}</div>;
+    });
 
   const toggle = (code: string, on: boolean) => {
     const enabled = on ? [...settings.enabled, code] : settings.enabled.filter((c) => c !== code);
@@ -39,26 +36,19 @@ export function CurrenciesPane() {
     void save(enabled, enabled.includes(settings.default) ? settings.default : enabled[0]!);
   };
 
-  function addCode(event: FormEvent) {
-    event.preventDefault();
-    const code = extra.trim().toUpperCase();
-    if (!/^[A-Z]{3}$/.test(code)) return setError("A currency code is three letters, like NZD.");
-    setExtra("");
-    if (!settings!.enabled.includes(code)) toggle(code, true);
-  }
-
-  // Enabled first (default on top), then the common ones that are off.
-  const rows = [settings.default, ...settings.enabled.filter((c) => c !== settings.default), ...COMMON.filter((c) => !settings.enabled.includes(c))];
+  // Enabled first (default on top), then the likely ones that are off.
+  const rows = [settings.default, ...settings.enabled.filter((c) => c !== settings.default), ...LIKELY.filter((c) => !settings.enabled.includes(c))];
 
   return (
     <div className="pane">
-      <div className="pane-head">
-        <h3>Currencies</h3>
-      </div>
+      <PaneHead title="Currencies">
+        <PrimaryAdd label="Add currency" onClick={() => setAdding(true)} />
+      </PaneHead>
       <p>
         Turn on every currency you sell in. New deals start in the default, and totals show in the default first; anyone can switch the view to another
         currency. Amounts are never converted or added across currencies.
       </p>
+      {errorNote}
       <div className="list">
         {rows.map((code) => {
           const on = settings.enabled.includes(code);
@@ -69,39 +59,51 @@ export function CurrenciesPane() {
                 <b>{currencyName(code)}</b>
                 {on && <span>{openDealsText(settings.openDeals[code])}</span>}
               </span>
-              {on && (
-                <label className="pill defpick">
-                  <input type="radio" name="default-currency" checked={settings.default === code} onChange={() => void save(settings.enabled, code)} />
-                  Default
-                </label>
-              )}
+              {on && <DefaultPick group="default-currency" checked={settings.default === code} onPick={() => void save(settings.enabled, code)} />}
               <input type="checkbox" className="switch" checked={on} aria-label={currencyName(code)} onChange={(e) => toggle(code, e.target.checked)} />
             </div>
           );
         })}
       </div>
-      <form onSubmit={addCode} style={{ display: "flex", gap: 8, marginTop: 12 }}>
-        <input
-          aria-label="Another currency code"
-          placeholder="Another code, like NZD"
-          value={extra}
-          maxLength={3}
-          onChange={(e) => setExtra(e.target.value)}
-          style={{ height: 30, border: "1px solid var(--line-strong)", borderRadius: 6, padding: "0 10px", width: 200 }}
-        />
-        <button className="btn" type="submit">
-          Turn on
-        </button>
-      </form>
-      {error && (
-        <p className="err" role="alert" style={{ marginTop: 14 }}>
-          {error}
-        </p>
-      )}
-      <p className="faint" style={{ fontSize: ".78rem", marginTop: 10 }}>
+      <FaintNote>
         A currency that open deals use can't be turned off until those deals change currency or close. Each person can choose their own view currency in
         their profile.
-      </p>
+      </FaintNote>
+      <AddCurrencySheet
+        open={adding}
+        onClose={() => setAdding(false)}
+        onAdd={(code) => {
+          setAdding(false);
+          if (!settings.enabled.includes(code)) toggle(code, true);
+        }}
+      />
     </div>
+  );
+}
+
+function AddCurrencySheet({ open, onClose, onAdd }: { open: boolean; onClose: () => void; onAdd: (code: string) => void }) {
+  const [code, setCode] = useState("");
+  const [problem, setProblem] = useState("");
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    const normalised = code.trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(normalised)) return setProblem("A currency code is three letters, like NZD.");
+    setCode("");
+    setProblem("");
+    onAdd(normalised);
+  }
+
+  return (
+    <Sheet open={open} title="Add currency" sub="Its three-letter code, like NZD or JPY. It's turned on straight away." onClose={onClose}>
+      <form onSubmit={submit}>
+        <label className="dlg-field">
+          Currency code
+          <input value={code} maxLength={3} required autoFocus onChange={(e) => setCode(e.target.value)} />
+        </label>
+        {problem && <p className="err">{problem}</p>}
+        <SheetActions submitLabel="Add currency" onCancel={onClose} />
+      </form>
+    </Sheet>
   );
 }

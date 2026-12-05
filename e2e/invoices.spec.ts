@@ -45,28 +45,35 @@ async function wonDealDraft(page: Page, name: string) {
   await expect(page.getByText("USD 12,000").first()).toBeVisible();
 }
 
-test("Accounts sets up a tax rate and payment link; Business details stays Admin-only", async ({ page }) => {
+test("Accounts sets up a tax rate and payment link; the business profile stays read-only for them", async ({ page }) => {
   await signInAs(page, "accounts", "Avery Accounts");
-  // Accounts reads the CRM but doesn't edit it, and has the billing panes.
+  // Accounts reads the CRM but doesn't edit it, and has the billing panes. The old Tax link lands on Invoices.
   await page.goto("/settings/tax");
+  await expect(page).toHaveURL(/\/settings\/invoices$/);
   const rate = `Tax ${tag()}`;
-  await page.getByLabel("Rate name").fill(rate);
-  await page.getByLabel("Percent").fill("5");
   await page.getByRole("button", { name: "Add rate" }).click();
-  await expect(page.getByLabel("Tax rates")).toContainText(`${rate} 5%`);
+  const rateSheet = page.getByRole("dialog", { name: "Add rate" });
+  await rateSheet.getByLabel("Name").fill(rate);
+  await rateSheet.getByLabel("Part 1 percent").fill("5");
+  await rateSheet.getByRole("button", { name: "Add rate" }).click();
+  await expect(page.getByText(`${rate} 5%`)).toBeVisible();
+  await expect(page.getByText(`Prints as ${rate} 5%`)).toBeVisible();
+  await expect(page.getByLabel("Next invoice number")).toHaveValue(/\d{4}$/);
 
   await page.goto("/settings/payment-details");
+  await expect(page).toHaveURL(/\/settings\/payment-methods$/);
   const link = `Card ${tag()}`;
-  await page.getByLabel("Link name").fill(link);
-  await page.getByLabel("Link address").fill("https://pay.example/acme");
-  await page.getByRole("button", { name: "Add link" }).click();
-  await expect(page.getByLabel("Payment links")).toContainText(link);
+  await page.getByRole("button", { name: "Add online method" }).click();
+  const linkSheet = page.getByRole("dialog", { name: "Add online method" });
+  await linkSheet.getByLabel("Name on invoice").fill(link);
+  await linkSheet.getByLabel("Link").fill("https://pay.example/acme");
+  await linkSheet.getByRole("button", { name: "Add method" }).click();
+  await expect(page.getByLabel("Online payment")).toContainText(link);
 
-  await page.goto("/settings/numbering");
-  await expect(page.getByLabel("Invoice prefix")).toHaveValue(/.*/);
-  await expect(page.getByText(/The next invoice will be /)).toBeVisible();
-  // Business details are Admin only: the pane isn't offered.
-  await expect(page.getByRole("link", { name: "Business details" })).toHaveCount(0);
+  // Business profile: Accounts open it for the tax IDs, but only an Admin changes the details.
+  await page.getByRole("link", { name: "Business profile" }).click();
+  await expect(page.getByLabel("Legal name")).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Add ID" })).toBeVisible();
 });
 
 test("a won deal becomes an invoice: edit the draft, send it, share the link, mark it paid", async ({ page, context }) => {
@@ -146,9 +153,10 @@ test("an invoice waits for approval, and gets its number when the approver appro
   const approver = await signInAs(page, "manager", "Ada Approver");
   sql(`UPDATE users SET can_approve_invoices = 1 WHERE id = '${approver.id}'`);
   await page.goto("/settings/approval");
-  await page.getByLabel("Every invoice and credit note").check();
-  await page.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByRole("status")).toHaveText("Saved.");
+  await expect(page).toHaveURL(/\/settings\/invoices$/);
+  await page.getByLabel("Invoices need approval").selectOption("all");
+  // The approvers row shows once the rule is saved.
+  await expect(page.getByRole("button", { name: "Change approvers" })).toBeVisible();
 
   await signInAs(page, "sales", "Sid Sales");
   const name = `Approval deal ${tag()}`;

@@ -1,6 +1,10 @@
-import { type ChangeEvent, type FormEvent, useEffect, useState } from "react";
+import { type ChangeEvent, type FormEvent, useCallback, useEffect, useState } from "react";
+import { Sheet } from "../../components/Sheet";
 import { ApiError, api } from "../../lib/api";
-import { errorMessage } from "../../lib/errors";
+import type { TaxId } from "../../lib/invoices";
+import { type Me, hasAnyRole } from "../../lib/types";
+import type { Person } from "./PeoplePane";
+import { FaintNote, SectionTitle, SheetActions, useLoadOnOpen, usePaneActions } from "./pane-bits";
 
 interface Profile {
   legalName: string;
@@ -17,20 +21,23 @@ interface Profile {
 type Fields = Omit<Profile, "hasLogo" | "hasIcon" | "hasSeal">;
 type Slot = "logo" | "icon" | "seal";
 
-const FIELDS: { key: keyof Fields; label: string; multiline?: boolean; type?: string; help?: string }[] = [
-  { key: "legalName", label: "Legal name", help: "Printed as the seller on every invoice." },
-  { key: "tradingName", label: "Trading name", help: "Optional. Shown above the legal name when different." },
-  { key: "address", label: "Address", multiline: true },
+// Mock order and labels (M:1857-1863). Country and Website are app-only: invoices print them.
+const FIELDS: { key: keyof Fields; label: string; type?: string; placeholder?: string }[] = [
+  { key: "legalName", label: "Legal name" },
+  { key: "tradingName", label: "Trading name" },
+  { key: "address", label: "Address" },
   { key: "country", label: "Country" },
-  { key: "billingEmail", label: "Billing email", type: "email", help: "Customers reply to this address." },
+  { key: "billingEmail", label: "Billing email", type: "email" },
   { key: "phone", label: "Phone" },
-  { key: "website", label: "Website", type: "url", help: "Starts with https://" },
+  { key: "website", label: "Website", type: "url", placeholder: "https://" },
 ];
 
+// Mock copy (M:1865-1871), except the icon: here it is only used by invoice templates set to show it, so the
+// line says that instead of the mock's browser tab, email headers and signing page.
 const SLOTS: { slot: Slot; label: string; help: string }[] = [
-  { slot: "logo", label: "Logo", help: "PNG, JPEG or WebP, up to 512 KB. Wide logos print best." },
-  { slot: "icon", label: "Square icon", help: "Square, at least 256 pixels. Used by templates set to the icon." },
-  { slot: "seal", label: "Company seal", help: "PNG with a transparent background. Only ever drawn onto approved PDFs." },
+  { slot: "logo", label: "Logo", help: "Your full logo, any shape: wide, tall or square. Shown up to 200 × 64 on invoices and documents." },
+  { slot: "icon", label: "Icon", help: "Square, at least 256 × 256. Used where the full logo doesn't fit, such as compact invoices." },
+  { slot: "seal", label: "Company seal", help: "Transparent PNG. Never shown as a link, only drawn into PDFs. Each use is logged." },
 ];
 
 /** Uploads the raw file; the server reads its type from the bytes, not the name. */
@@ -42,42 +49,45 @@ async function uploadImage(slot: Slot, file: File): Promise<void> {
   }
 }
 
-/** Admin: who the invoices come from. Sent invoices keep the details they were sent with. */
-export function BusinessPane() {
+const fieldsOf = ({ hasLogo: _logo, hasIcon: _icon, hasSeal: _seal, ...fields }: Profile): Fields => fields;
+const personName = (p: Pick<Person, "name" | "email">) => p.name || p.email;
+
+/**
+ * Admin changes it; Accounts open it for the tax and company IDs they manage (the server checks both).
+ * Sent invoices keep the details they were sent with.
+ */
+export function BusinessPane({ me }: { me: Me }) {
+  const isAdmin = hasAnyRole(me.user, "admin");
   const [profile, setProfile] = useState<Profile | null>(null);
   const [fields, setFields] = useState<Fields | null>(null);
-  const [error, setError] = useState("");
-  const [status, setStatus] = useState("");
+  const [taxIds, setTaxIds] = useState<TaxId[] | null>(null);
+  // People are Admin-only data; Accounts don't see who can apply the seal.
+  const [team, setTeam] = useState<Person[] | null>(null);
   const [imageVersion, setImageVersion] = useState(0);
+  const [editingId, setEditingId] = useState<TaxId | "new" | null>(null);
+  const [choosingSealers, setChoosingSealers] = useState(false);
 
-  const load = () =>
-    api<Profile>("GET", "/api/billing/profile").then(
-      (p) => {
-        setProfile(p);
-        const { hasLogo: _l, hasIcon: _i, hasSeal: _s, ...rest } = p;
-        setFields(rest);
-      },
-      (e) => setError(errorMessage(e)),
-    );
+  const load = useCallback(async () => {
+    const [p, t, u] = await Promise.all([
+      api<Profile>("GET", "/api/billing/profile"),
+      api<{ taxIds: TaxId[] }>("GET", "/api/billing/tax-ids"),
+      isAdmin ? api<{ users: Person[] }>("GET", "/api/users") : Promise.resolve(null),
+    ]);
+    setProfile(p);
+    setFields(fieldsOf(p));
+    setTaxIds(t.taxIds);
+    setTeam(u?.users ?? null);
+  }, [isAdmin]);
+  const { run, errorNote } = usePaneActions(load);
+  useLoadOnOpen(run);
 
-  useEffect(() => {
-    void load();
-  }, []);
+  if (!profile || !fields || !taxIds) return <div className="pane">{errorNote}</div>;
 
-  async function run(change: () => Promise<void>, done: string) {
-    setError("");
-    setStatus("");
-    try {
-      await change();
-      setStatus(done);
-    } catch (e) {
-      setError(errorMessage(e));
-    }
-  }
-
-  function save(event: FormEvent) {
-    event.preventDefault();
-    void run(() => api("PUT", "/api/billing/profile", fields), "Saved. New invoices use these details.");
+  /** Saves the profile when a field is left changed: the mock has no Save button. */
+  function saveFieldsIfChanged() {
+    const saved = fieldsOf(profile!);
+    if (FIELDS.every((f) => fields![f.key] === saved[f.key])) return;
+    void run(() => api("PUT", "/api/billing/profile", fields));
   }
 
   function pick(slot: Slot, event: ChangeEvent<HTMLInputElement>) {
@@ -87,76 +97,219 @@ export function BusinessPane() {
     void run(async () => {
       await uploadImage(slot, file);
       setImageVersion((v) => v + 1);
-      await load();
-    }, "Image saved.");
+    });
   }
 
-  if (!profile || !fields) return <div className="pane">{error && <p className="err">{error}</p>}</div>;
-  const has = { logo: profile.hasLogo, icon: profile.hasIcon, seal: profile.hasSeal };
+  const has: Record<Slot, boolean> = { logo: profile.hasLogo, icon: profile.hasIcon, seal: profile.hasSeal };
+  const sealers = team?.filter((p) => p.active === 1 && p.canApplySeal === 1) ?? [];
 
   return (
     <div className="pane">
-      <div className="pane-head">
-        <h3>Business details</h3>
-      </div>
-      <p>Who your invoices come from. An invoice keeps the details it was sent with, so changes here only affect invoices sent from now on.</p>
-      <form onSubmit={save} style={{ maxWidth: 460 }}>
+      <h3>Business profile</h3>
+      <p>Printed on invoices and filled into documents. Only Admins can change it, and every change is logged.</p>
+      {errorNote}
+      <div className="field-row">
         {FIELDS.map((f) => (
-          <label className="dlg-field" key={f.key}>
-            {f.label}
-            {f.multiline ? (
-              <textarea value={fields[f.key]} maxLength={1000} onChange={(e) => setFields({ ...fields, [f.key]: e.target.value })} />
-            ) : (
-              <input type={f.type ?? "text"} value={fields[f.key]} maxLength={254} onChange={(e) => setFields({ ...fields, [f.key]: e.target.value })} />
-            )}
-            {f.help && (
-              <span className="muted" style={{ fontSize: ".75rem" }}>
-                {f.help}
-              </span>
-            )}
-          </label>
+          <FieldRow
+            key={f.key}
+            id={`bp-${f.key}`}
+            label={f.label}
+            type={f.type}
+            placeholder={f.placeholder}
+            value={fields[f.key]}
+            disabled={!isAdmin}
+            onChange={(value) => setFields({ ...fields, [f.key]: value })}
+            onCommit={saveFieldsIfChanged}
+          />
         ))}
-        <button className="btn primary" type="submit">
-          Save details
-        </button>
-      </form>
+      </div>
 
-      <p className="section-title" style={{ marginTop: 28 }}>
-        Images
-      </p>
-      <div className="list">
+      <div className="list gap">
         {SLOTS.map((s) => (
-          <div className="item" key={s.slot}>
-            {s.slot !== "seal" && has[s.slot] && <img src={`/api/billing/profile/${s.slot}?v=${imageVersion}`} alt="" style={{ height: 32, maxWidth: 96, objectFit: "contain" }} />}
+          <div className="item media" key={s.slot}>
+            <ImagePreview slot={s.slot} present={has[s.slot]} version={imageVersion} />
             <span className="grow">
-              <b>
-                {s.label}
-                {has[s.slot] ? "" : " (none)"}
-              </b>
+              <b>{s.label}</b>
               <span>{s.help}</span>
             </span>
-            <label className="btn">
-              {has[s.slot] ? "Replace" : "Upload"}
-              <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" aria-label={`${s.label} file`} onChange={(e) => pick(s.slot, e)} />
-            </label>
-            {has[s.slot] && (
-              <button className="btn quiet" type="button" onClick={() => void run(async () => { await api("DELETE", `/api/billing/profile/${s.slot}`); await load(); }, "Removed.")}>
-                Remove
-              </button>
+            {isAdmin && (
+              <>
+                <label className="btn">
+                  {has[s.slot] ? "Replace" : "Upload"}
+                  <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" aria-label={`${s.label} file`} onChange={(e) => pick(s.slot, e)} />
+                </label>
+                {has[s.slot] && (
+                  <button className="btn quiet" type="button" aria-label={`Remove ${s.label.toLowerCase()}`} onClick={() => void run(() => api("DELETE", `/api/billing/profile/${s.slot}`))}>
+                    Remove
+                  </button>
+                )}
+              </>
             )}
           </div>
         ))}
+        {team && (
+          <div className="item">
+            <span className="grow">
+              <b>Who can apply the seal</b>
+              <span>{sealers.length ? sealers.map(personName).join(", ") : "Nobody yet"}</span>
+            </span>
+            <button className="btn quiet" type="button" onClick={() => setChoosingSealers(true)}>
+              Change
+            </button>
+          </div>
+        )}
       </div>
-      {status && (
-        <p className="muted" role="status" style={{ marginTop: 12 }}>
-          {status}
-        </p>
-      )}
-      {error && (
-        <p className="err" role="alert" style={{ marginTop: 12 }}>
-          {error}
-        </p>
+
+      <SectionTitle addLabel="Add ID" onAdd={() => setEditingId("new")}>
+        Tax and company IDs
+      </SectionTitle>
+      <div className="list">
+        {taxIds.length === 0 && (
+          <div className="item empty-row">
+            <span className="grow">None yet. Add your VAT, GST or TRN number to print it on invoices.</span>
+          </div>
+        )}
+        {taxIds.map((t) => (
+          <div className="item" key={t.id}>
+            <span className="grow">
+              <b>{t.label}</b>
+              <span className="num">{t.value}</span>
+            </span>
+            <label className="switch-note">
+              On invoices
+              <input
+                type="checkbox"
+                className="switch"
+                checked={t.showOnInvoice}
+                aria-label={`Show ${t.label} on invoices`}
+                onChange={(e) => void run(() => api("PATCH", `/api/billing/tax-ids/${t.id}`, { showOnInvoice: e.target.checked }))}
+              />
+            </label>
+            <button className="btn quiet" type="button" aria-label={`Edit ${t.label}`} onClick={() => setEditingId(t)}>
+              Edit
+            </button>
+            <button className="btn quiet" type="button" aria-label={`Remove ${t.label}`} onClick={() => void run(() => api("DELETE", `/api/billing/tax-ids/${t.id}`))}>
+              Remove
+            </button>
+          </div>
+        ))}
+      </div>
+      <FaintNote>Removing an ID doesn't change invoices already sent.</FaintNote>
+
+      <TaxIdSheet
+        target={editingId}
+        onClose={() => setEditingId(null)}
+        onSave={(target, body) =>
+          run(() => (target === "new" ? api("POST", "/api/billing/tax-ids", body) : api("PATCH", `/api/billing/tax-ids/${target.id}`, body)))
+        }
+      />
+      {team && (
+        <SealersSheet
+          open={choosingSealers}
+          team={team}
+          onClose={() => setChoosingSealers(false)}
+          onSwitch={(person, on) => void run(() => api("PATCH", `/api/users/${person.id}`, { canApplySeal: on }))}
+        />
       )}
     </div>
+  );
+}
+
+function FieldRow(props: {
+  id: string;
+  label: string;
+  type?: string;
+  placeholder?: string;
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+  onCommit: () => void;
+}) {
+  return (
+    <>
+      <label htmlFor={props.id}>{props.label}</label>
+      <input
+        id={props.id}
+        type={props.type ?? "text"}
+        value={props.value}
+        placeholder={props.placeholder}
+        maxLength={props.id === "bp-address" ? 1000 : 254}
+        disabled={props.disabled}
+        onChange={(e) => props.onChange(e.target.value)}
+        onBlur={props.onCommit}
+        onKeyDown={(e) => e.key === "Enter" && props.onCommit()}
+      />
+    </>
+  );
+}
+
+/** The logo in its 200 × 64 dashed box, icon and seal in 64 × 64 ones. The seal file is never served, so it shows as a word. */
+function ImagePreview({ slot, present, version }: { slot: Slot; present: boolean; version: number }) {
+  const content =
+    present && slot !== "seal" ? <img src={`/api/billing/profile/${slot}?v=${version}`} alt="" /> : <span className="faint" style={{ fontSize: ".72rem" }}>{present ? "Seal" : "None"}</span>;
+  return slot === "logo" ? <span className="logo-box">{content}</span> : <span className="upload"><span className="thumb">{content}</span></span>;
+}
+
+interface TaxIdBody {
+  label: string;
+  value: string;
+  showOnInvoice: boolean;
+}
+
+function TaxIdSheet({ target, onClose, onSave }: { target: TaxId | "new" | null; onClose: () => void; onSave: (target: TaxId | "new", body: TaxIdBody) => Promise<boolean> }) {
+  const [form, setForm] = useState<TaxIdBody>({ label: "", value: "", showOnInvoice: true });
+  useEffect(() => {
+    if (target) setForm(target === "new" ? { label: "", value: "", showOnInvoice: true } : { label: target.label, value: target.value, showOnInvoice: target.showOnInvoice });
+  }, [target]);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (target && (await onSave(target, { ...form, label: form.label.trim(), value: form.value.trim() }))) onClose();
+  }
+
+  return (
+    <Sheet open={target !== null} title={target === "new" ? "Add ID" : "Edit ID"} sub="A tax or company registration: TRN, GSTIN, VAT number, D-U-N-S, trade licence." onClose={onClose}>
+      <form onSubmit={submit}>
+        <label className="dlg-field">
+          Label
+          <input value={form.label} maxLength={60} required autoFocus placeholder="TRN (VAT)" onChange={(e) => setForm({ ...form, label: e.target.value })} />
+        </label>
+        <label className="dlg-field">
+          Number
+          <input value={form.value} maxLength={80} required className="num" onChange={(e) => setForm({ ...form, value: e.target.value })} />
+        </label>
+        <label className="check-row" style={{ marginBottom: 14 }}>
+          <input type="checkbox" checked={form.showOnInvoice} onChange={(e) => setForm({ ...form, showOnInvoice: e.target.checked })} />
+          Print on invoices
+        </label>
+        <SheetActions submitLabel={target === "new" ? "Add ID" : "Save ID"} onCancel={onClose} />
+      </form>
+    </Sheet>
+  );
+}
+
+/** "Who can apply the seal" › Change: the Can apply company seal permission, one switch per active person. */
+function SealersSheet({ open, team, onClose, onSwitch }: { open: boolean; team: Person[]; onClose: () => void; onSwitch: (person: Person, on: boolean) => void }) {
+  return (
+    <Sheet open={open} title="Who can apply the seal" sub="The same permission as in People. Every use of the seal is in the audit log." onClose={onClose}>
+      <div className="list">
+        {team
+          .filter((p) => p.active === 1)
+          .map((p) => (
+            <label className="item" key={p.id}>
+              <span className="grow">
+                <b>{personName(p)}</b>
+                <span>{p.email}</span>
+              </span>
+              <input type="checkbox" className="switch" aria-label={`${personName(p)} can apply the seal`} checked={p.canApplySeal === 1} onChange={(e) => onSwitch(p, e.target.checked)} />
+            </label>
+          ))}
+      </div>
+      <div className="dlg-actions" style={{ marginTop: 14 }}>
+        <button className="btn primary" type="button" onClick={onClose}>
+          Done
+        </button>
+      </div>
+    </Sheet>
   );
 }

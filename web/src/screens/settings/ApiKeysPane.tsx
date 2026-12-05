@@ -5,6 +5,7 @@ import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
 import { type ApiKey, leadsThisMonthText } from "../../lib/intake";
 import { DefaultOwnerField, ShowOnce, whenUsed } from "./intake-bits";
+import { ConfirmSheet, EmptyRow, PaneHead, PrimaryAdd } from "./pane-bits";
 
 /** Admin: keys for POST /v1/leads. A key is shown once, then only its first characters. */
 export function ApiKeysPane() {
@@ -12,6 +13,7 @@ export function ApiKeysPane() {
   const [endpoint, setEndpoint] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
+  const [revoking, setRevoking] = useState<ApiKey | null>(null);
 
   async function reload() {
     try {
@@ -28,7 +30,6 @@ export function ApiKeysPane() {
   }, []);
 
   async function revoke(key: ApiKey) {
-    if (!window.confirm(`Revoke “${key.name}”? Anything using it stops sending leads at once.`)) return;
     try {
       await api("POST", `/api/intake/api-keys/${key.id}/revoke`);
       await reload();
@@ -39,12 +40,9 @@ export function ApiKeysPane() {
 
   return (
     <div className="pane">
-      <div className="pane-head">
-        <h3>API keys</h3>
-        <button className="btn primary" type="button" onClick={() => setCreating(true)}>
-          New key
-        </button>
-      </div>
+      <PaneHead title="API keys">
+        <PrimaryAdd label="New key" onClick={() => setCreating(true)} />
+      </PaneHead>
       <p>
         For your own servers and tools that send leads to <code>{endpoint || "/v1/leads"}</code>. Each key can only create leads. Revoke one and it stops
         working at once.
@@ -54,14 +52,9 @@ export function ApiKeysPane() {
           {error}
         </p>
       )}
-      {keys && keys.length === 0 && (
-        <div className="empty">
-          <b>No keys yet</b>
-          Make one for each server or tool, so you can revoke one without stopping the others.
-        </div>
-      )}
-      {keys && keys.length > 0 && (
+      {keys && (
         <div className="list">
+          {keys.length === 0 && <EmptyRow>No keys yet. Make one for each server or tool, so you can revoke one without stopping the others.</EmptyRow>}
           {keys.map((k) => (
             <div className="item" key={k.id}>
               <span className="grow">
@@ -70,7 +63,7 @@ export function ApiKeysPane() {
                   <code>{k.prefix}…</code> {whenUsed(k.lastUsedAt)}. {leadsThisMonthText(k.leadsThisMonth)}.
                 </span>
               </span>
-              <button className="btn quiet" type="button" aria-label={`Revoke ${k.name}`} onClick={() => void revoke(k)}>
+              <button className="btn quiet" type="button" aria-label={`Revoke ${k.name}`} onClick={() => setRevoking(k)}>
                 Revoke
               </button>
             </div>
@@ -78,6 +71,14 @@ export function ApiKeysPane() {
         </div>
       )}
       <NewKeySheet open={creating} onClose={() => setCreating(false)} onCreated={() => void reload()} />
+      <ConfirmSheet
+        open={revoking !== null}
+        title={`Revoke ${revoking?.name ?? ""}?`}
+        sub="Anything using it stops sending leads at once. This can't be undone; make a new key instead."
+        confirmLabel="Revoke key"
+        onClose={() => setRevoking(null)}
+        onConfirm={() => revoking && void revoke(revoking)}
+      />
     </div>
   );
 }
