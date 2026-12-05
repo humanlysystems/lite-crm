@@ -1,8 +1,8 @@
 import { AppError } from "../lib/errors";
 import { COMPANY_NAME_KEY, getSetting } from "../settings-repo";
-import { type BusinessProfile, getBusinessProfile, sellerName } from "./billing-settings";
+import { type BusinessProfile, getBusinessProfile, getInvoiceApproval, getSealMode, needsApproval, sealApplies, sellerName } from "./billing-settings";
 import { dataUrl } from "./images";
-import type { BankAccountBlock, InvoiceView, PartyBlock } from "./render";
+import type { ApprovedBy, BankAccountBlock, InvoiceView, PartyBlock } from "./render";
 import { type TemplateLayout, type TemplateOptions, parseTemplateOptions } from "./templates";
 import { type LineAmounts, type TaxAmount, type TaxRateRef, invoiceTotals, lineAmounts } from "./totals";
 
@@ -80,10 +80,15 @@ export interface InvoiceSnapshot {
   paymentMethods: InvoiceView["paymentMethods"];
   template: { name: string; layout: TemplateLayout; title: string; options: TemplateOptions };
   creditsNumber: string | null;
-  /** Set when an approval route finished; printed when the template shows the approver. */
-  approvedBy?: { name: string; at: string } | null;
+  /** Set when an approval route finished; printed beside the seal, or alone when the template shows the approver. */
+  approvedBy?: ApprovedBy | null;
   /** Whether the PDF carries the company seal. The seal image itself is never stored here. */
   sealed?: boolean;
+  /**
+   * The R2 key of the seal in use at Send, so the preview and public page show the same seal as the PDF even
+   * after an Admin uploads a new one (old files are kept). Missing on invoices sent before it was recorded.
+   */
+  sealKey?: string | null;
 }
 
 export const notFound = () => new AppError(404, "not_found", "Not found.");
@@ -244,9 +249,44 @@ export async function buildSnapshot(env: Env, invoice: InvoiceRow): Promise<Invo
   };
 }
 
+/** Stripe Checkout is on when both secrets are set. Inlined rather than imported: stripe.ts imports this module. */
+const stripeConfigured = (env: Env) => Boolean(env.STRIPE_SECRET_KEY && env.STRIPE_WEBHOOK_SECRET);
+
+/**
+ * The seal of a sent, sealed invoice as a data URL: the file recorded at Send, else (older invoices) today's.
+ * Null for anything not sealed. Callers decide who may see it; see invoiceView's `withSeal`.
+ */
+export async function sealDataUrlFor(env: Env, invoice: Pick<InvoiceRow, "number" | "snapshot">): Promise<string | null> {
+  if (!invoice.number || !invoice.snapshot) return null;
+  const snapshot = JSON.parse(invoice.snapshot) as InvoiceSnapshot;
+  if (!snapshot.sealed) return null;
+  const key = snapshot.sealKey ?? (await getBusinessProfile(env.DB)).sealKey;
+  const object = key ? await env.FILES.get(key) : null;
+  return object ? dataUrl("image/png", await object.arrayBuffer()) : null;
+}
+
+/** Whether a draft or waiting invoice will carry the seal once it goes out: the paper shows the placeholder. */
+async function sealPendingFor(env: Env, invoice: InvoiceRow): Promise<boolean> {
+  if (invoice.number || (invoice.status !== "draft" && invoice.status !== "awaiting_approval")) return false;
+  return sealApplies(await getSealMode(env.DB), invoice.apply_seal);
+}
+
+export interface InvoiceViewOptions {
+  /**
+   * Put the seal image in the view. Only for the signed-in preview (same access as the invoice), the invoice's
+   * own public page and the PDF: the customer already receives the sealed PDF, so those show nothing new.
+   */
+  withSeal?: boolean;
+}
+
 /** The HTML view of an invoice: from its frozen snapshot once sent, from live settings while a draft. */
-export async function invoiceView(env: Env, invoice: InvoiceRow, lineRows: LineRow[]): Promise<InvoiceView> {
+export async function invoiceView(env: Env, invoice: InvoiceRow, lineRows: LineRow[], options: InvoiceViewOptions = {}): Promise<InvoiceView> {
   const snapshot = invoice.snapshot ? (JSON.parse(invoice.snapshot) as InvoiceSnapshot) : await buildSnapshot(env, invoice);
+  const [seal, sealPending, approvalNeeded] = await Promise.all([
+    options.withSeal ? sealDataUrlFor(env, invoice) : Promise.resolve(null),
+    sealPendingFor(env, invoice),
+    invoice.number ? Promise.resolve(false) : getInvoiceApproval(env.DB).then((rule) => needsApproval(rule, invoice)),
+  ]);
   return {
     kind: invoice.kind,
     number: invoice.number,
@@ -272,7 +312,10 @@ export async function invoiceView(env: Env, invoice: InvoiceRow, lineRows: LineR
     creditsNumber: snapshot.creditsNumber,
     paidAt: invoice.paid_at,
     approvedBy: snapshot.approvedBy ?? null,
-    seal: null,
+    seal,
+    sealPending,
+    approvalNeeded: approvalNeeded || invoice.status === "awaiting_approval",
+    payOnline: stripeConfigured(env) && invoice.kind === "invoice" && invoice.status !== "paid" && invoice.status !== "void",
   };
 }
 

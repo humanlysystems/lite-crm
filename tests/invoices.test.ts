@@ -197,7 +197,7 @@ describe("invoices", () => {
     const html = await preview.text();
     expect(html).not.toContain("<img src=x");
     expect(html).toContain("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;");
-    expect(html).toContain("Draft, not sent");
+    expect(html).toContain("Draft. Not sent yet.");
   });
 
   it("marks paid, then a credit note with its own series voids the invoice", async () => {

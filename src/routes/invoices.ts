@@ -7,9 +7,9 @@ import { assertEnabledCurrency } from "../crm/currencies";
 import { canSee, ownerScope } from "../crm/visibility";
 import { documentOffersInvoice } from "../documents/repo";
 import { emitSafely } from "../events";
-import { getInvoiceSettings } from "../invoices/billing-settings";
+import { getInvoiceApproval, getInvoiceSettings, needsApproval } from "../invoices/billing-settings";
 import { renderInvoiceHtml } from "../invoices/render";
-import { approveInvoice, approvalRequired, canActOn, loadRoute, returnInvoice, submitForApproval } from "../invoices/approvals";
+import { ROLE_LABEL, approveInvoice, approvalRequired, canActOn, loadRoute, returnInvoice, submitForApproval, withdrawInvoice } from "../invoices/approvals";
 import { storedPdfResponse } from "../invoices/pdf";
 import { toCsv } from "../io/csv";
 import { MAX_EXPORT_ROWS, majorAmount } from "../io/export";
@@ -33,7 +33,7 @@ import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
 import { jsonCapForText, parseJson } from "../lib/validate";
-import type { AppEnv } from "../types";
+import type { AppEnv, Role } from "../types";
 
 // Invoices (design §7). Admin, Manager, Sales and Accounts create, send, mark paid and credit; Viewer reads.
 // With "Sales see only own records" on, a Sales rep sees the invoices of deals they own.
@@ -92,9 +92,16 @@ async function approvalJson(db: D1Database, invoiceId: string) {
   if (route.length === 0) return [];
   const ids = [...new Set(route.flatMap((r) => [r.user_id, r.acted_by]).filter((id): id is string => id !== null))];
   const names = new Map<string, string>();
+  const roles = new Map<string, string>();
   if (ids.length) {
-    const { results } = await db.prepare(`SELECT id, name, email FROM users WHERE id IN (${ids.map(() => "?").join(", ")})`).bind(...ids).all<{ id: string; name: string; email: string }>();
-    for (const u of results) names.set(u.id, u.name || u.email);
+    const { results } = await db
+      .prepare(`SELECT id, name, email, role FROM users WHERE id IN (${ids.map(() => "?").join(", ")})`)
+      .bind(...ids)
+      .all<{ id: string; name: string; email: string; role: Role }>();
+    for (const u of results) {
+      names.set(u.id, u.name || u.email);
+      roles.set(u.id, ROLE_LABEL[u.role]);
+    }
   }
   // A Return restarts the route with new rows; show only the latest round (all its rows share created_at).
   const latest = route.reduce((max, r) => (r.created_at > max ? r.created_at : max), "");
@@ -103,25 +110,105 @@ async function approvalJson(db: D1Database, invoiceId: string) {
     .map((r) => ({
       step: r.step,
       who: r.user_id ? (names.get(r.user_id) ?? "Someone") : "Any approver",
+      /** The named approver's role ("Accounts"), for the route card's second line. Null for "any approver". */
+      role: r.user_id ? (roles.get(r.user_id) ?? null) : null,
       status: r.status,
+      /** When this round started: "Waiting since 10:02". */
+      since: r.created_at,
       actedBy: r.acted_by ? (names.get(r.acted_by) ?? "Someone") : null,
       note: r.note,
       actedAt: r.acted_at,
     }));
 }
 
-/** The invoice as the app shows it: lines, related numbers, and the approval route with who may act now. */
+/**
+ * Who would approve a draft if it were sent now, step by step, for the side panel's "Approval and delivery"
+ * route. Empty when the approval rule doesn't apply to this draft. The server decides again at Send.
+ */
+async function plannedApproversJson(db: D1Database, invoice: InvoiceRow) {
+  if (invoice.status !== "draft") return [];
+  const rule = await getInvoiceApproval(db);
+  if (!needsApproval(rule, invoice)) return [];
+  const steps = rule.steps.length ? rule.steps : [[]];
+  const ids = [...new Set(steps.flat())];
+  const people = new Map<string, { who: string; role: string }>();
+  if (ids.length) {
+    const { results } = await db
+      .prepare(`SELECT id, name, email, role FROM users WHERE id IN (${ids.map(() => "?").join(", ")})`)
+      .bind(...ids)
+      .all<{ id: string; name: string; email: string; role: Role }>();
+    for (const u of results) people.set(u.id, { who: u.name || u.email, role: ROLE_LABEL[u.role] });
+  }
+  return steps.flatMap((ids, i) =>
+    ids.length ? ids.map((id) => ({ step: i + 1, who: people.get(id)?.who ?? "Someone", role: people.get(id)?.role ?? null })) : [{ step: i + 1, who: "Any approver", role: null }],
+  );
+}
+
+/**
+ * Audit actions the invoice's History shows, as the mock's History starts at "Sent for approval". Anything else
+ * in the audit log (creation, exports, link changes) stays out.
+ */
+const HISTORY_ACTIONS = [
+  "invoice.submitted",
+  "invoice.withdrawn",
+  "invoice.approved",
+  "invoice.returned",
+  "invoice.sent",
+  "credit_note.sent",
+  "invoice.seal_applied",
+  "invoice.emailed",
+  "invoice.opened",
+  "invoice.paid",
+] as const;
+/** Detail fields the History may show; the rest of an audit row's detail is never sent to the browser. */
+const HISTORY_DETAIL_KEYS = ["number", "paidOn", "step", "to", "copyTo"] as const;
+
+/** The invoice's History timeline, newest first, from its own audit rows with the actor's name. */
+async function historyJson(db: D1Database, invoiceId: string) {
+  const { results } = await db
+    .prepare(
+      `SELECT a.action, a.at, a.detail, u.name AS actor_name, u.email AS actor_email FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id
+        WHERE a.object_type = 'invoice' AND a.object_id = ? AND a.action IN (${HISTORY_ACTIONS.map(() => "?").join(", ")})
+        ORDER BY a.at DESC LIMIT 50`,
+    )
+    .bind(invoiceId, ...HISTORY_ACTIONS)
+    .all<{ action: string; at: string; detail: string; actor_name: string | null; actor_email: string | null }>();
+  return results.map((row) => {
+    const raw = JSON.parse(row.detail) as Record<string, unknown>;
+    const detail = Object.fromEntries(HISTORY_DETAIL_KEYS.filter((k) => raw[k] !== undefined && raw[k] !== null).map((k) => [k, String(raw[k])]));
+    return { action: row.action, at: row.at, actor: row.actor_name || row.actor_email || null, detail };
+  });
+}
+
+/** The invoice as the app shows it: lines, related numbers, the approval route with who may act now, and its history. */
 async function fullJson(c: Context<AppEnv>, invoice: InvoiceRow) {
   const db = c.env.DB;
-  const [lines, deal, credits, creditedBy, approval, canApprove] = await Promise.all([
+  const [lines, deal, credits, creditedBy, approval, canApprove, submitter, plannedApprovers, history] = await Promise.all([
     loadLines(db, invoice.id),
-    invoice.deal_id ? db.prepare("SELECT name FROM deals WHERE id = ?").bind(invoice.deal_id).first<{ name: string }>() : null,
+    invoice.deal_id
+      ? db
+          .prepare("SELECT d.name, d.owner_id, u.name AS owner_name, u.email AS owner_email FROM deals d LEFT JOIN users u ON u.id = d.owner_id WHERE d.id = ?")
+          .bind(invoice.deal_id)
+          .first<{ name: string; owner_id: string | null; owner_name: string | null; owner_email: string | null }>()
+      : null,
     invoice.credits_invoice_id ? db.prepare("SELECT number FROM invoices WHERE id = ?").bind(invoice.credits_invoice_id).first<{ number: string | null }>() : null,
     db.prepare("SELECT id, number FROM invoices WHERE credits_invoice_id = ? ORDER BY created_at DESC LIMIT 1").bind(invoice.id).first<{ id: string; number: string | null }>(),
     approvalJson(db, invoice.id),
     canActOn(db, invoice, c.get("user").id),
+    invoice.submitted_by ? db.prepare("SELECT id, name, email FROM users WHERE id = ?").bind(invoice.submitted_by).first<{ id: string; name: string; email: string }>() : null,
+    plannedApproversJson(db, invoice),
+    historyJson(db, invoice.id),
   ]);
-  return { ...invoiceJson(invoice, lines, { dealName: deal?.name ?? null, creditsNumber: credits?.number ?? null, creditedBy }), approval, canApprove };
+  return {
+    ...invoiceJson(invoice, lines, { dealName: deal?.name ?? null, creditsNumber: credits?.number ?? null, creditedBy }),
+    /** The deal owner gets a copy of the sent invoice (the side panel's "Copies" box). */
+    dealOwner: deal?.owner_id ? { id: deal.owner_id, name: deal.owner_name || deal.owner_email || "" } : null,
+    submittedBy: submitter ? { id: submitter.id, name: submitter.name || submitter.email } : null,
+    approval,
+    plannedApprovers,
+    history,
+    canApprove,
+  };
 }
 
 /** The draft filled from a won deal (design §7 flow step 2). */
@@ -286,8 +373,22 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const invoice = await visibleInvoice(c);
     // The app shows this page in a sandboxed iframe, so only our own origin may frame it. The public /i view
     // keeps frame-ancestors 'none'.
-    const headers = { ...INVOICE_HTML_HEADERS, "Content-Security-Policy": INVOICE_HTML_HEADERS["Content-Security-Policy"].replace("frame-ancestors 'none'", "frame-ancestors 'self'") };
-    return new Response(renderInvoiceHtml(await invoiceView(c.env, invoice, await loadLines(c.env.DB, invoice.id))), { headers });
+    const headers = {
+      ...INVOICE_HTML_HEADERS,
+      "Content-Security-Policy": INVOICE_HTML_HEADERS["Content-Security-Policy"].replace("frame-ancestors 'none'", "frame-ancestors 'self'"),
+      // It may carry the company seal: never kept by a shared cache, only by nobody.
+      "Cache-Control": "private, no-store",
+    };
+    // The seal shows here, as in the mock, to signed-in people who can open this invoice (visibleInvoice above).
+    return new Response(renderInvoiceHtml(await invoiceView(c.env, invoice, await loadLines(c.env.DB, invoice.id), { withSeal: true })), { headers });
+  })
+
+  // What the paper prints around the lines, for the in-paper editor of a draft: seller, bill-to, template. The seal
+  // is never in this JSON; drafts have none and the editor shows the placeholder.
+  .get("/:id/paper", async (c) => {
+    const invoice = await visibleInvoice(c);
+    const view = await invoiceView(c.env, invoice, await loadLines(c.env.DB, invoice.id));
+    return c.json({ paper: { ...view, seal: null } }, 200, { "Cache-Control": "private, no-store" });
   })
 
   .put("/:id", INVOICE_WRITERS, async (c) => {
@@ -346,6 +447,11 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const invoice = await visibleInvoice(c);
     const user = c.get("user");
     return c.json({ invoice: await fullJson(c, await approveInvoice(c.env, invoice.id, { id: user.id, name: user.name, email: user.email }, note)) });
+  })
+  // The sender takes it back to a draft while it waits (the mock's Withdraw).
+  .post("/:id/withdraw", INVOICE_WRITERS, async (c) => {
+    const invoice = await visibleInvoice(c);
+    return c.json({ invoice: await fullJson(c, await withdrawInvoice(c.env, invoice.id, c.get("user").id)) });
   })
   .post("/:id/return", async (c) => {
     const { note } = await parseJson(c, z.object({ note: z.string().trim().min(1, "Say what needs changing.").max(1000) }));

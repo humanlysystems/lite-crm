@@ -6,7 +6,7 @@ import { AppError } from "../lib/errors";
 import { nowIso } from "../lib/time";
 import { COUNTER_KEYS, formatNumber, getBusinessProfile, getCounter, getInvoiceSettings, getSealMode, sealApplies } from "./billing-settings";
 import { renderInvoicePdf } from "./pdf";
-import { formatAmount, formatDate } from "./render";
+import { type ApprovedBy, formatAmount, formatDate } from "./render";
 import { type InvoiceRow, type InvoiceSnapshot, buildSnapshot, invoiceJson, loadInvoice, loadLines, todayIso } from "./repo";
 
 export interface InvoiceDeliverJob {
@@ -39,7 +39,7 @@ export interface SendOptions {
   /** The status the invoice must be in: a draft for a direct send, awaiting_approval for the last approval. */
   from?: "draft" | "awaiting_approval";
   /** Printed when the template shows the approver. */
-  approvedBy?: { name: string; at: string } | null;
+  approvedBy?: ApprovedBy | null;
   /** Whose permission covers the seal: the person who submitted it for approval, else the sender. */
   sealUserId?: string;
 }
@@ -65,8 +65,9 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
     if (invoice.kind === "invoice" && !billTo.email.trim()) throw new AppError(400, "no_email", "Add the email the invoice goes to before sending.");
 
     const sealed = await sealCheck(env, invoice, options.sealUserId ?? actorId);
-    const [settings, counter, built] = await Promise.all([getInvoiceSettings(env.DB), getCounter(env.DB, invoice.kind), buildSnapshot(env, invoice)]);
-    const snapshot = { ...built, approvedBy: options.approvedBy ?? null, sealed };
+    const [settings, counter, built, profile] = await Promise.all([getInvoiceSettings(env.DB), getCounter(env.DB, invoice.kind), buildSnapshot(env, invoice), getBusinessProfile(env.DB)]);
+    // The seal file in use now is recorded, so later previews show the seal this PDF carries.
+    const snapshot: InvoiceSnapshot = { ...built, approvedBy: options.approvedBy ?? null, sealed, sealKey: sealed ? profile.sealKey : null };
     const number = formatNumber(invoice.kind === "credit_note" ? settings.creditPrefix : settings.prefix, counter);
     const counterKey = COUNTER_KEYS[invoice.kind];
     const viewToken = randomToken();
@@ -119,6 +120,17 @@ export async function afterSend(env: Env, invoice: InvoiceRow, viewToken: string
   if (invoice.kind === "invoice") await emitSafely(env, "invoice.sent", async () => ({ invoice: invoiceJson(invoice, await loadLines(env.DB, invoice.id)) }));
 }
 
+/** The deal owner who gets a copy of the invoice email: an active person, and not the customer address itself. */
+export async function dealOwnerCopy(db: D1Database, dealId: string | null, customerEmail: string): Promise<{ name: string; email: string } | null> {
+  if (!dealId) return null;
+  const owner = await db
+    .prepare("SELECT u.name, u.email FROM deals d JOIN users u ON u.id = d.owner_id WHERE d.id = ? AND u.active = 1")
+    .bind(dealId)
+    .first<{ name: string; email: string }>();
+  if (!owner || owner.email.toLowerCase() === customerEmail.trim().toLowerCase()) return null;
+  return { name: owner.name || owner.email, email: owner.email };
+}
+
 /**
  * The delivery email: total, due date and the view link. A failure is recorded on the invoice so the app
  * shows "Email not delivered" with a retry; the number and status never change.
@@ -160,15 +172,22 @@ export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<
   try {
     // The PDF is made once, on the first delivery; a retry reuses the stored file (design §9).
     const pdf = invoice.pdf_key ? await (await env.FILES.get(invoice.pdf_key))?.arrayBuffer() : await renderInvoicePdf(env, invoice);
+    const copy = await dealOwnerCopy(env.DB, invoice.deal_id, billTo.email);
     await sendMail(env, {
       from: { email: env.MAIL_FROM, name: from },
       to: billTo.email,
+      // The deal owner gets a copy (the mock's "Copies" box). Bcc keeps a colleague's address off the customer's copy.
+      ...(copy ? { bcc: copy.email } : {}),
       ...(replyTo ? { replyTo } : {}),
       subject: `${what} ${invoice.number} from ${from}`,
       text: lines.join("\n"),
       ...(pdf ? { attachments: [{ disposition: "attachment" as const, filename: `${invoice.number}.pdf`, type: "application/pdf", content: pdf }] } : {}),
     });
-    await env.DB.prepare("UPDATE invoices SET delivery_status = 'sent', delivery_error = '' WHERE id = ?").bind(invoice.id).run();
+    await env.DB.batch([
+      env.DB.prepare("UPDATE invoices SET delivery_status = 'sent', delivery_error = '' WHERE id = ?").bind(invoice.id),
+      // For the invoice's History ("Emailed to … with PDF, copy to …"). Names only, never addresses.
+      auditStatement(env.DB, { actorId: null, action: "invoice.emailed", objectType: "invoice", objectId: invoice.id, detail: { to: billTo.contactName || billTo.name, copyTo: copy?.name ?? null } }),
+    ]);
   } catch (error) {
     // Logged without the address; the message is the provider's reason.
     const reason = error instanceof Error ? error.message.slice(0, 300) : "unknown error";
