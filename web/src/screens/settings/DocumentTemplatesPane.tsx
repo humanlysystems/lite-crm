@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../../components/Icon";
+import { useSaveTracker } from "../../components/SaveStatus";
 import { api } from "../../lib/api";
 import type { Owner } from "../../lib/crm";
 import { type Stage, loadStages } from "../../lib/deals";
@@ -28,6 +29,7 @@ export function DocumentTemplatesPane() {
   const [editing, setEditing] = useState<Draft | null>(null);
   const [error, setError] = useState("");
   const people = usePeople();
+  const { track } = useSaveTracker();
   const nameOf = (userId: string) => {
     const person = people.find((p) => p.id === userId);
     return person ? person.name || person.email : "Someone";
@@ -45,8 +47,8 @@ export function DocumentTemplatesPane() {
     setError("");
     const body = { name: draft.name, typeLabel: draft.typeLabel, body: draft.body, options: draft.options, defaultRoute: draft.defaultRoute };
     try {
-      if (draft.id) await api("PUT", `/api/doc-templates/${draft.id}`, { ...body, version: draft.version });
-      else await api("POST", "/api/doc-templates", body);
+      if (draft.id) await track(api("PUT", `/api/doc-templates/${draft.id}`, { ...body, version: draft.version }));
+      else await track(api("POST", "/api/doc-templates", body));
       setEditing(null);
       await reload();
     } catch (e) {
@@ -57,7 +59,7 @@ export function DocumentTemplatesPane() {
   async function archive(id: string) {
     setError("");
     try {
-      await api("DELETE", `/api/doc-templates/${id}`);
+      await track(api("DELETE", `/api/doc-templates/${id}`));
       setEditing(null);
       await reload();
     } catch (e) {

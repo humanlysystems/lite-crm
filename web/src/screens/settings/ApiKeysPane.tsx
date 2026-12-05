@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useState } from "react";
 import { ErrorNote } from "../../components/ErrorNote";
+import { useSaveTracker } from "../../components/SaveStatus";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
@@ -14,6 +15,7 @@ export function ApiKeysPane() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
   const [revoking, setRevoking] = useState<ApiKey | null>(null);
+  const { track } = useSaveTracker();
 
   async function reload() {
     try {
@@ -31,7 +33,7 @@ export function ApiKeysPane() {
 
   async function revoke(key: ApiKey) {
     try {
-      await api("POST", `/api/intake/api-keys/${key.id}/revoke`);
+      await track(api("POST", `/api/intake/api-keys/${key.id}/revoke`));
       await reload();
     } catch (e) {
       setError(errorMessage(e));
@@ -88,6 +90,7 @@ function NewKeySheet({ open, onClose, onCreated }: { open: boolean; onClose: () 
   const [ownerId, setOwnerId] = useState("");
   const [secret, setSecret] = useState("");
   const [error, setError] = useState("");
+  const { track } = useSaveTracker();
 
   useEffect(() => {
     if (!open) return;
@@ -101,7 +104,7 @@ function NewKeySheet({ open, onClose, onCreated }: { open: boolean; onClose: () 
     event.preventDefault();
     if (!name.trim()) return setError("Name the key after what will use it, like “Partner portal”.");
     try {
-      const res = await api<{ key: { secret: string } }>("POST", "/api/intake/api-keys", { name: name.trim(), defaultOwnerId: ownerId || null });
+      const res = await track(api<{ key: { secret: string } }>("POST", "/api/intake/api-keys", { name: name.trim(), defaultOwnerId: ownerId || null }));
       setSecret(res.key.secret);
       onCreated();
     } catch (e) {

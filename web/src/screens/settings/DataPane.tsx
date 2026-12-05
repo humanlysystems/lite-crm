@@ -1,4 +1,5 @@
 import { type ChangeEvent, useEffect, useState } from "react";
+import { useSaveTracker } from "../../components/SaveStatus";
 import { api } from "../../lib/api";
 import { announceLeadsChanged } from "../../lib/crm";
 import { errorMessage } from "../../lib/errors";
@@ -89,6 +90,7 @@ function ImportSection() {
   const [result, setResult] = useState<Result | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const { track } = useSaveTracker();
 
   useEffect(() => {
     api<Record<Kind, Field[]>>("GET", "/api/import/fields").then(setFields, (e) => setError(errorMessage(e)));
@@ -138,7 +140,8 @@ function ImportSection() {
     setBusy(true);
     setError("");
     try {
-      setResult(await api<Result>("POST", `/api/import/${kind}`, { csv: file.csv, fileName: file.name, mapping }));
+      // The import is the write (the preview above only reads), so only it drives Saving… / Saved.
+      setResult(await track(api<Result>("POST", `/api/import/${kind}`, { csv: file.csv, fileName: file.name, mapping })));
       setPreview(null);
       setFile(null);
       if (kind === "leads") announceLeadsChanged();

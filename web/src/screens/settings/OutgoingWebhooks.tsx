@@ -131,6 +131,7 @@ function NewWebhookSheet({ open, onClose, onCreated }: { open: boolean; onClose:
   const [events, setEvents] = useState<WebhookEvent[]>(["lead.created"]);
   const [secret, setSecret] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const { track } = useSaveTracker();
 
   useEffect(() => {
     if (!open) return;
@@ -144,7 +145,7 @@ function NewWebhookSheet({ open, onClose, onCreated }: { open: boolean; onClose:
     event.preventDefault();
     if (events.length === 0) return setError("Choose at least one event.");
     try {
-      const res = await api<{ webhook: { secret: string } }>("POST", "/api/webhooks", { url: url.trim(), events });
+      const res = await track(api<{ webhook: { secret: string } }>("POST", "/api/webhooks", { url: url.trim(), events }));
       setSecret(res.webhook.secret);
       onCreated();
     } catch (e) {
@@ -201,6 +202,7 @@ function DeliveriesSheet({ webhook, onClose, onChanged }: { webhook: OutgoingWeb
   const [deliveries, setDeliveries] = useState<Delivery[] | null>(null);
   const [secret, setSecret] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const { track } = useSaveTracker();
   const [confirming, setConfirming] = useState<"rotate" | "remove" | null>(null);
   const id = webhook?.id;
 
@@ -223,7 +225,8 @@ function DeliveriesSheet({ webhook, onClose, onChanged }: { webhook: OutgoingWeb
   async function run(action: () => Promise<unknown>) {
     setError("");
     try {
-      await action();
+      // Test, replay, rotate and remove are writes too: they drive the page head's Saving… / Saved.
+      await track(action());
       await load();
       onChanged();
     } catch (e) {

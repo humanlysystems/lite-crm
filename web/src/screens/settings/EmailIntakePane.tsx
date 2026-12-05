@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useState } from "react";
+import { useSaveTracker } from "../../components/SaveStatus";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
@@ -10,6 +11,7 @@ export function EmailIntakePane() {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
   const [adding, setAdding] = useState(false);
+  const { track } = useSaveTracker();
 
   useEffect(() => {
     api<{ addresses: string[] }>("GET", "/api/settings/email-intake").then((r) => setAddresses(r.addresses), (e) => setError(errorMessage(e)));
@@ -18,7 +20,7 @@ export function EmailIntakePane() {
   async function save(next: string[]) {
     setError("");
     try {
-      setAddresses((await api<{ addresses: string[] }>("PUT", "/api/settings/email-intake", { addresses: next })).addresses);
+      setAddresses((await track(api<{ addresses: string[] }>("PUT", "/api/settings/email-intake", { addresses: next }))).addresses);
     } catch (e) {
       setError(errorMessage(e));
     }

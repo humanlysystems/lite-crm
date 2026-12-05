@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useState } from "react";
+import { useSaveTracker } from "../../components/SaveStatus";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
@@ -29,6 +30,7 @@ function IncomingWebhooks() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
   const [turningOff, setTurningOff] = useState<InboundHook | null>(null);
+  const { track } = useSaveTracker();
 
   async function reload() {
     try {
@@ -44,7 +46,7 @@ function IncomingWebhooks() {
 
   async function archive(hook: InboundHook) {
     try {
-      await api("POST", `/api/intake/hooks/${hook.id}/archive`);
+      await track(api("POST", `/api/intake/hooks/${hook.id}/archive`));
       await reload();
     } catch (e) {
       setError(errorMessage(e));
@@ -103,6 +105,7 @@ function NewHookSheet({ open, onClose, onCreated }: { open: boolean; onClose: ()
   const [ownerId, setOwnerId] = useState("");
   const [created, setCreated] = useState<{ url: string; secret: string } | null>(null);
   const [error, setError] = useState("");
+  const { track } = useSaveTracker();
 
   useEffect(() => {
     if (!open) return;
@@ -117,11 +120,13 @@ function NewHookSheet({ open, onClose, onCreated }: { open: boolean; onClose: ()
     event.preventDefault();
     if (!name.trim()) return setError("Name it after where leads come from, like “Zapier” or “Google Ads”.");
     try {
-      const res = await api<{ hook: { url: string; secret: string } }>("POST", "/api/intake/hooks", {
-        name: name.trim(),
-        preset,
-        defaultOwnerId: ownerId || null,
-      });
+      const res = await track(
+        api<{ hook: { url: string; secret: string } }>("POST", "/api/intake/hooks", {
+          name: name.trim(),
+          preset,
+          defaultOwnerId: ownerId || null,
+        }),
+      );
       setCreated(res.hook);
       onCreated();
     } catch (e) {
