@@ -1,5 +1,8 @@
+import { type PhoneRules, paperStyle } from "./paper-css";
 import type { TemplateLayout, TemplateOptions } from "./templates";
 import type { TaxAmount } from "./totals";
+
+export type { PhoneRules };
 
 // One HTML document per invoice, used by the in-app preview, the public view and the PDF, so all three always
 // match (design §9). It draws the "paper" of the approved mock (mocks/app-logo.html, renderPaper). Every value
@@ -85,13 +88,6 @@ export interface InvoiceView {
   payOnline: boolean;
 }
 
-/**
- * Where the mock's phone rules (M:476, 521-533) apply. "viewport": below 760px of window, for the customer's own
- * page. The app frames the paper at its own width (at most 720px), so its frame can't use the window's width: the
- * app asks for "always" on a phone and "never" otherwise. The PDF is never a phone.
- */
-export type PhoneRules = "viewport" | "always" | "never";
-
 /** Options for one render: the PDF embeds its fonts instead of loading them from our origin. */
 export interface RenderOptions {
   fontCss?: string;
@@ -150,159 +146,6 @@ export function daysBetween(fromIsoDay: string, toIsoDay: string): number {
 export function lineTaxLabel(taxes: readonly Pick<TaxAmount, "name" | "rateBp">[]): string {
   if (taxes.length === 0) return "No tax";
   return taxes.map((t) => `${t.name} ${formatRate(t.rateBp)}`).join(" + ");
-}
-
-// IBM Plex Mono is only drawn by the Ledger layout's figures; a face that no rule uses is never downloaded.
-const FONT_FACES = [
-  ...[400, 500, 600, 700].map((w) => `@font-face{font-family:"IBM Plex Sans";font-weight:${w};src:url("/fonts/ibm-plex-sans-latin-${w}-normal.woff2") format("woff2")}`),
-  ...[400, 500].map((w) => `@font-face{font-family:"IBM Plex Mono";font-weight:${w};src:url("/fonts/ibm-plex-mono-latin-${w}-normal.woff2") format("woff2")}`),
-].join("");
-
-/**
- * The seven layouts added with the mock's template cards (mocks/settings-regroup.html, `.t-<id>`), each written
- * as changes to the shared paper rules above them, as the mock writes them. Standard, Modern and Compact keep
- * their own rules in paperStyle. Colours the mock writes out (#F3F5F8 tints, #D5DAE3 rules) are kept as written.
- */
-const LAYOUT_CSS: Partial<Record<TemplateLayout, string>> = {
-  // Generous white space, hairline rules, a large total.
-  minimal: `.page{padding:72px 76px 56px}
-.watermark{top:36px;left:76px}
-.mark{border-radius:50%}
-h1{font-weight:400;color:#6B7385}
-th{border-bottom-color:var(--line)}
-td{border-bottom:0;padding:10px 6px}
-.sums{width:380px}
-.sums .tot{border-top:0;font-size:1.875rem;font-weight:500;letter-spacing:-.02em;padding-top:12px;white-space:nowrap}`,
-  // Shaded head row, zebra lines and fixed-width figures.
-  ledger: `th{background:#F3F5F8;padding:9px 10px;border-bottom:0}
-td{padding:10px;border-bottom:0}
-tbody tr:nth-child(even) td{background:#F8F9FB}
-td.r,.sums .r,.meta b{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:.95em}`,
-  // Centred head over a strong rule, seller details under it. The mock's title is weight 300, which isn't one of
-  // the self-hosted weights, so it prints at 400 rather than a synthesised light.
-  executive: `.ph{flex-direction:column;align-items:center;text-align:center;gap:12px;border-bottom:2px solid var(--ink);padding-bottom:22px;margin-bottom:16px}
-.ph .mark,.ph .logo-full{margin:0 auto}
-h1{font-weight:400;font-size:2.125rem;letter-spacing:.02em;text-align:center}
-.meta{text-align:center}
-.seller-line{text-align:center;margin-bottom:32px;line-height:1.55}
-.seller-line .brand-text{margin-top:0}
-.sums .tot{border-top:2px solid var(--ink)}`,
-  // A tinted side column with the seller, the customer and how to pay; the lines and totals beside it.
-  sidebar: `.page{padding:0;display:flex;align-items:stretch}
-.side{width:220px;flex:none;background:#F3F5F8;padding:48px 24px 40px;line-height:1.55}
-.side .logo-full{max-width:100%}
-.side .parties{grid-template-columns:1fr;gap:22px;margin:32px 0 0}
-.side .pay{grid-template-columns:1fr;gap:16px;margin-top:22px;padding-top:0;border-top:0}
-.mainc{flex:1;min-width:0;position:relative;padding:48px 36px 40px}
-.mainc .watermark{left:36px}
-.ph{align-items:flex-start}
-.ph h1{text-align:left}`,
-  // The accent on the top edge, the title and the table head.
-  accent: `.page{border-top:8px solid var(--accent)}
-h1{color:var(--accent)}
-th{color:var(--accent);border-bottom:2px solid var(--accent)}`,
-  // The total and due date in a tinted band under the head, for quick paying.
-  due: `.ph{margin-bottom:28px}
-.due{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:26px;padding:18px 20px;border-radius:10px;background:color-mix(in srgb,var(--accent) 8%,#fff)}
-.due strong{display:block;font-size:1.75rem;letter-spacing:-.02em;font-weight:650;font-variant-numeric:tabular-nums}`,
-  // Bordered table, party boxes and a totals box, like a printed form.
-  boxed: `.parties>div{border:1px solid #D5DAE3;border-radius:6px;padding:12px 14px}
-.parties>div:empty{border:0;padding:0}
-table{border:1px solid #D5DAE3;margin-bottom:0}
-th,td{border:1px solid #D5DAE3;padding:9px 10px}
-th{background:#F8F9FB}
-.sums{border:1px solid #D5DAE3;border-top:0;padding:8px 10px}`,
-};
-
-/** What a layout changes in the phone rules, applied after them. */
-const LAYOUT_PHONE_CSS: Partial<Record<TemplateLayout, string>> = {
-  minimal: ".sums .tot{font-size:1.375rem}",
-  executive: "h1,.meta{text-align:center}",
-  sidebar: `.page{flex-direction:column;padding:0}
-.side,.mainc{width:auto;padding:28px 20px}
-.mainc .watermark{position:static}`,
-  due: `.due{flex-direction:column;align-items:flex-start;gap:6px}
-.due strong{font-size:1.5rem}`,
-};
-
-/**
- * The mock's `.paper` rules with its colour tokens written out. The page is the paper: the app frames it on its
- * desk, the public page adds the desk itself, and the PDF prints it as is.
- */
-function paperStyle(layout: TemplateLayout, accent: string, fontCss = FONT_FACES, phoneRules: PhoneRules = "viewport"): string {
-  const modern = layout === "modern";
-  const compact = layout === "compact";
-  const phone = `.page{padding:28px 20px}
-.parties,.pay{grid-template-columns:1fr}
-table th:nth-child(4),table td:nth-child(4){display:none}
-th,td{padding:8px 3px}
-.sums{width:100%}
-.ph{flex-direction:column;gap:14px}
-h1,.meta{text-align:left}
-.watermark{position:static;margin-bottom:12px}
-${modern ? ".ph{margin:-28px -20px 24px;padding:24px 20px}" : ""}
-${LAYOUT_PHONE_CSS[layout] ?? ""}`;
-  return `${fontCss}
-:root{color-scheme:light only;--accent:${accent};--ink:#0E1726;--ink-2:#5B6577;--ink-3:#8A93A3;--line:rgba(14,23,38,.08);--line-strong:rgba(14,23,38,.14)}
-*{box-sizing:border-box}
-html,body{margin:0;background:#fff}
-body{color:var(--ink);font:13px/1.45 "IBM Plex Sans",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
-.page{position:relative;width:100%;max-width:720px;margin:0 auto;background:#fff;padding:48px 52px 40px}
-.muted{color:var(--ink-2)}.faint{color:var(--ink-3)}
-b{font-weight:700}
-.watermark{position:absolute;top:22px;left:52px;font-size:.72rem;color:var(--ink-3)}
-.ph{display:flex;justify-content:space-between;gap:24px;margin-bottom:36px}
-.mark{width:40px;height:40px;border-radius:8px;background:var(--ink);color:#fff;display:grid;place-items:center;font-weight:700;font-size:1.1rem;margin-bottom:10px}
-.logo-full{display:block;max-width:200px;max-height:64px}
-.brand-text{margin-top:12px}
-h1{margin:0;font-size:1.5rem;letter-spacing:-.02em;font-weight:650;text-align:right}
-.meta{text-align:right;color:var(--ink-2);line-height:1.6}
-.meta b{color:var(--ink);font-weight:550}
-.parties{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-bottom:28px;line-height:1.55}
-.lbl{font-size:.72rem;color:var(--ink-3);margin-bottom:4px}
-table{width:100%;border-collapse:collapse;margin-bottom:16px}
-th{text-align:left;font-weight:500;font-size:.72rem;color:var(--ink-3);padding:8px 6px;border-bottom:1px solid var(--line-strong)}
-td{padding:10px 6px;border-bottom:1px solid var(--line);vertical-align:top}
-.r{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.sums{margin-left:auto;width:280px;display:grid;grid-template-columns:1fr auto;gap:6px 16px;font-variant-numeric:tabular-nums}
-.sums .tot{font-weight:650;font-size:1rem;border-top:1px solid var(--line-strong);padding-top:8px}
-.pay{margin-top:32px;padding-top:16px;border-top:1px solid var(--line);display:grid;grid-template-columns:1fr 1fr;gap:24px;line-height:1.6}
-.notes{margin-top:24px;line-height:1.6}
-.approved{display:flex;align-items:center;gap:14px;margin-top:24px;color:var(--ink-2)}
-.approved .seal{width:92px;height:92px;object-fit:contain;transform:rotate(-10deg);opacity:.9}
-.approved b{color:var(--ink)}
-.seal-slot{width:64px;height:64px;border-radius:10px;border:1px dashed var(--line-strong);display:grid;place-items:center;font-size:.7rem;color:var(--ink-3);flex:none}
-.foot{margin-top:28px;color:var(--ink-3);font-size:.72rem;line-height:1.6}
-a{color:var(--accent)}
-${
-  modern
-    ? `.ph{background:var(--ink);color:#fff;margin:-48px -52px 32px;padding:34px 52px 28px}
-.ph .muted,.meta,.meta .faint{color:rgba(255,255,255,.72)}
-.meta b,h1{color:#fff}
-.watermark{color:rgba(255,255,255,.6)}
-.ph .logo-full{filter:brightness(0) invert(1)}
-.ph .mark{background:#fff;color:var(--ink)}
-th{color:var(--accent);border-bottom-color:var(--accent)}
-.sums .tot{border-top:0;margin-top:4px;padding:10px 12px;background:var(--accent);color:#fff}
-.sums .tot:not(.r){border-radius:6px 0 0 6px}
-.sums .tot.r{border-radius:0 6px 6px 0;margin-left:-17px;padding-left:13px}`
-    : ""
-}
-${
-  compact
-    ? `.page{padding:30px 36px 28px;font-size:12px}
-.ph{margin-bottom:18px;align-items:center}
-h1{font-size:1.125rem}
-td{padding:6px}
-.parties{margin-bottom:16px}
-.brand-compact{display:flex;gap:10px;align-items:center}
-.brand-compact .mark,.brand-compact .icon{margin:0;width:34px;height:34px;border-radius:8px;object-fit:contain}`
-    : ""
-}
-${LAYOUT_CSS[layout] ?? ""}
-/* The mock's phone rules, at its 760px breakpoint (see PhoneRules). */
-${phoneRules === "always" ? phone : phoneRules === "viewport" ? `@media (max-width:760px){\n${phone}\n}` : ""}
-@media print{.page{max-width:none}}`;
 }
 
 /** The brand block: the full logo (or a letter mark) with the seller's legal name, address and billing email. */
@@ -463,7 +306,7 @@ function dueBand(view: InvoiceView): string {
   const total = `${e(view.currency)} ${formatAmount(view.totalMinor, view.currency)}`;
   const label = view.kind === "credit_note" ? "Total credit" : `Amount due by ${formatDate(view.dueDate)}`;
   const which = view.kind === "credit_note" ? "Credit note" : "Invoice";
-  return `<div class="due"><div><div class="lbl">${label}</div><strong>${total}</strong></div><span class="muted">${which}${view.number ? ` ${e(view.number)}` : ""}</span></div>`;
+  return `<div class="due-band"><div><div class="lbl">${label}</div><strong>${total}</strong></div><span class="muted">${which}${view.number ? ` ${e(view.number)}` : ""}</span></div>`;
 }
 
 /** Notes, seal and approver, footer: the same closing parts, in the same order, on every layout. */
@@ -499,10 +342,10 @@ function stackedBody(view: InvoiceView, title: string, watermark: string | null,
 
 /** Sidebar: seller, customer and how to pay in the tinted side column; the title, lines and totals beside it. */
 function sidebarBody(view: InvoiceView, title: string, watermark: string | null, money: Money): string {
-  return `<aside class="side">${brandBlock(view)}
+  return `<aside class="sidecol">${brandBlock(view)}
 ${partiesBlock(view)}
 ${payBlock(view)}</aside>
-<div class="mainc">${watermark ? `<div class="watermark">${watermark}</div>` : ""}
+<div class="maincol">${watermark ? `<div class="watermark">${watermark}</div>` : ""}
 <div class="ph"><h1>${e(title)}</h1>${metaBlock(view)}</div>
 ${linesTable(view, money)}
 ${sumsBlock(view)}

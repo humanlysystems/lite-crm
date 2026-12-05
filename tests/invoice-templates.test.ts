@@ -1,5 +1,6 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { paperStyle, scopePaperCss } from "../src/invoices/paper-css";
 import { type InvoiceView, renderInvoiceHtml } from "../src/invoices/render";
 import { sampleInvoiceView } from "../src/invoices/sample";
 import { TEMPLATE_LAYOUTS, TEMPLATE_OPTIONS_DEFAULT, type TemplateLayout } from "../src/invoices/templates";
@@ -41,7 +42,7 @@ describe("the ten paper layouts", () => {
 
   it("keeps Standard as it was: no band, side column or centred head", () => {
     const html = renderInvoiceHtml(view("standard"));
-    expect(html).not.toContain('class="due"');
+    expect(html).not.toContain('class="due-band"');
     expect(html).not.toContain('class="side"');
     expect(html).not.toContain('class="seller-line"');
     expect(html).toContain('<div class="ph"><div><div class="mark">A</div><div class="brand-text"><b>Acme Labs FZ-LLC</b>');
@@ -78,17 +79,17 @@ describe("the ten paper layouts", () => {
 
   it("Sidebar puts the seller, customer and payment in the side column and the lines beside it", () => {
     const html = renderInvoiceHtml(view("sidebar", { status: "draft", number: null, seal: null, sealPending: true }));
-    const side = between(html, '<aside class="side">', "</aside>");
+    const side = between(html, '<aside class="sidecol">', "</aside>");
     expect(side).toContain("Acme Labs FZ-LLC");
     expect(side).toContain("Bill to");
     expect(side).toContain("Pay by bank transfer");
     expect(side).not.toContain("<table>");
-    const main = between(html, '<div class="mainc">', "</main>");
+    const main = between(html, '<div class="maincol">', "</main>");
     expect(main).toContain('<div class="watermark">Draft. Not sent yet.</div>');
     expect(main).toContain("<table>");
     expect(main).toContain('<span class="seal-slot">Seal</span>');
     // The customer's own page stacks the column on a phone; the PDF never does.
-    expect(html).toMatch(/@media \(max-width:760px\)\{[^}]*\.page\{padding:28px 20px\}[\s\S]*\.page\{flex-direction:column;padding:0\}/);
+    expect(html).toMatch(/@media \(max-width:760px\)\{[^}]*\.page\{padding:28px 20px\}[\s\S]*\.page\{flex-direction:column;padding:0;min-height:0\}/);
     expect(renderInvoiceHtml(view("sidebar"), { phoneRules: "never" })).not.toContain("flex-direction:column;padding:0");
   });
 
@@ -102,12 +103,12 @@ describe("the ten paper layouts", () => {
 
   it("Amount first shows the total and due date in a band under the head; a credit note says what it is", () => {
     const html = renderInvoiceHtml(view("due"));
-    const band = between(html, '<div class="due">', '<div class="parties">');
+    const band = between(html, '<div class="due-band">', '<div class="parties">');
     expect(band).toContain("Amount due by 4 Jan 2027");
     expect(band).toContain("<strong>AED 27,300.00</strong>");
     expect(band).toContain("Invoice 2026-0042");
     const credit = renderInvoiceHtml(view("due", { kind: "credit_note", number: "CN-0001", creditsNumber: "2026-0042" }));
-    expect(between(credit, '<div class="due">', '<div class="parties">')).toContain("Total credit");
+    expect(between(credit, '<div class="due-band">', '<div class="parties">')).toContain("Total credit");
     expect(credit).toContain("Credit note CN-0001");
     expect(credit).not.toContain("Amount due by");
     expect(credit).not.toContain("Pay by bank transfer");
@@ -126,6 +127,47 @@ describe("the ten paper layouts", () => {
       expect(html, layout).not.toContain("<img src=x>");
       expect(html, layout).not.toContain("<b>x</b>");
     }
+  });
+});
+
+describe("the paper rules the draft editor uses", () => {
+  // web/src/screens/invoices/InvoicePaper.tsx draws a draft with these, scoped to its .invoice-sheet element.
+  const scoped = (layout: TemplateLayout) => scopePaperCss(paperStyle(layout, "#2F86FF", "", "viewport"), ".invoice-sheet");
+
+  it("are the server's own rules for the picked layout, every one under the editor's element", () => {
+    const ledger = scoped("ledger");
+    expect(ledger).toContain(".invoice-sheet tbody tr:nth-child(even) td{background:#F8F9FB}");
+    expect(ledger).toContain('.invoice-sheet td.r,.invoice-sheet .sums .r,.invoice-sheet .meta b{font-family:"IBM Plex Mono"');
+    expect(ledger).toContain(".invoice-sheet{color-scheme:light only;--accent:#2F86FF");
+    expect(scoped("standard")).not.toContain("#F3F5F8");
+    for (const layout of TEMPLATE_LAYOUTS) {
+      const css = scoped(layout);
+      // Nothing reaches the app around the editor: no font faces, no html/body or print rules, no bare selector.
+      expect(css, layout).not.toContain("@font-face");
+      expect(css, layout).not.toContain("html,body");
+      expect(css, layout).not.toContain("@media print");
+      const preludes = [...css.matchAll(/(?:^|\n)([^{}\n@][^{}]*)\{/g)].map((m) => m[1]!.trim());
+      expect(preludes.length, layout).toBeGreaterThan(20);
+      for (const prelude of preludes) for (const selector of prelude.split(",")) expect(selector.trim(), `${layout}: ${prelude}`).toMatch(/^\.invoice-sheet\b/);
+    }
+  });
+
+  it("keep the phone rules at the 760px window width", () => {
+    expect(scoped("sidebar")).toMatch(/@media \(max-width:760px\)\{\n[\s\S]*\.invoice-sheet \.page\{flex-direction:column;padding:0;min-height:0\}/);
+  });
+});
+
+describe("light title and full-height side column", () => {
+  it("Executive's title is the self-hosted light 300", () => {
+    const html = renderInvoiceHtml(view("executive"));
+    expect(html).toContain("h1{font-weight:300;");
+    expect(html).toContain('font-weight:300;src:url("/fonts/ibm-plex-sans-latin-300-normal.woff2")');
+  });
+
+  it("Sidebar's column runs the sheet's full height on screen and every printed page", () => {
+    const html = renderInvoiceHtml(view("sidebar"), { phoneRules: "never" });
+    expect(html).toContain(".page{padding:0;display:flex;align-items:stretch;min-height:1018px}");
+    expect(html).toContain('@media print{.page{min-height:0}.sidecol{background:none;position:relative}.page::before{content:"";position:fixed;top:0;bottom:0;left:0;width:220px;background:#F3F5F8}}');
   });
 });
 

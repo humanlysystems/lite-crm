@@ -15,10 +15,12 @@ export class PdfError extends Error {}
  * origin to fetch /fonts/ from; inlining also means the browser makes no network call at all. If the assets
  * aren't reachable (tests), the PDF falls back to the system sans-serif rather than failing.
  */
-export async function embeddedFontCss(env: Env, options: { withMono?: boolean } = {}): Promise<string | undefined> {
-  // Mono only when the page draws it (the invoice Ledger layout's figures), so other PDFs stay as small as before.
+export async function embeddedFontCss(env: Env, options: { withMono?: boolean; withLight?: boolean } = {}): Promise<string | undefined> {
+  // Mono and the light 300 only when the page draws them (the invoice Ledger layout's figures, the Executive
+  // layout's title), so other PDFs stay as small as before.
+  const sansWeights = options.withLight ? [300, ...FONT_WEIGHTS] : FONT_WEIGHTS;
   const wanted = [
-    ...FONT_WEIGHTS.map((weight) => ({ family: "IBM Plex Sans", file: "ibm-plex-sans", weight })),
+    ...sansWeights.map((weight) => ({ family: "IBM Plex Sans", file: "ibm-plex-sans", weight })),
     ...(options.withMono ? MONO_WEIGHTS.map((weight) => ({ family: "IBM Plex Mono", file: "ibm-plex-mono", weight })) : []),
   ];
   try {
