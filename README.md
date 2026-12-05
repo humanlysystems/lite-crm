@@ -70,6 +70,7 @@ The deploy sets these. To change one by hand, edit `deploy.production.env` and d
 | `TURNSTILE_SITE_KEY` | Site key of the managed [Turnstile](https://developers.cloudflare.com/turnstile/) widget for the host | variable |
 | `SECURITY_EMAIL` | Where security reports go. Shown on `/security` and in `/.well-known/security.txt` | variable |
 | `ROUTE` | The custom domain, when Lite CRM isn't on workers.dev. workers.dev is then off, so the CRM has one address | variable |
+| `OBSERVABILITY` | `on` or `off`: Workers Logs and traces. Billed per event past the included amount, so off suits a busy install. The deploy asks; unset deploys off when it can't ask | deploy setting |
 | `TURNSTILE_SECRET` | That widget's secret | secret |
 | `AUTH_SECRET` | Random 32 bytes. Signs sessions and seals webhook secrets | secret |
 

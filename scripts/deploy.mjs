@@ -133,7 +133,7 @@ function savedEnvValue(target, key) {
 /** Settings from the environment, then deploy.<target>.env; null when something needed is missing. */
 function savedSettings(target) {
   const file = readEnvFile(`deploy.${target}.env`);
-  const env = Object.fromEntries(["APP_ORIGIN", "MAIL_FROM", "TURNSTILE_SITE_KEY", "SECURITY_EMAIL", "ROUTE"].map((k) => [k, process.env[k] ?? file[k]]));
+  const env = Object.fromEntries(["APP_ORIGIN", "MAIL_FROM", "TURNSTILE_SITE_KEY", "SECURITY_EMAIL", "ROUTE", "OBSERVABILITY"].map((k) => [k, process.env[k] ?? file[k]]));
   try {
     return deploySettings(target, env);
   } catch {
@@ -227,6 +227,7 @@ async function interview(target, accountId) {
       savedEnvValue(target, "SECURITY_EMAIL") || adminEmail,
     )
   ).toLowerCase();
+  const observability = await askObservability();
   const hostname = new URL(placement.origin).hostname;
   const turnstile = await turnstileFor(accountId, hostname);
 
@@ -234,19 +235,52 @@ async function interview(target, accountId) {
   const current = existsSync(envFile) ? readFileSync(envFile, "utf8") : "";
   writeFileSync(
     envFile,
-    updateEnvFile(current, { APP_ORIGIN: placement.origin, MAIL_FROM: mailFrom, TURNSTILE_SITE_KEY: turnstile.siteKey, SECURITY_EMAIL: securityEmail, ROUTE: placement.route ?? "" }),
+    updateEnvFile(current, {
+      APP_ORIGIN: placement.origin,
+      MAIL_FROM: mailFrom,
+      TURNSTILE_SITE_KEY: turnstile.siteKey,
+      SECURITY_EMAIL: securityEmail,
+      ROUTE: placement.route ?? "",
+      OBSERVABILITY: observability ? "on" : "off",
+    }),
   );
   writeFileSync(".admin-email", `${adminEmail}\n`);
   ok(`Saved your answers in ${envFile} and .admin-email (both untracked).`);
 
   enableEmailSending(mailDomain);
-  return { settings: deploySettings(target, { APP_ORIGIN: placement.origin, MAIL_FROM: mailFrom, TURNSTILE_SITE_KEY: turnstile.siteKey, SECURITY_EMAIL: securityEmail, ROUTE: placement.route ?? undefined }), turnstileSecret: turnstile.secret, adminEmail };
+  const settings = deploySettings(target, {
+    APP_ORIGIN: placement.origin,
+    MAIL_FROM: mailFrom,
+    TURNSTILE_SITE_KEY: turnstile.siteKey,
+    SECURITY_EMAIL: securityEmail,
+    ROUTE: placement.route ?? undefined,
+    OBSERVABILITY: observability ? "on" : "off",
+  });
+  return { settings, turnstileSecret: turnstile.secret, adminEmail };
+}
+
+/** Workers Logs and traces: off unless chosen, since each logged request counts toward a per-event bill. */
+async function askObservability() {
+  console.log("\n    Workers Logs and traces keep each request's logs for debugging in the Cloudflare dashboard.");
+  console.log("    They are billed per event past the included amount, which adds up when the CRM is busy.");
+  return confirm("Turn on Workers Logs and traces?");
+}
+
+/** An env file from before the question: ask once and save the answer; without a terminal, deploy with them off. */
+async function observabilityForOlderEnvFile(target) {
+  if (!canAsk()) return false;
+  const on = await askObservability();
+  const envFile = `deploy.${target}.env`;
+  writeFileSync(envFile, updateEnvFile(readFileSync(envFile, "utf8"), { OBSERVABILITY: on ? "on" : "off" }));
+  return on;
 }
 
 async function settingsFor(target, accountId, reconfigure) {
   const saved = reconfigure ? null : savedSettings(target);
   if (saved) {
     ok(`Using deploy.${target}.env: ${saved.origin}.`);
+    if (saved.observability === null) saved.observability = await observabilityForOlderEnvFile(target);
+    ok(`Workers Logs and traces: ${saved.observability ? "on" : "off"} (OBSERVABILITY in deploy.${target}.env).`);
     return { settings: saved, turnstileSecret: null, adminEmail: savedAdminEmail() };
   }
   if (!canAsk()) throw new Error(`deploy.${target}.env is missing or incomplete, and there is no terminal to ask in. Copy deploy.env.example and fill it in.`);
