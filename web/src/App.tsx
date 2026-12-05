@@ -15,6 +15,7 @@ const SIGNED_OUT_PATHS = new Set(["/sign-in", "/auth/link"]);
 /** The shortest idle limit an Admin can choose (IDLE_MINUTE_CHOICES in src/auth/session-limits.ts). */
 const SHORTEST_IDLE_MS = 15 * 60_000;
 const RECHECK_MS = 5 * 60_000;
+const TICK_MS = 30_000;
 
 export function App() {
   const path = usePath();
@@ -49,13 +50,17 @@ export function App() {
     const idleMs = idleMinutes * 60_000;
     let lastProbeMs = 0;
     const timer = window.setInterval(() => {
+      const now = Date.now();
       const idle = msSinceServerContact();
-      const dueByLimit = idle > idleMs;
-      const dueByRecheck = idle > SHORTEST_IDLE_MS && Date.now() - lastProbeMs > RECHECK_MS;
+      if (idle <= SHORTEST_IDLE_MS) return;
+      // Once when the tab crosses the limit it knows, then every few minutes while it stays idle.
+      const crossedLimitAt = now - (idle - idleMs);
+      const dueByLimit = idle > idleMs && lastProbeMs < crossedLimitAt;
+      const dueByRecheck = now - lastProbeMs >= RECHECK_MS - TICK_MS / 2;
       if (!dueByLimit && !dueByRecheck) return;
-      lastProbeMs = Date.now();
+      lastProbeMs = now;
       void probeSession();
-    }, 30_000);
+    }, TICK_MS);
     return () => window.clearInterval(timer);
   }, [idleMinutes]);
 

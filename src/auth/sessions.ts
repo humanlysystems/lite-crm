@@ -55,7 +55,7 @@ export async function readSession(db: D1Database, raw: string, opts: { touch?: b
     .bind(now, hash, REQUIRE_PASSKEY_ADMINS_KEY, REQUIRE_PASSKEY_EVERYONE_KEY)
     .first<SessionUser & { session_created_at: string; passkey_count: number; require_admins: string | null; require_everyone: string | null }>();
   if (!row) {
-    await revokeIfPastLimits(db, hash, now);
+    await revokeRefused(db, hash, now);
     return null;
   }
   if (opts.touch !== false) {
@@ -65,7 +65,7 @@ export async function readSession(db: D1Database, raw: string, opts: { touch?: b
       .bind(now, hash)
       .run();
     if (!touched.meta.changes) {
-      await revokeIfPastLimits(db, hash, now);
+      await revokeRefused(db, hash, now);
       return null;
     }
   }
@@ -75,17 +75,12 @@ export async function readSession(db: D1Database, raw: string, opts: { touch?: b
 }
 
 /**
- * A session that has run past a limit is revoked, not just refused: otherwise an Admin raising the limit later
- * would bring it back to life.
+ * A refused session is revoked whatever the reason (past a limit, expired, user deactivated): otherwise an Admin
+ * raising a limit later, even a moment after the refusal, would bring it back to life. A refused session never
+ * becomes valid again; the person signs in anew.
  */
-async function revokeIfPastLimits(db: D1Database, hash: string, now: string): Promise<void> {
-  await db
-    .prepare(
-      `UPDATE sessions AS s SET revoked_at = ?1
-        WHERE s.id_hash = ?2 AND s.revoked_at IS NULL AND (s.last_seen_at <= ${idleCutoffSql("?1")} OR s.created_at <= ${maxCutoffSql("?1")})`,
-    )
-    .bind(now, hash)
-    .run();
+async function revokeRefused(db: D1Database, hash: string, now: string): Promise<void> {
+  await db.prepare("UPDATE sessions SET revoked_at = ?1 WHERE id_hash = ?2 AND revoked_at IS NULL").bind(now, hash).run();
 }
 
 export function revokeSessionStatement(db: D1Database, hash: string): D1PreparedStatement {
