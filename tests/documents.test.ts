@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { remindDocument } from "../src/documents/flow";
+import { loadDocument } from "../src/documents/repo";
 import { handleSchedule } from "../src/jobs/queue";
 import { sha256Hex } from "../src/lib/crypto";
 import { ORIGIN, type SentEmail, json, seedUser, sessionAs, signIn } from "./helpers";
@@ -329,6 +331,60 @@ describe("the route and the signer", () => {
     expect((await form(s.env, `/s/${b}/verify`, { code: codeB })).location).toBe(`/s/${b}?m=code_expired`);
     // Unknown links are a plain 404.
     expect((await app.request(`/s/${"f".repeat(64)}`, {}, s.env)).status).toBe(404);
+  });
+
+  it("15 wrong codes across resends lock the link until the sender sends it again", async () => {
+    const s = await sessionAs("sales");
+    htmlDependentBrowser(s);
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const t = await template(s, s.cookie, "One signer.");
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    doc = await saveDraft(s, s.cookie, doc, { route: [{ role: "sign", step: 1, userId: null, email: "c@globex.example", name: "C" }] });
+    await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version });
+    await runJobs(s.env, s.jobs);
+    const link = linkIn(mailTo(s, "c@globex.example")[0]);
+    const recipient = (await s.env.DB.prepare("SELECT id FROM route_recipients WHERE email = 'c@globex.example' AND subject_id = ?").bind(doc.id).first<{ id: string }>())!;
+    // Each new code needs the one-minute resend gap to have passed; move the last code back instead of waiting.
+    const allowResend = () => s.env.DB.prepare("UPDATE signer_codes SET created_at = '2000-01-01T00:00:00.000Z' WHERE recipient_id = ?").bind(recipient.id).run();
+    const wrongFor = (code: string) => (code === "000000" ? "111111" : "000000");
+
+    // Three codes, five wrong tries each: the per-code cap never trips the lock alone, the running total does.
+    for (let round = 0; round < 3; round++) {
+      if (round > 0) await allowResend();
+      expect((await form(s.env, `/s/${link}/code`, {})).location).toBe(`/s/${link}?m=sent`);
+      const code = codeIn(mailTo(s, "c@globex.example").at(-1));
+      for (let i = 0; i < 5; i++) expect((await form(s.env, `/s/${link}/verify`, { code: wrongFor(code) })).location).toBe(`/s/${link}?m=wrong_code`);
+    }
+
+    // Locked: no new code, and the code endpoint refuses even a fresh one.
+    await allowResend();
+    expect((await form(s.env, `/s/${link}/code`, {})).location).toBe(`/s/${link}?m=too_many_codes`);
+    expect((await form(s.env, `/s/${link}/verify`, { code: "123456" })).location).toBe(`/s/${link}?m=too_many_codes`);
+    expect(await page(s.env, `/s/${link}?m=too_many_codes`)).toContain("Too many wrong codes. Ask the sender to send the document again.");
+
+    // The sender sends it again (Remind): the same link works once more.
+    expect((await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/remind`)).status).toBe(200);
+    expect((await form(s.env, `/s/${link}/code`, {})).location).toBe(`/s/${link}?m=sent`);
+    const fresh = codeIn(mailTo(s, "c@globex.example").at(-1));
+    expect((await form(s.env, `/s/${link}/verify`, { code: fresh })).location).toBe(`/s/${link}`);
+  });
+
+  it("the scheduled reminder does not unlock a locked link", async () => {
+    const s = await sessionAs("sales");
+    htmlDependentBrowser(s);
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const t = await template(s, s.cookie, "One signer.");
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    doc = await saveDraft(s, s.cookie, doc, { route: [{ role: "sign", step: 1, userId: null, email: "d@globex.example", name: "D" }] });
+    await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version });
+    await runJobs(s.env, s.jobs);
+    const link = linkIn(mailTo(s, "d@globex.example")[0]);
+    await form(s.env, `/s/${link}/code`, {});
+    const recipient = (await s.env.DB.prepare("SELECT id FROM route_recipients WHERE email = 'd@globex.example' AND subject_id = ?").bind(doc.id).first<{ id: string }>())!;
+    await s.env.DB.prepare("UPDATE signer_codes SET failed_total = 15, created_at = '2000-01-01T00:00:00.000Z' WHERE recipient_id = ?").bind(recipient.id).run();
+
+    await remindDocument(s.env, await loadDocument(s.env.DB, doc.id), null);
+    expect((await form(s.env, `/s/${link}/code`, {})).location).toBe(`/s/${link}?m=too_many_codes`);
   });
 
   it("a decline stops the route; a return sends it back to draft and a new send starts over", async () => {

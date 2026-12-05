@@ -189,8 +189,13 @@ async function appendResubmission(db: D1Database, leadId: string, input: NewLead
 }
 
 /** Design §3 rule 3: a live company whose domain is the lead's email domain, unless it's a free-mail domain. */
-export async function suggestedCompanyFor(db: D1Database, email: string | null): Promise<{ id: string; name: string } | null> {
+/** `ownerScope` limits the suggestion to companies the reader may open (null: any company). */
+export async function suggestedCompanyFor(db: D1Database, email: string | null, ownerScope: string | null = null): Promise<{ id: string; name: string } | null> {
   const domain = emailDomain(email);
   if (!domain || isFreeMailDomain(domain)) return null;
-  return db.prepare("SELECT id, name FROM companies WHERE domain = ? AND archived_at IS NULL").bind(domain).first<{ id: string; name: string }>();
+  const scoped = ownerScope ? " AND owner_id = ?" : "";
+  return db
+    .prepare(`SELECT id, name FROM companies WHERE domain = ? AND archived_at IS NULL${scoped}`)
+    .bind(domain, ...(ownerScope ? [ownerScope] : []))
+    .first<{ id: string; name: string }>();
 }

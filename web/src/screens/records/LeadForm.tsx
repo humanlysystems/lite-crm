@@ -9,7 +9,11 @@ interface LeadFormProps {
   /** Absent: create a new lead. Present: edit this one. */
   lead?: Lead;
   onClose: () => void;
-  onSaved: (result: { lead: Lead; deduped?: boolean }) => void;
+  /**
+   * `lead` is absent only when a new lead was deduped into another rep's lead that this person can't see
+   * ("Sales see only their own records"): the server confirms the merge but doesn't return that lead.
+   */
+  onSaved: (result: { lead?: Lead; deduped?: boolean }) => void;
 }
 
 const blank = { name: "", email: "", phone: "", companyName: "", title: "", message: "" };
@@ -33,7 +37,7 @@ export function LeadForm({ open, lead, onClose, onSaved }: LeadFormProps) {
     try {
       const result = lead
         ? await api<{ lead: Lead }>("PATCH", `/api/leads/${lead.id}`, { ...form, version: lead.version })
-        : await api<{ lead: Lead; deduped: boolean }>("POST", "/api/leads", form);
+        : await api<{ lead?: Lead; deduped: boolean }>("POST", "/api/leads", form);
       if (!lead) setForm(blank);
       onSaved(result);
     } catch (e) {

@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
+import { requireRecentSignIn } from "../auth/recent-sign-in";
 import { requireRole, requireUser } from "../auth/require-user";
 import { notFound, text } from "../crm/common";
 import { assertActiveOwner } from "../crm/owners";
@@ -26,10 +27,13 @@ const OwnerId = z.string().max(64).nullable();
 
 const SiteBody = z.object({ name: text(120).min(1), allowedOrigins: Origins, turnstile: z.boolean() });
 const SitePatch = SiteBody.partial();
+// The visitor's browser is sent here after submitting; javascript:, data: and other schemes would run or
+// show content on our origin's say-so, so only web URLs are accepted.
+const RedirectUrl = z.union([z.literal(""), z.url({ protocol: /^https?$/ }).max(1000)]);
 const FormBody = z.object({
   siteId: z.string().max(64),
   name: text(120).min(1),
-  redirectUrl: z.union([z.literal(""), z.url().max(1000)]).default(""),
+  redirectUrl: RedirectUrl.default(""),
   fieldMapping: Mapping.default({}),
   defaultOwnerId: OwnerId.default(null),
 });
@@ -269,7 +273,8 @@ export const intakeAdminRoutes = new Hono<AppEnv>()
     });
   })
 
-  .post("/api-keys", async (c) => {
+  // A new key reaches outside the app and outlives every session, so it needs a fresh sign-in.
+  .post("/api-keys", requireRecentSignIn(), async (c) => {
     const body = await parseJson(c, KeyBody);
     await assertActiveOwner(c.env.DB, body.defaultOwnerId);
     const actor = c.get("user");
@@ -322,7 +327,8 @@ export const intakeAdminRoutes = new Hono<AppEnv>()
     });
   })
 
-  .post("/hooks", async (c) => {
+  // A hook secret is a standing way to write leads, like an API key, so it needs the same fresh sign-in.
+  .post("/hooks", requireRecentSignIn(), async (c) => {
     const body = await parseJson(c, HookBody);
     await assertActiveOwner(c.env.DB, body.defaultOwnerId);
     const actor = c.get("user");

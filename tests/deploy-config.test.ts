@@ -25,6 +25,12 @@ const BASE = `{
       { "queue": "lite-crm-jobs-dlq", "max_retries": 2 },
     ],
   },
+  "send_email": [{ "name": "EMAIL" }],
+  "ratelimits": [
+    { "name": "AUTH_LIMITER", "namespace_id": "2001", "simple": { "limit": 10, "period": 60 } },
+    { "name": "INTAKE_LIMITER", "namespace_id": "2002", "simple": { "limit": 20, "period": 60 } },
+    { "name": "API_LIMITER", "namespace_id": "2003", "simple": { "limit": 120, "period": 60 } },
+  ],
   "workers_dev": true,
 }`;
 
@@ -91,6 +97,32 @@ describe("deploy config", () => {
     expect(config.queues.consumers[1].queue).toBe("lite-crm-staging-jobs-dlq");
     expect(config.workers_dev).toBe(true);
     expect(config.routes).toBeUndefined();
+  });
+
+  it("lets the EMAIL binding send only from MAIL_FROM", () => {
+    for (const target of ["staging", "production"]) {
+      const config = JSON.parse(stripJsonComments(generateConfig(BASE, target, DB_ID, deploySettings(target, settings))));
+      expect(config.send_email).toEqual([{ name: "EMAIL", allowed_sender_addresses: ["crm@acme.example"] }]);
+    }
+  });
+
+  it("gives staging its own rate limiter namespaces, so it never shares counters with production in one account", () => {
+    const namespaceIds = (target: string) =>
+      JSON.parse(stripJsonComments(generateConfig(BASE, target, DB_ID, deploySettings(target, settings)))).ratelimits.map(
+        (limiter: { name: string; namespace_id: string }) => [limiter.name, limiter.namespace_id],
+      );
+    expect(namespaceIds("production")).toEqual([
+      ["AUTH_LIMITER", "2001"],
+      ["INTAKE_LIMITER", "2002"],
+      ["API_LIMITER", "2003"],
+    ]);
+    expect(namespaceIds("staging")).toEqual([
+      ["AUTH_LIMITER", "2101"],
+      ["INTAKE_LIMITER", "2102"],
+      ["API_LIMITER", "2103"],
+    ]);
+    const nonNumeric = BASE.replace('"namespace_id": "2001"', '"namespace_id": "auth"');
+    expect(() => generateConfig(nonNumeric, "staging", DB_ID, deploySettings("staging", settings))).toThrow(/namespace_id/);
   });
 
   it("puts production on its custom domain and turns workers.dev off", () => {

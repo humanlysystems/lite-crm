@@ -231,7 +231,8 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
           onClose={() => setEditing(false)}
           onSaved={({ lead: saved }) => {
             setEditing(false);
-            onChanged(saved);
+            // Edits always return the lead; only a deduped create can come back without one.
+            if (saved) onChanged(saved);
             void detail.reload();
           }}
         />

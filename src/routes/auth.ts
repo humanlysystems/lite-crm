@@ -1,17 +1,19 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
-import { SIGN_IN_LINK_MINUTES, issueLoginToken, redeemLoginToken } from "../auth/login-tokens";
+import { issueSignInToken, redeemLoginToken } from "../auth/login-tokens";
 import { requireUser } from "../auth/require-user";
 import {
   clearSessionCookie,
   createSession,
+  readSessionCookie,
   revokeAllSessionsStatement,
   revokeSessionStatement,
   setSessionCookie,
 } from "../auth/sessions";
+import { sha256Hex } from "../lib/crypto";
 import { passkeyHint } from "../auth/sign-in-hint";
-import { BotCheckedEmailBody, verifyTurnstile } from "../auth/turnstile";
+import { BotCheckedEmailBody, appHostnames, verifyTurnstile } from "../auth/turnstile";
 import { findActiveUserByEmail, findActiveUserById } from "../auth/users-repo";
 import { assertEnabledCurrency, getCurrencies } from "../crm/currencies";
 import { sendSignInEmail } from "../email/sign-in-email";
@@ -29,7 +31,7 @@ export const authRoutes = new Hono<AppEnv>()
     await enforceLimit(c.env.AUTH_LIMITER, `start:ip:${clientIp(c)}`);
     await enforceLimit(c.env.AUTH_LIMITER, `start:email:${email.toLowerCase()}`);
     // After the limits: they are cheaper and stop floods before any outbound call.
-    await verifyTurnstile(c.env.TURNSTILE_SECRET, turnstileToken, clientIp(c));
+    await verifyTurnstile(c.env.TURNSTILE_SECRET, turnstileToken, clientIp(c), appHostnames(c.env));
     return c.json({ passkey: await passkeyHint(c.env.DB, c.env.AUTH_SECRET, email) });
   })
 
@@ -37,16 +39,16 @@ export const authRoutes = new Hono<AppEnv>()
     const { email, turnstileToken } = await parseJson(c, BotCheckedEmailBody);
     await enforceLimit(c.env.AUTH_LIMITER, `link:ip:${clientIp(c)}`);
     await enforceLimit(c.env.AUTH_LIMITER, `link:email:${email.toLowerCase()}`);
-    await verifyTurnstile(c.env.TURNSTILE_SECRET, turnstileToken, clientIp(c));
+    await verifyTurnstile(c.env.TURNSTILE_SECRET, turnstileToken, clientIp(c), appHostnames(c.env));
     const user = await findActiveUserByEmail(c.env.DB, email);
     if (user) {
-      const rawToken = await issueLoginToken(c.env.DB, user.id, SIGN_IN_LINK_MINUTES);
-      try {
-        await sendSignInEmail(c.env, { to: user.email, rawToken, purpose: "sign_in" });
-      } catch (err) {
+      const rawToken = await issueSignInToken(c.env.DB, user.id);
+      // Sent after the response: awaiting it only for known addresses would let response time reveal who has an account.
+      const sending = sendSignInEmail(c.env, { to: user.email, rawToken, purpose: "sign_in" }).catch((err: unknown) => {
         // Same answer either way, so the response never reveals whether the address exists.
         console.error(JSON.stringify({ level: "error", requestId: c.get("requestId"), message: "sign-in email failed", cause: String(err) }));
-      }
+      });
+      c.executionCtx.waitUntil(sending);
     }
     return c.json({ sent: true }, 202);
   })
@@ -65,10 +67,13 @@ export const authRoutes = new Hono<AppEnv>()
     return c.json({ user });
   })
 
-  .post("/logout", requireUser, async (c) => {
-    await revokeSessionStatement(c.env.DB, c.get("sessionHash")).run();
+  // Not behind requireUser: an expired or revoked session must still get its cookie cleared, or the browser
+  // keeps sending a dead cookie. Revoking by hash is a no-op when the cookie maps to no session.
+  .post("/logout", async (c) => {
+    const raw = readSessionCookie(c);
+    if (raw) await revokeSessionStatement(c.env.DB, await sha256Hex(raw)).run();
     clearSessionCookie(c);
-    return c.json({ ok: true });
+    return c.body(null, 204);
   })
 
   .post("/logout-all", requireUser, async (c) => {

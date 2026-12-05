@@ -7,7 +7,7 @@ import { assertVisible } from "../crm/visibility";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
-import { parseJson } from "../lib/validate";
+import { jsonCapForText, parseJson } from "../lib/validate";
 import type { AppEnv } from "../types";
 
 const ActivityType = z.enum(["note", "task", "call", "meeting", "email"]);
@@ -32,6 +32,9 @@ const CreateBody = z
 const UpdateBody = z
   .object({ done: z.boolean().optional(), subject: text(200).optional(), body: text(10_000).optional() })
   .refine((b) => b.done !== undefined || b.subject !== undefined || b.body !== undefined);
+
+/** A 10k-character body plus a 200-character subject, escaped worst case, is past the default 64 KB cap. */
+const ACTIVITY_JSON_BYTES = jsonCapForText(10_200);
 
 const TABLE_OF = { lead: "leads", contact: "contacts", company: "companies", deal: "deals" } as const;
 
@@ -72,7 +75,7 @@ export const activityRoutes = new Hono<AppEnv>()
   .use("*", requireUser, requireWriter)
 
   .post("/", async (c) => {
-    const body = await parseJson(c, CreateBody);
+    const body = await parseJson(c, CreateBody, ACTIVITY_JSON_BYTES);
     const actor = c.get("user");
     await assertWritableTarget(c.env.DB, body);
     const [targetType, targetId] = targetOf(body);
@@ -108,7 +111,7 @@ export const activityRoutes = new Hono<AppEnv>()
   })
 
   .patch("/:id", async (c) => {
-    const body = await parseJson(c, UpdateBody);
+    const body = await parseJson(c, UpdateBody, ACTIVITY_JSON_BYTES);
     const actor = c.get("user");
     const id = c.req.param("id");
     const row = await c.env.DB.prepare("SELECT id, type, created_by, done_at, lead_id, contact_id, company_id, deal_id FROM activities WHERE id = ? AND archived_at IS NULL")

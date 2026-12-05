@@ -39,6 +39,7 @@
       "migrations_dir": "migrations"
     }
   ],
+  // Deployed configs restrict this binding to MAIL_FROM (allowed_sender_addresses, set by scripts/deploy-config.mjs).
   "send_email": [{ "name": "EMAIL" }],
   // Browser Run renders invoice and document PDFs (quickAction "pdf"). Local dev uses Chrome on this machine.
   "browser": { "binding": "BROWSER" },
@@ -54,6 +55,8 @@
       { "queue": "lite-crm-jobs-dlq", "max_batch_size": 10, "max_retries": 2 }
     ]
   },
+  // Namespace ids are account-wide. These are production's; the staging deploy adds 100 (2101-2103) so the two
+  // never share counters (scripts/deploy-config.mjs).
   "ratelimits": [
     // Sign-in endpoints: 10 requests per minute per key (IP or email).
     { "name": "AUTH_LIMITER", "namespace_id": "2001", "simple": { "limit": 10, "period": 60 } },

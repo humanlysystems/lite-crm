@@ -9,6 +9,7 @@ export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (!session) throw new AppError(401, "signed_out", "Sign in to continue.");
   c.set("user", session.user);
   c.set("sessionHash", session.hash);
+  c.set("sessionCreatedAt", session.createdAt);
   await next();
 };
 

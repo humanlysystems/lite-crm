@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { seedUser, setCompanyName, freshIpHeader, signInLink } from "./support";
+import { seedUser, setCompanyName, freshIpHeader, signInLink, sql } from "./support";
 
 async function signInAsAdmin(page: Page) {
   const user = seedUser("admin", "Ada Admin");
@@ -120,4 +120,19 @@ test("an API key is shown once and can be revoked", async ({ page, request }) =>
   await expect(page.getByText(name)).toHaveCount(0);
   const refused = await request.post("/v1/leads", { headers: { Authorization: `Bearer ${key}` }, data: { name: "Priya" } });
   expect(refused.status()).toBe(401);
+});
+
+test("an old session is asked to sign in again before making an API key", async ({ page }) => {
+  const admin = await signInAsAdmin(page);
+  // Older than the 15-minute fresh-sign-in window; the session itself is still alive.
+  sql(`UPDATE sessions SET created_at = '2000-01-01T00:00:00.000Z' WHERE user_id = '${admin.id}'`);
+  await page.goto("/settings/api-keys");
+  await page.getByRole("button", { name: "New key" }).click();
+  const sheet = page.getByRole("dialog", { name: "New API key" });
+  await sheet.getByLabel("Name").fill(`Partner portal ${tag()}`);
+  await sheet.getByRole("button", { name: "Create key" }).click();
+  await expect(sheet.getByText("For security, sign in again to do this.")).toBeVisible();
+  await sheet.getByRole("button", { name: "Sign in again" }).click();
+  await expect(page).toHaveURL(/\/sign-in$/);
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
 });

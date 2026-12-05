@@ -21,6 +21,7 @@ export interface DeploySettings {
 
 export const DEPLOY_TARGETS: DeployTarget[];
 export const D1_PLACEHOLDER_ID: string;
+export const STAGING_RATE_LIMIT_NAMESPACE_OFFSET: number;
 export function resourceNames(target: string): ResourceNames;
 export function stripJsonComments(text: string): string;
 export function parseEnvFile(text: string): Record<string, string>;

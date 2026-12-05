@@ -8,7 +8,7 @@ import { SKELETONS } from "../documents/skeletons";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
-import { parseJson } from "../lib/validate";
+import { jsonCapForText, parseJson } from "../lib/validate";
 import type { AppEnv } from "../types";
 
 // Document templates (design §8): Admin, Manager and Sales edit; everyone signed in reads. Changing the text
@@ -26,6 +26,9 @@ const OptionsBody = z.object({
     .object({ stageId: z.string().max(64).nullable().optional(), createTask: z.boolean().optional(), offerInvoice: z.boolean().optional() })
     .default({}),
 });
+
+/** Template bodies may be up to 100k characters, well past the default 64 KB JSON cap. */
+const TEMPLATE_JSON_BYTES = jsonCapForText(100_000);
 
 const TemplateBody = z.object({
   name: z.string().trim().min(1).max(120),
@@ -93,7 +96,7 @@ export const docTemplateRoutes = new Hono<AppEnv>()
   .get("/skeletons", (c) => c.json({ skeletons: SKELETONS }))
   .get("/:id", async (c) => c.json({ template: templateJson(await loadTemplate(c.env.DB, c.req.param("id"))) }))
   .post("/", TEMPLATE_EDITORS, async (c) => {
-    const body = await parseJson(c, TemplateBody);
+    const body = await parseJson(c, TemplateBody, TEMPLATE_JSON_BYTES);
     await assertRouteUsers(c.env.DB, body.defaultRoute);
     const actor = c.get("user");
     const id = newId();
@@ -108,7 +111,7 @@ export const docTemplateRoutes = new Hono<AppEnv>()
     return c.json({ template: templateJson(await loadTemplate(c.env.DB, id)) }, 201);
   })
   .put("/:id", TEMPLATE_EDITORS, async (c) => {
-    const body = await parseJson(c, TemplateBody.extend({ version: z.number().int().min(1) }));
+    const body = await parseJson(c, TemplateBody.extend({ version: z.number().int().min(1) }), TEMPLATE_JSON_BYTES);
     await assertRouteUsers(c.env.DB, body.defaultRoute);
     const current = await loadTemplate(c.env.DB, c.req.param("id"));
     if (current.current_version !== body.version) throw new AppError(409, "stale", "This template changed since you opened it. Reload and try again.");

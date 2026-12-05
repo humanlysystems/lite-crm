@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
+import { requireRecentSignIn } from "../auth/recent-sign-in";
 import { requireRole, requireUser } from "../auth/require-user";
 import { notFound } from "../crm/common";
 import { EVENT_TYPES, type WebhookDeliverJob, emitEvent } from "../events";
@@ -88,7 +89,8 @@ export const webhookRoutes = new Hono<AppEnv>()
     });
   })
 
-  .post("/", async (c) => {
+  // A new webhook sends CRM data to any URL, so a stolen session cookie alone must not be enough.
+  .post("/", requireRecentSignIn(), async (c) => {
     const body = await parseJson(c, WebhookBody);
     const url = checkedUrl(body.url, c.env.APP_ORIGIN);
     const actor = c.get("user");
@@ -105,7 +107,9 @@ export const webhookRoutes = new Hono<AppEnv>()
     return c.json({ webhook: { id, url, events, secret } }, 201);
   })
 
-  .patch("/:id", async (c) => {
+  // Same guard as creating one: pointing an existing webhook at a new URL from a stolen session would leak
+  // every event just as well, and would survive "Sign out everywhere".
+  .patch("/:id", requireRecentSignIn(), async (c) => {
     const body = await parseJson(c, WebhookPatch);
     const current = await loadWebhook(c.env.DB, c.req.param("id"));
     const url = body.url === undefined ? current.url : checkedUrl(body.url, c.env.APP_ORIGIN);

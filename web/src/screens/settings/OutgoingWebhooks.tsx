@@ -1,4 +1,5 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { ErrorNote } from "../../components/ErrorNote";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
@@ -175,11 +176,7 @@ function NewWebhookSheet({ open, onClose, onCreated }: { open: boolean; onClose:
             <input type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://hooks.example.com/crm" required autoFocus />
           </label>
           <EventChoices value={events} onChange={setEvents} />
-          {error && (
-            <p className="err" role="alert">
-              {error}
-            </p>
-          )}
+          <ErrorNote message={error} />
           <div className="dlg-actions">
             <button className="btn" type="button" onClick={onClose}>
               Cancel

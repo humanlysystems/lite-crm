@@ -5,20 +5,22 @@ import {
   verifyRegistrationResponse,
 } from "@simplewebauthn/server";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
 import { consumeChallenge, storeChallenge } from "../auth/challenges";
+import { requireRecentSignIn } from "../auth/recent-sign-in";
 import { requireUser } from "../auth/require-user";
 import { createSession, setSessionCookie } from "../auth/sessions";
-import { BotCheckedEmailBody, verifyTurnstile } from "../auth/turnstile";
+import { BotCheckedEmailBody, appHostnames, verifyTurnstile } from "../auth/turnstile";
 import { findActiveUserByEmail, findActiveUserById } from "../auth/users-repo";
-import { base64url, hmacSha256Hex } from "../lib/crypto";
+import { type PasskeyChange, sendPasskeyChangeEmail } from "../email/passkey-change-email";
+import { base64url, hmacWithAuthSecret, requireAuthSecret } from "../lib/crypto";
 import { AppError } from "../lib/errors";
 import { clientIp, enforceLimit } from "../lib/rate-limit";
 import { nowIso } from "../lib/time";
 import { parseJson } from "../lib/validate";
-import type { AppEnv } from "../types";
+import type { AppEnv, SessionUser } from "../types";
 
 const isObject = (v: unknown) => typeof v === "object" && v !== null;
 const VerifyAuthBody = z.object({ challengeId: z.string().max(40), response: z.custom<AuthenticationResponseJSON>(isObject) });
@@ -47,10 +49,30 @@ async function descriptors(db: D1Database, userId: string) {
 }
 
 // Stable fake credential id for emails with no passkeys, so the options look the same as a real user's.
-async function fakeCredentialId(secret: string, email: string): Promise<string> {
-  const hex = await hmacSha256Hex(secret, `fake-credential:${email.trim().toLowerCase()}`);
+// 32 bytes (the HMAC's length) sits in the usual range of platform-authenticator credential ids.
+async function fakeCredentialId(authSecret: string, email: string): Promise<string> {
+  const hex = await hmacWithAuthSecret(authSecret, `fake-credential:${email.trim().toLowerCase()}`);
   const bytes = new Uint8Array(hex.match(/../g)!.map((h) => parseInt(h, 16)));
   return base64url(bytes);
+}
+
+// Real descriptors carry the transports stored at registration; a descriptor without any would mark the fake.
+// These are what a phone or laptop passkey usually reports.
+const FAKE_CREDENTIAL_TRANSPORTS = ["internal", "hybrid"];
+
+async function fakeDescriptor(secret: string, email: string): Promise<{ id: string; transports: string[] }> {
+  return { id: await fakeCredentialId(secret, email), transports: FAKE_CREDENTIAL_TRANSPORTS };
+}
+
+/**
+ * Emails the account owner about an added or removed passkey after the response is sent. A failed email is
+ * logged, never surfaced: the change itself is already saved and audited.
+ */
+function notifyPasskeyChangeInBackground(c: Context<AppEnv>, user: SessionUser, change: PasskeyChange, passkeyName: string): void {
+  const sending = sendPasskeyChangeEmail(c.env, { to: user.email, change, passkeyName, at: new Date() }).catch((err: unknown) => {
+    console.error(JSON.stringify({ level: "error", requestId: c.get("requestId"), message: "passkey change email failed", cause: String(err) }));
+  });
+  c.executionCtx.waitUntil(sending);
 }
 
 /** Public: sign in with a passkey. */
@@ -58,10 +80,12 @@ export const passkeySignInRoutes = new Hono<AppEnv>()
   .post("/options", async (c) => {
     const { email, turnstileToken } = await parseJson(c, BotCheckedEmailBody);
     await enforceLimit(c.env.AUTH_LIMITER, `pk-options:ip:${clientIp(c)}`);
-    await verifyTurnstile(c.env.TURNSTILE_SECRET, turnstileToken, clientIp(c));
+    await verifyTurnstile(c.env.TURNSTILE_SECRET, turnstileToken, clientIp(c), appHostnames(c.env));
+    // Checked for every email, not just the decoy branch: a 500 for unknown emails only would reveal accounts.
+    requireAuthSecret(c.env.AUTH_SECRET);
     const user = await findActiveUserByEmail(c.env.DB, email);
     const real = user ? await descriptors(c.env.DB, user.id) : [];
-    const allowCredentials = real.length > 0 ? real : [{ id: await fakeCredentialId(c.env.AUTH_SECRET, email) }];
+    const allowCredentials = real.length > 0 ? real : [await fakeDescriptor(c.env.AUTH_SECRET, email)];
     const options = await generateAuthenticationOptions({ rpID: c.env.RP_ID, allowCredentials, userVerification: "preferred" });
     const challengeId = await storeChallenge(c.env.DB, options.challenge, user?.id ?? null, "authenticate");
     return c.json({ challengeId, options });
@@ -115,7 +139,9 @@ export const passkeyManageRoutes = new Hono<AppEnv>()
     return c.json({ passkeys: results });
   })
 
-  .post("/register/options", async (c) => {
+  // Adding a passkey needs a fresh sign-in: one added from a stolen session would outlive "Sign out everywhere".
+  // The "Add a passkey?" offer right after sign-in is well inside the window.
+  .post("/register/options", requireRecentSignIn(), async (c) => {
     const user = c.get("user");
     const options = await generateRegistrationOptions({
       rpName: c.env.APP_NAME,
@@ -133,7 +159,7 @@ export const passkeyManageRoutes = new Hono<AppEnv>()
     return c.json({ challengeId, options });
   })
 
-  .post("/register/verify", async (c) => {
+  .post("/register/verify", requireRecentSignIn(), async (c) => {
     const user = c.get("user");
     const { challengeId, response, name } = await parseJson(c, VerifyRegisterBody);
     const challenge = await consumeChallenge(c.env.DB, challengeId, "register");
@@ -158,6 +184,7 @@ export const passkeyManageRoutes = new Hono<AppEnv>()
       ),
       auditStatement(c.env.DB, { actorId: user.id, action: "passkey.added", objectType: "passkey", objectId: credential.id }),
     ]);
+    notifyPasskeyChangeInBackground(c, user, "added", name);
     return c.json({ passkey: { id: credential.id, name } }, 201);
   })
 
@@ -173,10 +200,13 @@ export const passkeyManageRoutes = new Hono<AppEnv>()
   .delete("/:id", async (c) => {
     const user = c.get("user");
     const id = c.req.param("id");
-    const [del] = await c.env.DB.batch([
-      c.env.DB.prepare("DELETE FROM passkeys WHERE id = ? AND user_id = ?").bind(id, user.id),
+    const [del] = await c.env.DB.batch<{ name: string }>([
+      // RETURNING name: the notice email says which passkey went.
+      c.env.DB.prepare("DELETE FROM passkeys WHERE id = ? AND user_id = ? RETURNING name").bind(id, user.id),
       auditStatement(c.env.DB, { actorId: user.id, action: "passkey.removed", objectType: "passkey", objectId: id }),
     ]);
-    if (del!.meta.changes === 0) throw new AppError(404, "not_found", "Not found.");
+    const removedPasskey = del!.results[0];
+    if (!removedPasskey) throw new AppError(404, "not_found", "Not found.");
+    notifyPasskeyChangeInBackground(c, user, "removed", removedPasskey.name);
     return c.json({ ok: true });
   });

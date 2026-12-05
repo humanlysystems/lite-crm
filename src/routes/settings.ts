@@ -6,7 +6,7 @@ import { CURRENCIES_KEY, getCurrencies } from "../crm/currencies";
 import { isCurrencyCode } from "../crm/money";
 import { EMAIL_INTAKE_KEY, getEmailIntake } from "../intake/email-settings";
 import { AppError } from "../lib/errors";
-import { parseJson } from "../lib/validate";
+import { jsonCapForText, parseJson } from "../lib/validate";
 import { OWN_RECORDS_KEY } from "../crm/visibility";
 import { LEGAL_TEXT_KEY } from "../legal/pages";
 import { COMPANY_NAME_KEY, TIME_ZONE_KEY, getSetting, getTimeZone, isTimeZone, putSettingStatement } from "../settings-repo";
@@ -27,6 +27,8 @@ const GeneralBody = z.object({
   ownRecordsOnly: z.boolean().optional(),
 });
 const LegalBody = z.object({ privacy: z.string().max(20_000), terms: z.string().max(20_000) });
+/** Two 20k-character texts can exceed the default 64 KB JSON cap. */
+const LEGAL_JSON_BYTES = jsonCapForText(40_000);
 
 const EmailIntakeBody = z.object({ addresses: z.array(z.email().max(254)).max(10) });
 
@@ -82,7 +84,7 @@ export const settingsRoutes = new Hono<AppEnv>()
   })
 
   .put("/legal", requireRole("admin"), async (c) => {
-    const body = await parseJson(c, LegalBody);
+    const body = await parseJson(c, LegalBody, LEGAL_JSON_BYTES);
     const actor = c.get("user");
     await c.env.DB.batch([
       putSettingStatement(c.env.DB, LEGAL_TEXT_KEY.privacy, body.privacy, actor.id),

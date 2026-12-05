@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type EmailReceivedJob, MAX_EMAIL_BYTES, forwardedSender, processEmail, receiveEmail } from "../src/intake/email-intake";
+import { type EmailReceivedJob, InboundLimitReached, MAX_EMAIL_BYTES, dmarcPassedFor, forwardedSender, processEmail, receiveEmail } from "../src/intake/email-intake";
 import { handleJobs } from "../src/jobs/queue";
 import { bccByUser, forwardedByUser, htmlOnly, plainFromStranger } from "./fixtures/emails";
 import { json, seedUser, sessionAs, testEnv } from "./helpers";
@@ -15,14 +15,24 @@ async function emailEnv() {
   return { env, jobs };
 }
 
-function fakeMessage(raw: string, opts: { to?: string; from?: string; size?: number } = {}) {
+/** What Cloudflare Email Routing writes when the sender's domain passed (or failed) DMARC. */
+function cloudflareAuthResults(envelopeFrom: string, dmarc = "pass") {
+  const domain = envelopeFrom.split("@")[1];
+  return `mx.cloudflare.net; dkim=pass header.d=${domain} header.s=sel header.b=abc; spf=pass (mx.cloudflare.net: domain of ${envelopeFrom} designates 192.0.2.1 as permitted sender) smtp.mailfrom=${envelopeFrom}; dmarc=${dmarc} header.from=${domain}`;
+}
+
+function fakeMessage(raw: string, opts: { to?: string; from?: string; size?: number; authenticated?: boolean; authResults?: string[] } = {}) {
   const rejected: string[] = [];
+  const envelopeFrom = opts.from ?? "omar@haddad-group.example";
+  const headers = new Headers();
+  const authResults = opts.authResults ?? (opts.authenticated ? [cloudflareAuthResults(envelopeFrom)] : []);
+  for (const value of authResults) headers.append("Authentication-Results", value);
   const message = {
-    from: opts.from ?? "omar@haddad-group.example",
+    from: envelopeFrom,
     to: opts.to ?? LEADS,
     raw: new Response(raw).body!,
     rawSize: opts.size ?? raw.length,
-    headers: new Headers(),
+    headers,
     setReject: (reason: string) => void rejected.push(reason),
     forward: async () => ({}) as EmailSendResult,
     reply: async () => ({}) as EmailSendResult,
@@ -31,8 +41,8 @@ function fakeMessage(raw: string, opts: { to?: string; from?: string; size?: num
 }
 
 /** Receives a message and runs the queued job, as the real email() → queue() path does. */
-async function deliver(env: Env, jobs: EmailReceivedJob[], raw: string, from?: string) {
-  const { message, rejected } = fakeMessage(raw, { from });
+async function deliver(env: Env, jobs: EmailReceivedJob[], raw: string, from?: string, opts: { authenticated?: boolean } = {}) {
+  const { message, rejected } = fakeMessage(raw, { from, authenticated: opts.authenticated });
   await receiveEmail(message, env);
   expect(rejected).toEqual([]);
   return processEmail(env, jobs.at(-1)!);
@@ -48,7 +58,7 @@ describe("email() handler", () => {
     expect(await (await env.FILES.get(jobs[0]!.key))!.text()).toContain("Pricing for 40 seats");
   });
 
-  it("rejects unknown recipients, oversize messages and a sender over the limit", async () => {
+  it("rejects unknown recipients and oversize messages, and defers a sender over the limit", async () => {
     const { env, jobs } = await emailEnv();
     const unknown = fakeMessage(plainFromStranger, { to: "ceo@acme.example" });
     await receiveEmail(unknown.message, env);
@@ -59,9 +69,40 @@ describe("email() handler", () => {
     expect(big.rejected).toEqual(["Message too large"]);
 
     const limited = fakeMessage(plainFromStranger);
-    await receiveEmail(limited.message, { ...env, INTAKE_LIMITER: { limit: async () => ({ success: false }) } });
-    expect(limited.rejected[0]).toMatch(/Too many messages/);
+    // Thrown, so Cloudflare answers with a temporary 4xx and the sender retries; setReject would be a permanent bounce.
+    await expect(receiveEmail(limited.message, { ...env, INTAKE_LIMITER: { limit: async () => ({ success: false }) } })).rejects.toThrow(InboundLimitReached);
+    expect(limited.rejected).toEqual([]);
     expect(jobs).toHaveLength(0);
+  });
+
+  it("limits per sender, per sender domain and across all inbound mail", async () => {
+    const { env, jobs } = await emailEnv();
+    const keys: string[] = [];
+    const limiterRefusing = (refusedKey: string | null): RateLimit => ({
+      limit: async ({ key }: { key: string }) => {
+        keys.push(key);
+        return { success: key !== refusedKey };
+      },
+    });
+    const allowed = fakeMessage(plainFromStranger, { from: "Omar@Haddad-Group.example" });
+    await receiveEmail(allowed.message, { ...env, INTAKE_LIMITER: limiterRefusing(null) });
+    expect(keys).toEqual(["mail:omar@haddad-group.example", "mail-domain:haddad-group.example", "email:all"]);
+    expect(allowed.rejected).toEqual([]);
+
+    // A spammer rotating mailboxes on one domain is caught by the domain key; a flood from many domains by the global one.
+    for (const refusedKey of ["mail-domain:haddad-group.example", "email:all"]) {
+      const limited = fakeMessage(plainFromStranger, { from: `x${crypto.randomUUID().slice(0, 6)}@haddad-group.example` });
+      await expect(receiveEmail(limited.message, { ...env, INTAKE_LIMITER: limiterRefusing(refusedKey) })).rejects.toThrow(InboundLimitReached);
+    }
+    expect(jobs).toHaveLength(1);
+  });
+
+  it("records the envelope sender and whether Cloudflare saw DMARC pass for its domain", async () => {
+    const { env, jobs } = await emailEnv();
+    await receiveEmail(fakeMessage(plainFromStranger, { from: "Omar@haddad-group.example", authenticated: true }).message, env);
+    await receiveEmail(fakeMessage(plainFromStranger).message, env);
+    expect(jobs[0]).toMatchObject({ envelopeFrom: "omar@haddad-group.example", senderAuthenticated: true });
+    expect(jobs[1]).toMatchObject({ envelopeFrom: "omar@haddad-group.example", senderAuthenticated: false });
   });
 
   it("is off until an Admin adds an address", async () => {
@@ -101,7 +142,7 @@ describe("queue: parsing stored email", () => {
     await env.DB.prepare("INSERT INTO contacts (id, first_name, last_name, email, created_at, updated_at) VALUES ('c-jonas', 'Jonas', 'Weber', 'j.weber@kessler-ag.example', ?, ?)")
       .bind(now, now)
       .run();
-    const outcome = await deliver(env, jobs, forwardedByUser(sam.email), sam.email);
+    const outcome = await deliver(env, jobs, forwardedByUser(sam.email), sam.email, { authenticated: true });
     expect(outcome).toEqual({ kind: "activity", on: "contact", recordId: "c-jonas" });
     const activity = await env.DB.prepare("SELECT * FROM activities WHERE contact_id = 'c-jonas'").first<Record<string, string>>();
     expect(activity).toMatchObject({ type: "email", subject: "Fwd: Renewal question", owner_id: sam.id, created_by: sam.id });
@@ -113,7 +154,7 @@ describe("queue: parsing stored email", () => {
     const sam = await seedUser(env, { role: "sales" });
     const first = await deliver(env, jobs, plainFromStranger.replace(/omar@haddad-group\.example/g, "priya@arcadia.example"), "priya@arcadia.example");
     expect(first.kind).toBe("lead");
-    const outcome = await deliver(env, jobs, bccByUser(sam.email, "priya@arcadia.example"), sam.email);
+    const outcome = await deliver(env, jobs, bccByUser(sam.email, "priya@arcadia.example"), sam.email, { authenticated: true });
     expect(outcome).toMatchObject({ kind: "activity", on: "lead" });
   });
 
@@ -121,10 +162,61 @@ describe("queue: parsing stored email", () => {
     const { env, jobs } = await emailEnv();
     const sam = await seedUser(env, { role: "sales" });
     const raw = forwardedByUser(sam.email).replace("j.weber@kessler-ag.example", "new.person@fresh.example");
-    const outcome = await deliver(env, jobs, raw, sam.email);
+    const outcome = await deliver(env, jobs, raw, sam.email, { authenticated: true });
     expect(outcome.kind).toBe("lead");
     const lead = await env.DB.prepare("SELECT name, owner_id, source_form FROM leads WHERE email = 'new.person@fresh.example'").first();
     expect(lead).toEqual({ name: "Jonas Weber", owner_id: sam.id, source_form: "forwarded" });
+  });
+
+  it("a forged From naming one of our users, without DMARC pass, is treated as a stranger's lead", async () => {
+    const { env, jobs } = await emailEnv();
+    const sam = await seedUser(env, { role: "sales", email: "sam.forged@acme.example" });
+    const now = new Date().toISOString();
+    await env.DB.prepare("INSERT INTO contacts (id, first_name, last_name, email, created_at, updated_at) VALUES ('c-forged', 'Jonas', 'Weber', 'j.weber.forged@kessler-ag.example', ?, ?)")
+      .bind(now, now)
+      .run();
+    // The attacker's own server: the envelope is theirs, the header From is Sam's, and nothing passed DMARC.
+    const raw = forwardedByUser(sam.email).replace("j.weber@kessler-ag.example", "j.weber.forged@kessler-ag.example");
+    const outcome = await deliver(env, jobs, raw, "attacker@evil.example");
+    expect(outcome.kind).toBe("lead");
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM activities WHERE contact_id = 'c-forged'").first<{ n: number }>()).toEqual({ n: 0 });
+    const lead = await env.DB.prepare("SELECT owner_id, source_form FROM leads WHERE email = ?").bind(sam.email).first();
+    expect(lead).toEqual({ owner_id: null, source_form: LEADS });
+  });
+
+  it("needs DMARC pass AND an envelope sender equal to the header From to count as a user's mail", async () => {
+    const { env, jobs } = await emailEnv();
+    const sam = await seedUser(env, { role: "sales", email: "sam.envelope@acme.example" });
+    // Same envelope, but DMARC failed.
+    const failed = fakeMessage(forwardedByUser(sam.email), { from: sam.email, authResults: [cloudflareAuthResults(sam.email, "fail")] });
+    await receiveEmail(failed.message, env);
+    expect((await processEmail(env, jobs.at(-1)!)).kind).toBe("lead");
+    // DMARC passed, but for a different envelope sender than the header From.
+    const mismatched = fakeMessage(forwardedByUser(sam.email), { from: "someone.else@acme.example", authenticated: true });
+    await receiveEmail(mismatched.message, env);
+    expect((await processEmail(env, jobs.at(-1)!)).kind).toBe("lead");
+    // A job queued before this change carries neither field: never trusted.
+    // Stored under a key of its own: each stored message becomes a lead only once.
+    const legacyKey = `${jobs.at(-1)!.key}.legacy`;
+    await env.FILES.put(legacyKey, await (await env.FILES.get(jobs.at(-1)!.key))!.arrayBuffer());
+    const legacyJob: EmailReceivedJob = { type: "email.received", key: legacyKey, to: LEADS };
+    expect((await processEmail(env, legacyJob)).kind).toBe("lead");
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM activities WHERE owner_id = ?").bind(sam.id).first<{ n: number }>()).toEqual({ n: 0 });
+  });
+
+  it("processing the same job twice logs the activity once (queues deliver at least once)", async () => {
+    const { env, jobs } = await emailEnv();
+    const sam = await seedUser(env, { role: "sales", email: "sam.retry@acme.example" });
+    const now = new Date().toISOString();
+    await env.DB.prepare("INSERT INTO contacts (id, first_name, last_name, email, created_at, updated_at) VALUES ('c-retry', 'Jonas', 'Weber', 'j.weber.retry@kessler-ag.example', ?, ?)")
+      .bind(now, now)
+      .run();
+    const raw = forwardedByUser(sam.email).replace("j.weber@kessler-ag.example", "j.weber.retry@kessler-ag.example");
+    const first = await deliver(env, jobs, raw, sam.email, { authenticated: true });
+    const redelivered = await processEmail(env, jobs.at(-1)!);
+    expect(first).toEqual({ kind: "activity", on: "contact", recordId: "c-retry" });
+    expect(redelivered).toEqual(first);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM activities WHERE contact_id = 'c-retry'").first<{ n: number }>()).toEqual({ n: 1 });
   });
 
   it("the queue handler acks good messages and retries failing ones", async () => {
@@ -142,11 +234,47 @@ describe("queue: parsing stored email", () => {
   });
 });
 
+describe("dmarcPassedFor", () => {
+  const pass = "mx.cloudflare.net; dkim=pass header.d=acme.example; spf=pass smtp.mailfrom=sam@acme.example; dmarc=pass header.from=acme.example";
+
+  it("accepts only a DMARC pass for exactly the sender's domain", () => {
+    expect(dmarcPassedFor(pass, "acme.example")).toBe(true);
+    expect(dmarcPassedFor(pass.toUpperCase(), "acme.example")).toBe(true);
+    expect(dmarcPassedFor(pass, "evil.example")).toBe(false);
+    expect(dmarcPassedFor(pass.replace("dmarc=pass", "dmarc=fail"), "acme.example")).toBe(false);
+    expect(dmarcPassedFor(pass.replace(" header.from=acme.example", ""), "acme.example")).toBe(false);
+    expect(dmarcPassedFor(pass.replace("header.from=acme.example", "header.from=acme.example.evil.example"), "acme.example")).toBe(false);
+    expect(dmarcPassedFor(null, "acme.example")).toBe(false);
+    expect(dmarcPassedFor("mx.cloudflare.net; spf=pass smtp.mailfrom=sam@acme.example", "acme.example")).toBe(false);
+  });
+
+  it("is not fooled by a pass inside a comment, or one contradicted by another result", () => {
+    expect(dmarcPassedFor("mx.cloudflare.net; dmarc=fail (dmarc=pass header.from=acme.example) header.from=acme.example", "acme.example")).toBe(false);
+    // A sender can add its own Authentication-Results header; a non-pass result alongside makes it ambiguous.
+    expect(dmarcPassedFor(`${pass}, mx.cloudflare.net; dmarc=none header.from=acme.example`, "acme.example")).toBe(false);
+  });
+});
+
 describe("forwardedSender", () => {
   it("finds the first From line that isn't ours, with its name", () => {
     const text = "From: Me <me@acme.example>\n\n> From: \"Grace Liu\" <grace@meridian.example>";
     expect(forwardedSender(text, new Set(["me@acme.example"]))).toBeNull();
     expect(forwardedSender("From: Grace Liu <grace@meridian.example>", new Set())).toEqual({ address: "grace@meridian.example", name: "Grace Liu" });
     expect(forwardedSender("**From:** Grace Liu [mailto:grace@meridian.example]", new Set())).toEqual({ address: "grace@meridian.example", name: "Grace Liu" });
+  });
+});
+
+describe("redelivered jobs", () => {
+  it("turns a stranger's email into a lead once, however often the queue delivers it", async () => {
+    const { env, jobs } = await emailEnv();
+    const first = await deliver(env, jobs, plainFromStranger);
+    expect(first.kind).toBe("lead");
+    if (first.kind !== "lead") return;
+    // The same sender may already have a lead from earlier tests in this file, so count rather than expect zero.
+    const countNotes = async () =>
+      (await env.DB.prepare("SELECT COUNT(*) AS n FROM activities WHERE lead_id = ?").bind(first.leadId).first<{ n: number }>())!.n;
+    const before = await countNotes();
+    expect(await processEmail(env, jobs.at(-1)!)).toEqual({ kind: "ignored", reason: "already processed" });
+    expect(await countNotes()).toBe(before);
   });
 });

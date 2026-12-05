@@ -38,8 +38,9 @@ This downloads Lite CRM into `./lite-crm` and deploys it. Along the way it:
 2. Asks where Lite CRM should run: on workers.dev, on a subdomain of one of your domains (`crm.acme.example`), or on the domain itself.
 3. Asks which address sign-in email comes from, and turns on Cloudflare Email Sending for that domain.
 4. Asks for the first Admin's email, and the address that takes security reports (shown on the install's `/security` page and `/.well-known/security.txt`).
-5. Creates an invisible Turnstile widget for the address, the D1 database, a private R2 bucket and the job queues; applies the migrations; deploys; sets the secrets.
-6. Emails the first Admin a sign-in link, prints the same link, and runs a smoke test.
+5. Creates an invisible Turnstile widget for the address, the D1 database, a private R2 bucket (and turns off its public `r2.dev` URL if someone turned it on) and the job queues; applies the migrations; deploys; sets the secrets.
+6. Emails the first Admin a sign-in link (and shows it in the terminal if the email can't be sent).
+7. Checks the Cloudflare settings around the CRM: Always Use HTTPS, minimum TLS 1.2, DNSSEC, a DMARC record on the mail domain, and Bot Fight Mode off. It offers to fix each one that is missing and asks first, because each applies to the whole domain. An existing DMARC record is never replaced. Then it runs a smoke test and lists what is left for the dashboard: the WAF managed rules (with an exception for `/hooks/stripe`, `/v1/` and `/f/`) and two-factor sign-in on your Cloudflare login.
 
 The answers are kept in `deploy.production.env` and `.admin-email` (both untracked), so running it again only updates and deploys.
 
@@ -56,7 +57,7 @@ node scripts/deploy.mjs        # any system, Windows included
 - `--rotate-secrets` replaces `AUTH_SECRET` and `TURNSTILE_SECRET`. Replacing `AUTH_SECRET` signs everyone out and breaks stored webhook secrets.
 - `--yes` skips the final confirmation, for CI. Without a terminal the deploy reads `deploy.<target>.env` (see `deploy.env.example`) and asks nothing.
 
-Credentials come from `wrangler login`, or `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in your environment. The deploy never prints or stores a token, and no account id or resource id is written to a tracked file.
+Credentials come from `wrangler login`, or `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in your environment. `wrangler login` can't change domain settings or DNS, so step 7 then only checks them and lists the fixes. To let it make them, use an API token that also has **Zone Settings: Edit**, **Zone DNS Settings: Edit** and **DNS: Edit** on the domain. The deploy never prints or stores a token, and no account id or resource id is written to a tracked file.
 
 ## Settings
 
@@ -76,7 +77,7 @@ Everything else (company name, time zone, currencies, stages, close reasons, peo
 
 ## Email
 
-**Sending** (sign-in links, notifications, reminders, invoices, documents) uses Cloudflare Email Service through the `EMAIL` binding; no API key. Cloudflare adds the SPF and DKIM records when Email Sending is turned on. Add a DMARC record if the domain has none (`v=DMARC1; p=none;` is a safe start). Look in spam the first time.
+**Sending** (sign-in links, notifications, reminders, invoices, documents) uses Cloudflare Email Service through the `EMAIL` binding; no API key. Cloudflare adds the SPF and DKIM records when Email Sending is turned on. The deploy offers to add a DMARC record if the domain has none. Look in spam the first time.
 
 **Leads by email** (optional): mail sent to an address such as `leads@acme.example` becomes a lead.
 

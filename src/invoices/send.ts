@@ -1,4 +1,5 @@
 import { auditStatement } from "../audit";
+import { sendMail } from "../email/send-mail";
 import { emitSafely } from "../events";
 import { randomToken, sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
@@ -159,7 +160,7 @@ export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<
   try {
     // The PDF is made once, on the first delivery; a retry reuses the stored file (design §9).
     const pdf = invoice.pdf_key ? await (await env.FILES.get(invoice.pdf_key))?.arrayBuffer() : await renderInvoicePdf(env, invoice);
-    await env.EMAIL.send({
+    await sendMail(env, {
       from: { email: env.MAIL_FROM, name: from },
       to: billTo.email,
       ...(replyTo ? { replyTo } : {}),

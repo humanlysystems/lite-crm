@@ -8,7 +8,7 @@ import { LEAD_SELECT, type LeadRow, OPEN_STATUS_SQL, createLead, leadJson, sugge
 import { normaliseEmail } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
-import { guardRecord, ownerScope, scopeFilter } from "../crm/visibility";
+import { canSee, guardRecord, ownerScope, scopeFilter } from "../crm/visibility";
 import { type ColumnValues, changeDetail, changedFields, versionedUpdate } from "../crm/versioned-write";
 import { dealEventData, emitSafely, leadEventData } from "../events";
 import { announceNewLead } from "../intake/pipeline";
@@ -105,29 +105,36 @@ export const leadRoutes = new Hono<AppEnv>()
       actor.id,
     );
     if (!result.deduped) await announceNewLead(c.env, result.leadId, ownerId, actor.id);
-    const lead = leadJson(await loadLead(c.env.DB, result.leadId));
-    return c.json({ lead, deduped: result.deduped }, result.deduped ? 200 : 201);
+    const row = await loadLead(c.env.DB, result.leadId);
+    // Dedupe can land on another rep's lead. Under "own records only" the rep must not get that lead's body
+    // (contact details, message, owner) back; they only learn it was merged, as the intake sources do.
+    if (result.deduped && !canSee(await ownerScope(c), row.owner_id)) return c.json({ deduped: true }, 200);
+    return c.json({ lead: leadJson(row), deduped: result.deduped }, result.deduped ? 200 : 201);
   })
 
   .get("/:id", async (c) => {
     const id = c.req.param("id");
     const row = await loadLead(c.env.DB, id);
-    const matchedContact = row.matched_contact_id
+    const scope = await ownerScope(c);
+    const found = row.matched_contact_id
       ? await c.env.DB.prepare(
-          `SELECT p.id, p.first_name, p.last_name, co.name AS company_name
+          `SELECT p.id, p.first_name, p.last_name, p.owner_id, co.name AS company_name, co.owner_id AS company_owner_id
              FROM contacts p LEFT JOIN companies co ON co.id = p.company_id WHERE p.id = ?`,
         )
           .bind(row.matched_contact_id)
-          .first<{ id: string; first_name: string; last_name: string; company_name: string | null }>()
+          .first<{ id: string; first_name: string; last_name: string; owner_id: string | null; company_name: string | null; company_owner_id: string | null }>()
       : null;
+    // Under "own records only" a rep's own lead can match another rep's contact (same email). The match is
+    // shown only when the rep could open that contact, and its company name only when they could open the company.
+    const matchedContact = found && canSee(scope, found.owner_id) ? found : null;
     return c.json({
-      lead: leadJson(row),
+      lead: { ...leadJson(row), matchedContactId: matchedContact ? row.matched_contact_id : null },
       matchedContact: matchedContact && {
         id: matchedContact.id,
         name: `${matchedContact.first_name} ${matchedContact.last_name}`.trim(),
-        companyName: matchedContact.company_name,
+        companyName: canSee(scope, matchedContact.company_owner_id) ? matchedContact.company_name : null,
       },
-      suggestedCompany: await suggestedCompanyFor(c.env.DB, row.email),
+      suggestedCompany: await suggestedCompanyFor(c.env.DB, row.email, scope),
       timeline: await loadTimeline(c.env.DB, "lead", id),
     });
   })
@@ -183,7 +190,7 @@ export const leadRoutes = new Hono<AppEnv>()
   .post("/:id/convert", requireWriter, async (c) => {
     const body = await parseJson(c, ConvertBody);
     const lead = await loadLead(c.env.DB, c.req.param("id"));
-    const result = await convertLead(c.env.DB, lead, body, c.get("user").id);
+    const result = await convertLead(c.env.DB, lead, body, c.get("user").id, await ownerScope(c));
     await emitSafely(c.env, "lead.converted", async () => ({ ...(await leadEventData(c.env.DB, lead.id)), ...result }));
     if (result.dealId) await emitSafely(c.env, "deal.created", () => dealEventData(c.env.DB, result.dealId!));
     return c.json(result);
