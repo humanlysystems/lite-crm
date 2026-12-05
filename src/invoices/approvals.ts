@@ -335,6 +335,12 @@ export async function sendApprovedInvoice(env: Env, invoiceId: string, approvedV
   return afterSend(env, sendResult.invoice, sendResult.viewToken);
 }
 
+/** Send's readiness refusals: every 400, plus the two that only an edit in draft settles. Never "busy" or "stale". */
+const FIXABLE_IN_DRAFT_CODES: ReadonlySet<string> = new Set(["tax_rates_changed", "seal_not_allowed"]);
+function isFixableInDraft(error: AppError): boolean {
+  return error.status === 400 || FIXABLE_IN_DRAFT_CODES.has(error.code);
+}
+
 /** The error code of an approval whose Send was refused and which went back to draft (recoverRefusedSend). */
 export const RETURNED_TO_DRAFT = "returned_to_draft";
 
@@ -367,10 +373,11 @@ async function recoverRefusedSend(env: Env, invoiceId: string, version: number, 
   // Resubmitted since the route was approved (Send refused it as "stale"): the new submission and its route are
   // not this approval's to settle, and returning it to draft would cancel approvals nobody has given yet.
   if (current.version !== version) return current;
-  // Only Send's own refusals (4xx: missing details, a changed rate) are fixed in draft. Anything else (a database
-  // or network hiccup) may succeed on a retry, so the approvals stand: the invoice stays awaiting approval with a
-  // complete route, which the cron's reconciler sends again, and the error goes back to the caller as it was.
-  if (!(error instanceof AppError) || error.status >= 500) throw error;
+  // Only refusals the submitter must fix in draft (missing details, a changed rate, a seal they may not use).
+  // Anything else (a database hiccup, "busy" numbering contention) may succeed on a retry, so the approvals stand:
+  // the invoice stays awaiting approval with a complete route, which the cron's reconciler sends again, and the
+  // error goes back to the caller as it was.
+  if (!(error instanceof AppError) || !isFixableInDraft(error)) throw error;
   const reason = error;
   const now = nowIso();
   // One batch, so the return to draft and its audit row commit together or not at all: a failure between two

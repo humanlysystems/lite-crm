@@ -13,6 +13,7 @@ import {
 import { type InvoiceRow, invoiceJson, loadLines } from "../src/invoices/repo";
 import { DELIVERY_BACKSTOP_AFTER_MS, DELIVERY_STALE_AFTER_MS, OWED_EVENT_AFTER_MS, STRANDED_APPROVAL_AFTER_MS, reconcileInvoices } from "../src/jobs/invoice-reconciler";
 import { DEAD_LETTER_QUEUE, type Job, handleJobs, handleSchedule } from "../src/jobs/queue";
+import { AppError } from "../src/lib/errors";
 import { MINUTE } from "../src/lib/time";
 import { json, sessionAs } from "./helpers";
 import { type Err, type Invoice, draftBody, newInvoice, runJobs, wonDeal } from "./invoice-fixtures";
@@ -345,10 +346,13 @@ describe("stranded final approvals", () => {
     expect(jobs).toContainEqual(expect.objectContaining({ type: "notify.invoice_approval", invoiceId: inv.id, event: "returned", userIds: [user.id] }));
   });
 
-  it("keeps the approvals when Send fails for a passing reason, and the next run sends it", async () => {
+  it.each([
+    ["a database hiccup", () => new Error("D1_ERROR: network connection lost")],
+    ["numbering contention", () => new AppError(409, "busy", "Too many invoices are being sent at once. Try again.")],
+  ])("keeps the approvals when Send fails for a passing reason (%s), and the next run sends it", async (_reason, failure) => {
     const { env, inv, approver } = await strandedApproval(STRANDED_APPROVAL_AFTER_MS + MINUTE);
     const approvedVersion = (await env.DB.prepare("SELECT version FROM invoices WHERE id = ?").bind(inv.id).first<{ version: number }>())!.version;
-    // The first read of the invoice's lines fails once, as a database hiccup would; everything after works.
+    // The first read of the invoice's lines fails once, for a reason a retry gets past; everything after works.
     let failNextLinesRead = true;
     const flakyDb = new Proxy(env.DB, {
       get(target, property, receiver) {
@@ -356,7 +360,7 @@ describe("stranded final approvals", () => {
           return (sql: string) => {
             if (failNextLinesRead && sql.includes("invoice_lines")) {
               failNextLinesRead = false;
-              throw new Error("D1_ERROR: network connection lost");
+              throw failure();
             }
             return target.prepare(sql);
           };
@@ -366,7 +370,7 @@ describe("stranded final approvals", () => {
       },
     });
     const flakyEnv = { ...env, DB: flakyDb };
-    await expect(sendApprovedInvoice(flakyEnv, inv.id, approvedVersion, { id: approver.user.id, name: "Nadia Saleh", email: "nadia@example.com" }, ago(MINUTE))).rejects.toThrow("network connection lost");
+    await expect(sendApprovedInvoice(flakyEnv, inv.id, approvedVersion, { id: approver.user.id, name: "Nadia Saleh", email: "nadia@example.com" }, ago(MINUTE))).rejects.toThrow(failure().message);
     expect(failNextLinesRead).toBe(false);
     expect(await invoiceRow(env, inv.id)).toMatchObject({ status: "awaiting_approval", number: null });
     const refused = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'invoice.send_refused' AND object_id = ?").bind(inv.id).first<{ n: number }>();
