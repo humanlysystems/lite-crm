@@ -222,7 +222,13 @@ describe("the route and the signer", () => {
     // A seal image in R2, so the countersigner's signature carries it.
     await s.env.FILES.put("business/seal-test.png", new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
     await s.env.DB.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('business_profile', ?, ?)").bind(JSON.stringify({ legalName: "Acme Labs Ltd", sealKey: "business/seal-test.png" }), now()).run();
-    const { approver, director, docId } = await sentNda(s);
+    const { approver, director, docId, dealId } = await sentNda(s);
+    // The deal page's one-line summary: who it waits for, and which step of how many.
+    const progressOnDeal = async () =>
+      (await json<{ documents: { id: string; progress: unknown }[] }>(s.env, s.cookie, "GET", `/api/documents?subjectType=deal&subjectId=${dealId}`)).body.documents.find(
+        (d) => d.id === docId,
+      )?.progress;
+    expect(await progressOnDeal()).toEqual({ waitingFor: ["Lee Legal"], step: 1, steps: 3 });
 
     let doc = (await json<DocResponse>(s.env, s.cookie, "GET", `/api/documents/${docId}`)).body;
     expect(doc.document.originalSha256).toMatch(/^[a-f0-9]{64}$/);
@@ -246,6 +252,7 @@ describe("the route and the signer", () => {
     await signAs(s, token, "hank@globex.example", "Hank Scorpio");
     doc = (await json<DocResponse>(s.env, s.cookie, "GET", `/api/documents/${docId}`)).body;
     expect(doc.document.status).toBe("partially_signed");
+    expect(await progressOnDeal()).toEqual({ waitingFor: ["Dana Director"], step: 3, steps: 3 });
     expect(await page(s.env, `/s/${token}`)).toContain("signed this document");
 
     // Step 3: our director signs through the same kind of link; the Copy recipient never acts.
@@ -253,6 +260,7 @@ describe("the route and the signer", () => {
     await signAs(s, directorToken, director.email, "Dana Director");
     doc = (await json<DocResponse>(s.env, s.cookie, "GET", `/api/documents/${docId}`)).body;
     expect(doc.document.status).toBe("completed");
+    expect(await progressOnDeal()).toBeNull();
     expect(s.jobs.map((j) => j.type)).toContain("document.complete");
 
     await runJobs(s.env, s.jobs);

@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useState } from "react";
 import { Composer } from "../../components/Composer";
+import { Icon } from "../../components/Icon";
 import { OwnerSelect } from "../../components/OwnerSelect";
 import { Sheet } from "../../components/Sheet";
 import { Timeline } from "../../components/Timeline";
@@ -12,10 +13,10 @@ import { Link } from "../../lib/router";
 import { canWriteCrm, canWriteInvoices, type Me } from "../../lib/types";
 import { useLoad } from "../../lib/use-load";
 import { CloseDialog } from "./CloseDialog";
+import { ClosedBanner } from "./ClosedBanner";
 import { CostsBox, NextStepBox, PeopleBox } from "./DealBoxes";
 import { DealForm } from "./DealForm";
-import { DealInvoicesBox } from "../invoices/DealInvoicesBox";
-import { DocumentsBox } from "../documents/DocumentsBox";
+import { PaperworkBox } from "./PaperworkBox";
 import { PocCard } from "./PocCard";
 
 export function DealPage({ me, id }: { me: Me; id: string }) {
@@ -110,24 +111,17 @@ export function DealPage({ me, id }: { me: Me; id: string }) {
         <div className="deal">
           <div>
             {deal.outcome !== "open" && (
-              <div className={`closed-banner ${deal.outcome}`} role="status">
-                <div>
-                  <b>
-                    {deal.outcome === "won" ? "Won" : "Lost"}
-                    {deal.closedAt ? ` on ${calendarDate(deal.closedAt.slice(0, 10))}` : ""}
-                  </b>
-                  {[deal.closeReason?.label, deal.lostTo && `Lost to ${deal.lostTo}`, deal.closeNote].filter(Boolean).join(". ")}
-                </div>
-                {canWrite && !deal.archivedAt && (
-                  <button className="btn" type="button" onClick={() => setReopening(true)}>
-                    Reopen
-                  </button>
-                )}
-              </div>
+              <ClosedBanner
+                detail={detail.data}
+                canCreateInvoice={canWriteInvoices(me.user) && !deal.archivedAt}
+                canReopen={canWrite && !deal.archivedAt}
+                onReopen={() => setReopening(true)}
+              />
             )}
             {deal.archivedAt && (
               <div className="notice" role="status">
-                This deal is archived. Restore it to change it.
+                <Icon name="alert" />
+                <div>This deal is archived. Restore it to change it.</div>
               </div>
             )}
             {deal.company && (
@@ -187,27 +181,23 @@ export function DealPage({ me, id }: { me: Me; id: string }) {
             <PocCard dealId={deal.id} poc={detail.data.poc} editable={editable} onSaved={reload} />
             {canWrite && !deal.archivedAt && <Composer kind="deal" id={deal.id} onSaved={reload} />}
             <p className="section-title">Activity</p>
-            <Timeline entries={detail.data.timeline} canWrite={canWrite} onChanged={reload} />
+            <Timeline entries={detail.data.timeline} canWrite={canWrite} onChanged={reload} dealOrigin={{ leadName: detail.data.sourceLead?.name ?? null, source }} />
           </div>
 
           <div>
+            {/* Mock order: Next step, Costs, Documents and invoices, People, Details; then the app-only sections. */}
             <NextStepBox timeline={detail.data.timeline} nextStep={deal.nextStep} canWrite={canWrite} onChanged={reload} />
-            <DocumentsBox
-              subjectType="deal"
-              subjectId={deal.id}
-              canSend={canWriteInvoices(me.user) && !deal.archivedAt}
-              onLoaded={(docs) => setInvoiceOffered(docs.some((d) => d.status === "completed" && d.options.onComplete.offerInvoice === true))}
-            />
-            {/* Plan 10: a signed document whose template offers it (an SOW, an order form) opens invoicing early. */}
-            {(deal.outcome === "won" || invoiceOffered) && <DealInvoicesBox dealId={deal.id} canCreate={canWriteInvoices(me.user) && !deal.archivedAt} />}
             <CostsBox dealId={deal.id} costs={costs} canWrite={canWrite && !deal.archivedAt} onChanged={reload} />
+            <PaperworkBox
+              dealId={deal.id}
+              canSendDocuments={canWriteInvoices(me.user) && !deal.archivedAt}
+              // A signed document whose template offers it (an SOW, an order form) opens invoicing before the deal is won.
+              offerCreateInvoice={invoiceOffered && deal.outcome !== "won" && canWriteInvoices(me.user) && !deal.archivedAt}
+              onDocumentsLoaded={(docs) => setInvoiceOffered(docs.some((d) => d.status === "completed" && d.options.onComplete.offerInvoice === true))}
+            />
             <PeopleBox dealId={deal.id} people={detail.data.contacts} canWrite={canWrite && !deal.archivedAt} onChanged={reload} />
             <p className="section-title">Details</p>
             <dl className="props">
-              <dt>Owner</dt>
-              <dd>
-                <OwnerSelect me={me.user} owner={deal.owner} disabled={!editable} onChange={(ownerId) => void setOwner(ownerId)} />
-              </dd>
               {source && (
                 <>
                   <dt>Source</dt>
@@ -220,6 +210,15 @@ export function DealPage({ me, id }: { me: Me; id: string }) {
                   <dd>{deal.source.utmCampaign}</dd>
                 </>
               )}
+              <dt>Probability</dt>
+              <dd className="num">{deal.stage.probability}%</dd>
+              <dt>Created</dt>
+              <dd>{calendarDate(deal.createdAt.slice(0, 10))}</dd>
+              {/* App-only rows, after the mock's four. */}
+              <dt>Owner</dt>
+              <dd>
+                <OwnerSelect me={me.user} owner={deal.owner} disabled={!editable} onChange={(ownerId) => void setOwner(ownerId)} />
+              </dd>
               {deal.sourceLeadId && (
                 <>
                   <dt>From lead</dt>
@@ -228,10 +227,6 @@ export function DealPage({ me, id }: { me: Me; id: string }) {
                   </dd>
                 </>
               )}
-              <dt>Probability</dt>
-              <dd className="num">{deal.stage.probability}%</dd>
-              <dt>Created</dt>
-              <dd>{calendarDate(deal.createdAt.slice(0, 10))}</dd>
             </dl>
             {detail.data.closures.length > 0 && (
               <>

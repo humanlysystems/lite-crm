@@ -87,6 +87,8 @@ export interface DealDetail {
     items: { id: string; date: string; category: CostCategory; amount: number; currency: string; note: string; createdByName: string | null }[];
     totals: Record<string, number>;
   };
+  /** The lead the deal was converted from, for the timeline's "Created from lead" line. */
+  sourceLead: { name: string } | null;
   cycle: { leadToDealDays: number | null; daysOpen: number; daysInStage: Record<string, number> };
   timeline: TimelineEntry[];
 }

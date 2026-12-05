@@ -98,6 +98,8 @@ export interface ActivityEntry {
   body: string;
   dueAt: string | null;
   doneAt: string | null;
+  /** Came in through the email intake: the timeline says "logged by email". */
+  loggedByEmail?: boolean;
 }
 
 export interface EventEntry {

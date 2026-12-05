@@ -52,7 +52,7 @@ test("convert a lead into a contact, a company and a deal", async ({ page }) => 
   await expect(page).toHaveURL(/\/deals\/[0-9A-Z]{26}$/);
   await expect(page.getByRole("heading", { name: company, level: 1 })).toBeVisible();
   await expect(page.getByText("USD", { exact: true })).toBeVisible();
-  await expect(page.getByText("Deal created from a lead by Sam Ortiz")).toBeVisible();
+  await expect(page.getByText("Created from lead Priya Natarajan")).toBeVisible();
   await expect(page.getByRole("link", { name: "Open the lead" })).toBeVisible();
 });
 
@@ -98,7 +98,7 @@ test("lost needs a reason; a closed deal reopens with a note", async ({ page }) 
   await page.getByRole("button", { name: "Mark lost" }).click();
   const lost = page.getByRole("dialog", { name: "Mark as lost" });
   await lost.getByRole("button", { name: "Mark lost" }).click();
-  await expect(lost.getByText("Pick why it was lost.")).toBeVisible();
+  await expect(lost.getByText("Choose a reason to mark this deal lost.")).toBeVisible();
   await lost.getByText("Chose a competitor").click();
   await lost.getByLabel("Lost to competitor").fill("Rival Systems");
   await lost.getByRole("button", { name: "Mark lost" }).click();
@@ -148,6 +148,8 @@ test("a running PoC asks for its outcome on Mark won; costs add up", async ({ pa
   await expect(won.getByText("The PoC is still running")).toBeVisible();
   await won.getByRole("button", { name: "Mark won" }).click();
   await expect(page.getByRole("status").getByText(/^Won on/)).toBeVisible();
+  // The banner sums the cycle up, as in the mock.
+  await expect(page.getByRole("status").getByText(/PoC ran \d+ days?\. Spent USD 1,560\.50 to win USD 100,000\./)).toBeVisible();
   await expect(page.locator(".poc .status")).toHaveText("Passed");
 });
 

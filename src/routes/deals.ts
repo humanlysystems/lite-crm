@@ -201,7 +201,7 @@ async function dealDetail(db: D1Database, row: DealRow, access: { scope: string 
       .all<{ id: string; date: string; category: string; amount: number; currency: string; note: string; created_by_name: string | null }>(),
     loadPoc(db, id),
     row.source_lead_id
-      ? db.prepare("SELECT created_at FROM leads WHERE id = ?").bind(row.source_lead_id).first<{ created_at: string }>()
+      ? db.prepare("SELECT created_at, name, email FROM leads WHERE id = ?").bind(row.source_lead_id).first<{ created_at: string; name: string; email: string | null }>()
       : Promise.resolve(null),
   ]);
 
@@ -264,6 +264,8 @@ async function dealDetail(db: D1Database, row: DealRow, access: { scope: string 
       })),
       totals: costTotals,
     },
+    // The timeline's first line reads "Created from lead <name>" (mock), so the page needs the lead's name.
+    sourceLead: lead ? { name: lead.name || lead.email || "" } : null,
     cycle: {
       leadToDealDays: lead ? daysBetween(lead.created_at, row.created_at) : null,
       daysOpen: daysBetween(row.created_at, row.closed_at ?? now),

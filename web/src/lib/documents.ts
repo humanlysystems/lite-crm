@@ -39,6 +39,8 @@ export interface DocumentItem {
   version: number;
   createdAt: string;
   updatedAt: string;
+  /** List route only: who it waits for now and which step, while it's out for signing. */
+  progress?: { waitingFor: string[]; step: number; steps: number } | null;
 }
 
 export interface TrackerRow {

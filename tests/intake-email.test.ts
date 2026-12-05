@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type EmailReceivedJob, InboundLimitReached, MAX_EMAIL_BYTES, dmarcPassedFor, forwardedSender, processEmail, receiveEmail } from "../src/intake/email-intake";
+import { loadTimeline } from "../src/crm/timeline";
 import { handleJobs } from "../src/jobs/queue";
 import { bccByUser, forwardedByUser, htmlOnly, plainFromStranger } from "./fixtures/emails";
 import { json, seedUser, sessionAs, testEnv } from "./helpers";
@@ -147,6 +148,13 @@ describe("queue: parsing stored email", () => {
     const activity = await env.DB.prepare("SELECT * FROM activities WHERE contact_id = 'c-jonas'").first<Record<string, string>>();
     expect(activity).toMatchObject({ type: "email", subject: "Fwd: Renewal question", owner_id: sam.id, created_by: sam.id });
     expect(activity!.body).toContain("move the renewal to January");
+    // The timeline says it was logged by email rather than typed in; a hand-written note doesn't.
+    await env.DB.prepare("INSERT INTO activities (id, type, subject, body, contact_id, created_at, updated_at) VALUES ('a-typed', 'note', '', 'Typed', 'c-jonas', ?, ?)")
+      .bind(now, now)
+      .run();
+    const timeline = await loadTimeline(env.DB, "contact", "c-jonas");
+    expect(timeline.find((e) => e.kind === "activity" && e.type === "email")).toMatchObject({ loggedByEmail: true });
+    expect(timeline.find((e) => e.id === "a-typed")).toMatchObject({ loggedByEmail: false });
   });
 
   it("a user's BCC logs an email on the client's open lead", async () => {

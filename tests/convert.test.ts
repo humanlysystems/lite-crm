@@ -43,7 +43,7 @@ describe("lead conversion", () => {
     const company = await json<{ company: { name: string; domain: string } }>(env, cookie, "GET", `/api/companies/${companyId}`);
     expect(company.body.company).toMatchObject({ name: "Analytical Engines", domain: "engines.example" });
 
-    const deal = await json<{ deal: { sourceLeadId: string; primaryContact: { id: string } }; cycle: { leadToDealDays: number }; timeline: { body?: string }[] }>(
+    const deal = await json<{ deal: { sourceLeadId: string; primaryContact: { id: string } }; sourceLead: { name: string } | null; cycle: { leadToDealDays: number }; timeline: { body?: string }[] }>(
       env,
       cookie,
       "GET",
@@ -51,6 +51,8 @@ describe("lead conversion", () => {
     );
     expect(deal.body.deal).toMatchObject({ sourceLeadId: lead.id, primaryContact: { id: contactId } });
     expect(deal.body.cycle.leadToDealDays).toBe(0);
+    // The deal's timeline opens with "Created from lead Ada Lovelace".
+    expect(deal.body.sourceLead).toEqual({ name: "Ada Lovelace" });
     expect(deal.body.timeline.find((e) => e.body === "Met at the expo")).toBeTruthy();
 
     const after = await json<{ lead: { status: string } }>(env, cookie, "GET", `/api/leads/${lead.id}`);

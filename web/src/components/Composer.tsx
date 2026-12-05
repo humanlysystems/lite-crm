@@ -4,12 +4,16 @@ import type { ActivityType, RecordKind } from "../lib/crm";
 import { errorMessage } from "../lib/errors";
 import { localInputToIso } from "../lib/format";
 
-const TABS: { type: ActivityType; label: string; placeholder: string }[] = [
-  { type: "note", label: "Note", placeholder: "Write a note" },
-  { type: "call", label: "Call", placeholder: "What was said?" },
-  { type: "meeting", label: "Meeting", placeholder: "Who was there, what was agreed?" },
-  { type: "email", label: "Email", placeholder: "Paste or sum up the email" },
-  { type: "task", label: "Task", placeholder: "What needs doing?" },
+/**
+ * The mock's tabs and Save labels: Note, Task, Call, Meeting. Email is app-only (a hand-logged email), so it
+ * comes last. The note placeholder names the record ("Add a note about this deal").
+ */
+const TABS: { type: ActivityType; label: string; placeholder: (kind: RecordKind) => string; saveLabel: string }[] = [
+  { type: "note", label: "Note", placeholder: (kind) => `Add a note about this ${kind}`, saveLabel: "Save note" },
+  { type: "task", label: "Task", placeholder: () => "What needs doing?", saveLabel: "Add task" },
+  { type: "call", label: "Call", placeholder: () => "What was said?", saveLabel: "Save call" },
+  { type: "meeting", label: "Meeting", placeholder: () => "Who was there, what was agreed?", saveLabel: "Save meeting" },
+  { type: "email", label: "Email", placeholder: () => "Paste or sum up the email", saveLabel: "Save email" },
 ];
 
 const LINK_FIELD: Record<RecordKind, "leadId" | "contactId" | "companyId" | "dealId"> = {
@@ -68,7 +72,7 @@ export function Composer({ kind, id, onSaved }: { kind: RecordKind; id: string; 
         <input
           className="subject"
           aria-label={isTask ? "Task" : "Subject"}
-          placeholder={isTask ? tab.placeholder : "Subject (optional)"}
+          placeholder={isTask ? tab.placeholder(kind) : "Subject (optional)"}
           value={subject}
           maxLength={200}
           onChange={(e) => setSubject(e.target.value)}
@@ -76,7 +80,7 @@ export function Composer({ kind, id, onSaved }: { kind: RecordKind; id: string; 
       )}
       <textarea
         aria-label={isTask ? "Details" : tab.label}
-        placeholder={isTask ? "Details (optional)" : tab.placeholder}
+        placeholder={isTask ? "Details (optional)" : tab.placeholder(kind)}
         value={body}
         maxLength={10_000}
         onChange={(e) => setBody(e.target.value)}
@@ -88,6 +92,7 @@ export function Composer({ kind, id, onSaved }: { kind: RecordKind; id: string; 
             <input type="datetime-local" value={due} onChange={(e) => setDue(e.target.value)} />
           </label>
         )}
+        {!isTask && <span className="faint visibility">Visible to everyone with access</span>}
         <span className="grow">
           {error && (
             <span className="err" role="alert" style={{ margin: 0 }}>
@@ -96,7 +101,7 @@ export function Composer({ kind, id, onSaved }: { kind: RecordKind; id: string; 
           )}
         </span>
         <button className="btn primary" type="submit" disabled={busy || empty}>
-          {isTask ? "Add task" : "Save"}
+          {tab.saveLabel}
         </button>
       </div>
     </form>

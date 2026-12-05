@@ -21,6 +21,7 @@ import {
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
+import { currentStep, openRows } from "../routing/engine";
 import { jsonCapForText, parseJson } from "../lib/validate";
 import type { AppEnv } from "../types";
 import { loadTemplate } from "./doc-templates";
@@ -107,6 +108,24 @@ async function fullJson(c: Context<AppEnv>, doc: DocumentRow, subjectName: strin
   };
 }
 
+/**
+ * Where a document out for signing stands, for the one-line summary on a record ("Waiting for Hank Scorpio,
+ * step 2 of 3"). Null for drafts and finished documents. Steps are counted by position, so the numbers read
+ * 1..N even if stored steps ever had gaps.
+ */
+async function routeProgress(db: D1Database, doc: DocumentRow): Promise<{ waitingFor: string[]; step: number; steps: number } | null> {
+  if (doc.status !== "sent" && doc.status !== "partially_signed") return null;
+  const route = await loadDocRoute(db, doc.id);
+  const current = currentStep(route);
+  if (current === null) return null;
+  const actingSteps = [...new Set(route.filter((r) => r.role !== "copy").map((r) => r.step))].sort((a, b) => a - b);
+  // An "any approver" row has no name or email until someone acts; the client words that case itself.
+  const waitingFor = openRows(route)
+    .map((r) => r.name || r.email)
+    .filter(Boolean);
+  return { waitingFor, step: actingSteps.indexOf(current) + 1, steps: actingSteps.length };
+}
+
 /** The preview shares the invoice preview's headers: sandboxed, no scripts, framed only by the app. */
 const PREVIEW_HEADERS = { ...INVOICE_HTML_HEADERS, "Content-Security-Policy": INVOICE_HTML_HEADERS["Content-Security-Policy"].replace("frame-ancestors 'none'", "frame-ancestors 'self'") };
 
@@ -118,7 +137,10 @@ export const documentRoutes = new Hono<AppEnv>()
     if (!type.success || !id) throw new AppError(400, "invalid_input", "Say which record.");
     const facts = await assertSubjectVisible(c, type.data, id);
     const { results } = await c.env.DB.prepare("SELECT * FROM documents WHERE subject_type = ? AND subject_id = ? ORDER BY created_at DESC LIMIT 100").bind(type.data, id).all<DocumentRow>();
-    return c.json({ documents: results.map((d) => documentJson(d, { subjectName: facts.info.name })) });
+    const documents = await Promise.all(
+      results.map(async (d) => ({ ...documentJson(d, { subjectName: facts.info.name }), progress: await routeProgress(c.env.DB, d) })),
+    );
+    return c.json({ documents });
   })
 
   .post("/", DOCUMENT_SENDERS, async (c) => {

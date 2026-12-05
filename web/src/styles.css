@@ -147,7 +147,9 @@ dialog.sheet::backdrop { background: rgba(14, 23, 38, .28); backdrop-filter: blu
 dialog.sheet h2 { margin: 0 56px 4px 0; font-size: 1.125rem; letter-spacing: -.015em; font-weight: 700; }
 dialog.sheet p.sub { margin: 0 0 16px; color: var(--ink-2); font-size: .8125rem; }
 .dlg-field { display: grid; gap: 6px; margin-bottom: 14px; font-size: .8125rem; }
-.dlg-field input, .dlg-field select { height: 34px; border: 1px solid var(--line-strong); border-radius: 8px; padding: 0 10px; background: var(--surface); }
+.dlg-field input { border: 1px solid var(--line-strong); border-radius: 8px; padding: 8px 10px; background: var(--surface); }
+/* The mock's sheets have no selects; this keeps one the same height as an input beside it. */
+.dlg-field select { height: 36px; border: 1px solid var(--line-strong); border-radius: 8px; padding: 0 10px; background: var(--surface); }
 fieldset.dlg-field.plain { border: 0; padding: 0; min-inline-size: 0; gap: 2px; }
 fieldset.dlg-field.plain legend { padding: 0; margin-bottom: 6px; }
 .sheet-body .list + .section-title { margin-top: 16px; }
@@ -236,24 +238,26 @@ dl.props a { color: var(--accent); text-decoration: none; }
 .timeline .dot svg { width: 12px; height: 12px; }
 .timeline time { display: block; color: var(--ink-3); font-size: .75rem; }
 .timeline .body { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink-2); margin-top: 2px; }
+.timeline .inline-body { white-space: pre-wrap; overflow-wrap: anywhere; }
 .timeline label { display: flex; gap: 8px; align-items: flex-start; }
 .timeline input[type="checkbox"] { margin-top: 3px; accent-color: var(--accent); }
 .timeline .done { text-decoration: line-through; color: var(--ink-3); }
 .timeline .late { color: var(--bad); }
 
 /* composer */
-.composer { border: 1px solid var(--line-strong); border-radius: var(--r-m); background: var(--surface); margin-bottom: 20px; overflow: hidden; }
+.composer { border: 1px solid var(--line-strong); border-radius: var(--r-m); background: var(--surface); margin-bottom: 24px; overflow: hidden; }
 .composer .tabs { display: flex; gap: 2px; padding: 6px; border-bottom: 1px solid var(--line); }
-.composer .tabs button { border: 0; background: transparent; height: 26px; padding: 0 9px; border-radius: 6px; color: var(--ink-2); font-weight: 500; font-size: .8125rem; }
+.composer .tabs button { border: 0; background: transparent; height: 26px; padding: 0 10px; border-radius: 6px; color: var(--ink-2); font-weight: 500; font-size: .8125rem; }
 .composer .tabs button[aria-pressed="true"] { background: var(--hover); color: var(--ink); }
-.composer input.subject { width: 100%; border: 0; border-bottom: 1px solid var(--line); padding: 10px 14px; background: transparent; outline: none; }
-.composer textarea { width: 100%; border: 0; resize: vertical; padding: 10px 14px; min-height: 64px; background: transparent; outline: none; font: inherit; display: block; }
+.composer input.subject { width: 100%; border: 0; border-bottom: 1px solid var(--line); padding: 12px 14px; background: transparent; outline: none; }
+.composer textarea { width: 100%; border: 0; resize: none; padding: 12px 14px; min-height: 72px; background: transparent; outline: none; font: inherit; display: block; }
+.composer .foot .visibility { font-size: .75rem; }
 .composer .foot { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); }
 .composer .foot input[type="datetime-local"] { height: 28px; border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 6px; font: inherit; font-size: .8125rem; }
 .composer .foot .grow { flex: 1; }
 
 /* forms in sheets */
-.dlg-field textarea { border: 1px solid var(--line-strong); border-radius: 8px; padding: 8px 10px; background: var(--surface); font: inherit; min-height: 72px; resize: vertical; }
+.dlg-field textarea { border: 1px solid var(--line-strong); border-radius: 8px; padding: 8px 10px; background: var(--surface); font: inherit; resize: vertical; }
 .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
 
 /* search dialog */
@@ -367,6 +371,25 @@ dl.cycle dd { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 .switch:checked::after { transform: translateX(16px); }
 .deal-link { color: inherit; text-decoration: none; display: block; }
 .board-wrap { overflow: auto; height: 100%; background: var(--canvas); }
+/* Deal page: one "Documents and invoices" box, as in the mock. */
+.paperwork .item2 { display: flex; justify-content: space-between; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: .8125rem; }
+.paperwork .item2:last-child { border: 0; }
+.paperwork .item2 div { display: flex; flex-direction: column; min-width: 0; }
+.paperwork .item2 span.muted { font-size: .75rem; }
+.paperwork .item2 b { font-weight: 500; }
+.paperwork .item2 a { color: inherit; text-decoration: none; }
+.paperwork .item2 a:hover { text-decoration: underline; text-underline-offset: 2px; }
+.paperwork .item2 .btn { height: 26px; flex: none; }
+.paperwork .item2 a.btn:hover { text-decoration: none; }
+.status.draft { --c: var(--idle); } .status.wait { --c: var(--warn); } .status.issued { --c: var(--accent); } .status.done { --c: var(--ok); } .status.declined { --c: var(--bad); }
+/* Remove sits at the row's right and shows on hover or focus (app-only: the mock has no remove). */
+.cost .remove, .people .remove { height: 22px; padding: 0 6px; font-size: .75rem; opacity: 0; }
+.cost:hover .remove, .people li:hover .remove, .cost .remove:focus-visible, .people .remove:focus-visible { opacity: 1; }
+@media (hover: none) { .cost .remove, .people .remove { opacity: 1; } }
+.cost .amount-and-remove { display: flex; flex-direction: row; align-items: center; gap: 6px; }
+/* A writer changes the role with a select drawn as the mock's role pill. */
+.people select.role { appearance: none; -webkit-appearance: none; background: transparent; height: auto; line-height: inherit; cursor: pointer; }
+.box .add-person { height: 24px; padding: 0 8px; font-size: .78rem; margin-top: 10px; }
 .card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .col .add-here { width: 100%; border: 1px dashed var(--line-strong); background: transparent; border-radius: var(--r-m); height: 32px; color: var(--ink-3); font-size: .78rem; }
 .col .add-here:hover { color: var(--ink); background: var(--hover); }
@@ -380,7 +403,8 @@ dl.cycle dd { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 .poc h3 { white-space: nowrap; }
 
 @media (max-width: 760px) {
-  .board { grid-auto-columns: 82vw; padding: 12px 16px 140px; scroll-snap-type: x mandatory; }
+  .board-wrap { scroll-snap-type: x mandatory; }
+  .board { grid-auto-columns: 82vw; padding: 12px 16px 140px; }
   .col { scroll-snap-align: center; }
   .deal { grid-template-columns: 1fr; padding: 20px 16px 140px; gap: 24px; }
   dl.cycle { grid-template-columns: 1fr 1fr; gap: 10px 16px; }
