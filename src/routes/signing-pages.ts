@@ -35,7 +35,7 @@ button,input,textarea{font:inherit;color:inherit}
 .btn.quiet{border-color:transparent;background:transparent}.btn.quiet:hover{background:var(--hover)}
 .btn.danger{background:var(--bad);color:#fff;border-color:transparent}
 .btn.lg{height:44px;padding:0 18px;border-radius:var(--r-m);font-size:.95rem;width:100%;justify-content:center}
-.linkish{border:0;background:none;padding:0;color:var(--accent);cursor:pointer;font-size:inherit}
+.linkish{border:0;background:none;padding:0;color:var(--accent);cursor:pointer;font-size:inherit;text-decoration:underline}
 .dlg-field{display:grid;gap:6px;margin-bottom:14px;font-size:.8125rem}
 .dlg-field input{border:1px solid var(--line-strong);border-radius:8px;padding:8px 10px;background:var(--surface)}
 .dlg-field textarea{border:1px solid var(--line-strong);border-radius:8px;padding:8px 10px;background:var(--surface);resize:vertical}
