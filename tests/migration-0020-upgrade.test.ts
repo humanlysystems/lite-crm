@@ -1,6 +1,6 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { DELIVERY_STALE_AFTER_MS, failStaleDeliveries } from "../src/jobs/invoice-reconciler";
+import { DELIVERY_BACKSTOP_AFTER_MS, DELIVERY_STALE_AFTER_MS, failExpiredDeliveries, failStaleDeliveries } from "../src/jobs/invoice-reconciler";
 
 // 0020 adds the queued mark the reconciler relies on. Deliveries already pending on a live install were queued by
 // the code before it (in the same request), so they must count as queued: otherwise the first cron run would fail
@@ -39,6 +39,13 @@ describe("0020 on a populated database", () => {
     // Long past the window: the queued job is still left to deliver (or to the dead-letter handler if it dies).
     const muchLater = new Date(Date.parse(SENT_AT) + DELIVERY_STALE_AFTER_MS * 100);
     expect(await failStaleDeliveries(db, muchLater)).toBe(0);
+    expect(await failExpiredDeliveries(db, muchLater)).toBe(0);
     expect(await db.prepare("SELECT delivery_status FROM invoices WHERE id = 'inv-pending'").first()).toEqual({ delivery_status: "pending" });
+
+    // Past the queue's message retention no job can still be waiting (one may never have reached the queue, or
+    // carries a link rotated before the upgrade): the backstop fails it, so Email again shows.
+    const pastRetention = new Date(Date.parse(SENT_AT) + DELIVERY_BACKSTOP_AFTER_MS + 60_000);
+    expect(await failExpiredDeliveries(db, pastRetention)).toBe(1);
+    expect(await db.prepare("SELECT delivery_status, delivery_claim_id FROM invoices WHERE id = 'inv-pending'").first()).toEqual({ delivery_status: "failed", delivery_claim_id: null });
   });
 });

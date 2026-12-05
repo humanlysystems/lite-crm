@@ -1,8 +1,8 @@
 import { RETURNED_TO_DRAFT, sendApprovedInvoice } from "../invoices/approvals";
 import type { InvoiceRow } from "../invoices/repo";
-import { DELIVERY_NOT_QUEUED, emitOwedSentEvent } from "../invoices/send";
+import { DELIVERY_JOB_GAVE_UP, DELIVERY_NOT_IN_PROGRESS, DELIVERY_NOT_QUEUED, claimStaleCutoff, emitOwedSentEvent } from "../invoices/send";
 import { AppError } from "../lib/errors";
-import { MINUTE, iso } from "../lib/time";
+import { DAY, MINUTE, iso } from "../lib/time";
 
 // The cron's invoice reconciler. Send, the last approval and Email again each take several writes and a queue
 // call; when two of those fail in a row (D1 or the queue unreachable), the request can't record what it left
@@ -12,7 +12,10 @@ import { MINUTE, iso } from "../lib/time";
 //   1. a delivery still 'pending' that never got a job into the queue (no delivery_queued_at for its link) long
 //      after it went pending: marked failed, so the app shows "Email not delivered" with Email again. Never
 //      re-sent here: whether to email the customer is a person's call. A delivery whose job was queued is left
-//      alone however long the queue holds it (a backlog, or a paused queue);
+//      alone while the queue may still hold that job (a backlog, or a paused queue); past the longest a message
+//      can live in the queue, any delivery still pending is marked failed whatever its marks say (the backstop),
+//      so a mark with no job behind it can never strand a delivery. Neither touches a delivery whose job holds
+//      a live claim (it may be mailing right now);
 //   2. an invoice awaiting approval whose every step is approved (the last approval was recorded, the send that
 //      should follow it was not): sent as the last approver, or back to draft if Send refuses;
 //   3. an invoice.sent webhook event still owed (sent_event_owed) after its request is long finished: emitted.
@@ -20,11 +23,30 @@ import { MINUTE, iso } from "../lib/time";
 /**
  * How long a delivery may stay 'pending' with no queued job recorded before it counts as having none. The window
  * covers a request still between its pending write and its queue call (or the mark after it), which takes
- * seconds. Queued jobs are never timed out here: time waiting in the queue is unbounded (a paused queue), and
- * the job itself records its outcome. Should a job turn up after its delivery was failed, it skips a delivery no
- * longer 'pending' (deliverInvoice), so marking it failed can never cause a second email by itself.
+ * seconds. Queued jobs are left to the backstop below: a job may wait in a paused or backlogged queue for as long
+ * as the queue keeps it. Should a job turn up after its delivery was failed, it skips a delivery no longer
+ * 'pending' (deliverInvoice), so marking it failed can never cause a second email by itself.
  */
 export const DELIVERY_STALE_AFTER_MS = 30 * MINUTE;
+
+/**
+ * The longest a message can live in the JOBS queue. Cloudflare Queues deletes a message once it is older than the
+ * queue's message retention period, without running it again or sending it to the dead-letter queue. The queues
+ * are created by scripts/deploy.mjs with `wrangler queues create` and no retention option, so they keep
+ * Cloudflare's default: 345600 seconds (4 days), per developers.cloudflare.com/queues/configuration/configure-queues/
+ * (configurable up to 14 days; raise this if the queue's retention is ever raised).
+ */
+export const QUEUE_MESSAGE_RETENTION_MS = 4 * DAY;
+
+/**
+ * The backstop: a delivery 'pending' this long after it went pending has no job that can still run, whatever its
+ * queued mark says (a request that died between the mark and JOBS.send, a queue refusal whose failure write also
+ * failed, a message the queue expired, rows the 0020 backfill marked queued whose job was long gone). The day of
+ * margin covers clock skew and a message handed to the queue a little after delivery_pending_since. If the queue's
+ * retention is longer than assumed, a still-queued job then finds the delivery failed and skips: the invoice shows
+ * Email again, never a second email.
+ */
+export const DELIVERY_BACKSTOP_AFTER_MS = QUEUE_MESSAGE_RETENTION_MS + DAY;
 
 /** How long after its last approval an invoice still awaiting approval counts as stranded. A live request takes seconds. */
 export const STRANDED_APPROVAL_AFTER_MS = 15 * MINUTE;
@@ -56,6 +78,9 @@ export async function reconcileInvoices(env: Env, now = new Date()): Promise<Rec
   await isolated("staleDeliveries", async () => {
     result.deliveriesMarkedFailed = await failStaleDeliveries(env.DB, now);
   });
+  await isolated("expiredDeliveries", async () => {
+    result.deliveriesMarkedFailed += await failExpiredDeliveries(env.DB, now);
+  });
   await isolated("owedSentEvents", async () => {
     result.sentEventsEmitted = await emitOwedSentEvents(env, now);
   });
@@ -77,20 +102,40 @@ function logRepairFailure(repair: string, invoiceId: string | undefined, error: 
 const cutoff = (now: Date, ageMs: number) => iso(new Date(now.getTime() - ageMs));
 
 /**
- * Repair 1: deliveries 'pending' for longer than DELIVERY_STALE_AFTER_MS whose job was never queued for the
+ * Repair 1a: deliveries 'pending' for longer than DELIVERY_STALE_AFTER_MS whose job was never queued for the
  * current link (delivery_queued_at unset) become failed with the same reason a failed queue call records
- * (DELIVERY_NOT_QUEUED). Guarded on 'pending' and the missing mark again in the UPDATE, so neither an outcome the
- * delivery job records meanwhile nor a job queued meanwhile is overwritten.
+ * (DELIVERY_NOT_QUEUED). Guarded on 'pending', the missing mark and no live claim again in the UPDATE, so neither
+ * an outcome the delivery job records meanwhile, a job queued meanwhile, nor a job mailing right now is overwritten.
  */
 export async function failStaleDeliveries(db: D1Database, now: Date): Promise<number> {
   const result = await db
     .prepare(
-      `UPDATE invoices SET delivery_status = 'failed', delivery_error = ?
-        WHERE delivery_status = 'pending' AND delivery_queued_at IS NULL
+      `UPDATE invoices SET delivery_status = 'failed', delivery_error = ?, delivery_claim_id = NULL, delivery_claimed_at = NULL
+        WHERE delivery_status = 'pending' AND delivery_queued_at IS NULL AND ${DELIVERY_NOT_IN_PROGRESS}
           AND id IN (SELECT id FROM invoices WHERE delivery_status = 'pending' AND delivery_queued_at IS NULL AND delivery_pending_since <= ?
                       ORDER BY delivery_pending_since LIMIT ?)`,
     )
-    .bind(DELIVERY_NOT_QUEUED, cutoff(now, DELIVERY_STALE_AFTER_MS), RECONCILE_BATCH)
+    .bind(DELIVERY_NOT_QUEUED, claimStaleCutoff(now), cutoff(now, DELIVERY_STALE_AFTER_MS), RECONCILE_BATCH)
+    .run();
+  return result.meta.changes;
+}
+
+/**
+ * Repair 1b, the backstop: any delivery still 'pending' longer than DELIVERY_BACKSTOP_AFTER_MS, queued mark or
+ * not, becomes failed with the reason a job that gave up records (DELIVERY_JOB_GAVE_UP), so Email again shows.
+ * Never while a job holds a live claim (it may be mailing right now; its own outcome write follows). A stale claim
+ * is cleared with it. The candidates exclude live claims too, so a claimed row can't use up a run's batch.
+ */
+export async function failExpiredDeliveries(db: D1Database, now: Date): Promise<number> {
+  const claimCutoff = claimStaleCutoff(now);
+  const result = await db
+    .prepare(
+      `UPDATE invoices SET delivery_status = 'failed', delivery_error = ?, delivery_claim_id = NULL, delivery_claimed_at = NULL
+        WHERE delivery_status = 'pending' AND ${DELIVERY_NOT_IN_PROGRESS}
+          AND id IN (SELECT id FROM invoices WHERE delivery_status = 'pending' AND delivery_pending_since <= ? AND ${DELIVERY_NOT_IN_PROGRESS}
+                      ORDER BY delivery_pending_since LIMIT ?)`,
+    )
+    .bind(DELIVERY_JOB_GAVE_UP, claimCutoff, cutoff(now, DELIVERY_BACKSTOP_AFTER_MS), claimCutoff, RECONCILE_BATCH)
     .run();
   return result.meta.changes;
 }

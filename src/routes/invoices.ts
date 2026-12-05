@@ -33,6 +33,7 @@ import {
   EMAIL_NOT_QUEUED,
   SendCommittedError,
   afterSend,
+  claimStaleCutoff,
   deliverCommittedSend,
   deliveryInProgress,
   queueDelivery,
@@ -512,13 +513,15 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const invoice = await visibleInvoice(c);
     if (!invoice.number) throw new AppError(409, "not_sent", "Send the invoice first.");
     const viewToken = randomToken();
-    // Refused while the current email may be on its way (claimed by its job), as for a new view link: that email's
-    // link would die on arrival and the customer would get two. Checked in the same statement that replaces it.
+    // Refused while the current email may be on its way (a live claim by its job), as for a new view link: that
+    // email's link would die on arrival and the customer would get two. Checked in the same statement that replaces
+    // it. A stale claim (its consumer can no longer be running) is cleared here instead.
     const replaced = await c.env.DB.prepare(
-      `UPDATE invoices SET view_token_hash = ?, delivery_status = 'pending', delivery_error = '', delivery_pending_since = ?, delivery_queued_at = NULL, delivery_claimed_at = NULL
+      `UPDATE invoices SET view_token_hash = ?, delivery_status = 'pending', delivery_error = '', delivery_pending_since = ?, delivery_queued_at = NULL,
+              delivery_claim_id = NULL, delivery_claimed_at = NULL
         WHERE id = ? AND ${DELIVERY_NOT_IN_PROGRESS}`,
     )
-      .bind(await sha256Hex(viewToken), nowIso(), invoice.id)
+      .bind(await sha256Hex(viewToken), nowIso(), invoice.id, claimStaleCutoff())
       .run();
     if (replaced.meta.changes === 0) throw deliveryInProgress();
     // A queue failure is recorded as "Email not delivered" (Email again stays available), as on Send. Unlike
@@ -533,7 +536,8 @@ export const invoiceRoutes = new Hono<AppEnv>()
   // carries a dead link and does nothing (deliverInvoice), so while the delivery is pending a replacement job
   // carrying the new link is queued here; if that fails, queueDelivery marks the delivery failed (Email again).
   // Once that job has claimed the delivery the email may already be on its way with the current link, so the link
-  // is not replaced then (409 delivery_in_progress) until the job records its outcome, moments later.
+  // is not replaced then (409 delivery_in_progress) until the job records its outcome, moments later, or its claim
+  // goes stale (CLAIM_STALE_AFTER_MS), which this clears.
   .post("/:id/view-link", INVOICE_WRITERS, async (c) => {
     const invoice = await visibleInvoice(c);
     if (!invoice.number) throw new AppError(409, "not_sent", "Send the invoice first.");
@@ -544,10 +548,10 @@ export const invoiceRoutes = new Hono<AppEnv>()
     // job for the new link. The queued mark belongs to the old link. The audit row is written only on a change.
     const [rotated] = await c.env.DB.batch([
       c.env.DB.prepare(
-        `UPDATE invoices SET view_token_hash = ?, delivery_queued_at = NULL,
+        `UPDATE invoices SET view_token_hash = ?, delivery_queued_at = NULL, delivery_claim_id = NULL, delivery_claimed_at = NULL,
                 delivery_pending_since = CASE WHEN delivery_status = 'pending' THEN ? ELSE delivery_pending_since END
           WHERE id = ? AND ${DELIVERY_NOT_IN_PROGRESS} RETURNING delivery_status`,
-      ).bind(await sha256Hex(viewToken), nowIso(), invoice.id),
+      ).bind(await sha256Hex(viewToken), nowIso(), invoice.id, claimStaleCutoff()),
       auditStatementAfterChange(c.env.DB, { actorId: actor.id, action: "invoice.view_link_created", objectType: "invoice", objectId: invoice.id }),
     ]);
     const rotatedRows = rotated!.results as { delivery_status: string | null }[];
@@ -562,9 +566,10 @@ export const invoiceRoutes = new Hono<AppEnv>()
     await c.env.DB.batch([
       // A pending delivery's queued job carries the revoked link and will do nothing (deliverInvoice): clearing
       // its queued mark lets the reconciler mark it failed once its window passes, so Email again shows. Revoking is
-      // never refused, even while a job is mailing the link (claimed): that job then cannot record the email as
-      // sent (deliverInvoice), so the reconciler fails it the same way and the customer can be sent a working link.
-      c.env.DB.prepare("UPDATE invoices SET view_token_hash = NULL, delivery_queued_at = NULL, delivery_claimed_at = NULL WHERE id = ?").bind(invoice.id),
+      // never refused, even while a job is mailing the link (claimed): clearing its claim means that job then cannot
+      // record the email as sent (every outcome is guarded on its claim id), so the reconciler fails it the same way
+      // and the customer can be sent a working link.
+      c.env.DB.prepare("UPDATE invoices SET view_token_hash = NULL, delivery_queued_at = NULL, delivery_claim_id = NULL, delivery_claimed_at = NULL WHERE id = ?").bind(invoice.id),
       auditStatement(c.env.DB, { actorId: actor.id, action: "invoice.view_link_revoked", objectType: "invoice", objectId: invoice.id }),
     ]);
     return c.json({ ok: true });

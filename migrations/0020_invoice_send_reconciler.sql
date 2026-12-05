@@ -6,26 +6,35 @@
 ALTER TABLE invoices ADD COLUMN delivery_pending_since TEXT;
 UPDATE invoices SET delivery_pending_since = COALESCE(sent_at, updated_at) WHERE delivery_status = 'pending';
 
--- When the delivery job carrying the current view link was handed to the queue: queueDelivery writes it just
--- before JOBS.send, and if the queue refuses the job it marks the delivery failed instead. Cleared whenever the
--- link changes, so it always speaks for the current link. A pending delivery with it set has a job in the queue,
--- however backlogged or paused, and the reconciler leaves it alone (a job that throws on every retry is marked
--- failed by the dead-letter handler instead); one still unset long after delivery_pending_since never got a job,
--- and the reconciler marks it failed so Email again shows.
+-- When the delivery job carrying the current view link was about to be handed to the queue: queueDelivery writes
+-- it just before JOBS.send, and if the queue refuses the job it marks the delivery failed instead. Cleared whenever
+-- the link changes, so it always speaks for the current link. A pending delivery with it set most likely has a job in
+-- the queue, however backlogged or paused, and the reconciler gives it until the queue's message retention has
+-- surely passed (its backstop, DELIVERY_BACKSTOP_AFTER_MS) before marking it failed; one still unset 30 minutes
+-- after delivery_pending_since never got a job, and the reconciler marks it failed then. Either way Email again shows.
+-- The mark is a hint that shortens nothing, never a promise: the backstop fails a marked delivery whose job is gone
+-- (the request died before JOBS.send, the message expired), so no mark can strand a delivery.
 --
--- Backfill: deliveries already pending were queued by the code before this column existed (it queued the job in
--- the same request), so they count as queued from sent_at and the reconciler never times them out.
+-- Backfill: deliveries already pending were mostly queued by the code before this column existed (it queued the job
+-- in the same request), so they count as queued from sent_at; otherwise the first cron run would fail deliveries
+-- whose jobs are only waiting in a paused or backlogged queue. The few whose job never reached the queue, or whose
+-- job carries a link rotated before the upgrade, are caught by the backstop instead.
 ALTER TABLE invoices ADD COLUMN delivery_queued_at TEXT;
 UPDATE invoices SET delivery_queued_at = COALESCE(sent_at, updated_at) WHERE delivery_status = 'pending';
-CREATE INDEX invoices_delivery_pending ON invoices(delivery_pending_since) WHERE delivery_status = 'pending' AND delivery_queued_at IS NULL;
+-- Serves both reconciler repairs: the 30-minute one for unmarked deliveries and the backstop for every pending one.
+CREATE INDEX invoices_delivery_pending ON invoices(delivery_pending_since) WHERE delivery_status = 'pending';
 
--- When the delivery job for the current link claimed the delivery, just before handing the email to the mail
--- provider (deliverInvoice). While it is set on a pending delivery the email may be on its way with that link, so a
--- new view link or Email again is refused until the job records its outcome (which clears it). A separate column
--- rather than a new delivery_status value such as 'sending': delivery_status has a CHECK constraint (0006), and
--- widening it means rebuilding invoices, which other tables reference by foreign key; a nullable column needs no
--- rebuild, and everything that reads delivery_status (the app's "Email queued", the reconciler) keeps working
--- because a claimed delivery is still 'pending'. Existing rows start unclaimed.
+-- The claim one delivery job holds while it renders the PDF and hands the email to the mail provider
+-- (deliverInvoice): a fresh random id per attempt, and when it was taken. A job claims only when no other claim is
+-- held or the held one is stale (older than CLAIM_STALE_AFTER_MS, beyond the queue consumer's wall-clock limit), in
+-- one guarded UPDATE, so of two consumers carrying the same job exactly one mails; every outcome write is guarded on
+-- the claim id and clears both columns. While a live claim is held, a new view link or Email again is refused and
+-- the reconciler leaves the delivery alone; a stale claim is cleared by them instead. Separate columns rather than a
+-- new delivery_status value such as 'sending': delivery_status has a CHECK constraint (0006), and widening it means
+-- rebuilding invoices, which other tables reference by foreign key; nullable columns need no rebuild, and
+-- everything that reads delivery_status (the app's "Email queued", the reconciler) keeps working because a claimed
+-- delivery is still 'pending'. Existing rows start unclaimed.
+ALTER TABLE invoices ADD COLUMN delivery_claim_id TEXT;
 ALTER TABLE invoices ADD COLUMN delivery_claimed_at TEXT;
 
 -- 1 from the moment Send numbers an invoice until its invoice.sent webhook event is recorded. Set in the same

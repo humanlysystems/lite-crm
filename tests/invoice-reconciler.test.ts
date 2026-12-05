@@ -1,7 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { sendApprovedInvoice, submitForApproval } from "../src/invoices/approvals";
-import { DELIVERY_JOB_GAVE_UP, SENT_NOT_QUEUED, SENT_NOT_SHOWN, SendCommittedError, deliverCommittedSend, sentEventId } from "../src/invoices/send";
-import { DELIVERY_STALE_AFTER_MS, OWED_EVENT_AFTER_MS, STRANDED_APPROVAL_AFTER_MS, reconcileInvoices } from "../src/jobs/invoice-reconciler";
+import {
+  CLAIM_HELD_RETRY_SECONDS,
+  CLAIM_STALE_AFTER_MS,
+  DELIVERY_JOB_GAVE_UP,
+  SENT_NOT_QUEUED,
+  SENT_NOT_SHOWN,
+  SendCommittedError,
+  deliverCommittedSend,
+  sentEventId,
+} from "../src/invoices/send";
+import { DELIVERY_BACKSTOP_AFTER_MS, DELIVERY_STALE_AFTER_MS, OWED_EVENT_AFTER_MS, STRANDED_APPROVAL_AFTER_MS, reconcileInvoices } from "../src/jobs/invoice-reconciler";
 import { DEAD_LETTER_QUEUE, type Job, handleJobs, handleSchedule } from "../src/jobs/queue";
 import { MINUTE } from "../src/lib/time";
 import { json, sessionAs } from "./helpers";
@@ -92,6 +101,56 @@ function beforeBatch(env: Env, race: () => Promise<void>): Env {
     },
   });
   return { ...env, DB };
+}
+
+/** An Env whose first delivery claim runs `race` before it executes: the window between a job's link check and its claim. */
+function beforeClaim(env: Env, race: () => Promise<void>): Env {
+  let raced = false;
+  const DB = new Proxy(env.DB, {
+    get(target, key) {
+      if (key === "prepare") {
+        return (sql: string) => {
+          const statement = target.prepare(sql);
+          if (!sql.includes("SET delivery_claim_id = ?, delivery_claimed_at = ?")) return statement;
+          return {
+            bind: (...values: unknown[]) => ({
+              run: async () => {
+                if (!raced) {
+                  raced = true;
+                  await race();
+                }
+                return statement.bind(...values).run();
+              },
+            }),
+          };
+        };
+      }
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { ...env, DB };
+}
+
+/** As a consumer that claimed the delivery at `claimedAt` and then died (or is still working) leaves it. */
+const holdClaim = (env: Env, id: string, claimedAt: string) =>
+  env.DB.prepare("UPDATE invoices SET delivery_claim_id = 'another-consumer', delivery_claimed_at = ? WHERE id = ?").bind(claimedAt, id).run();
+
+const claimOf = (env: Env, id: string) => env.DB.prepare("SELECT delivery_claim_id, delivery_claimed_at FROM invoices WHERE id = ?").bind(id).first();
+
+/** Runs one delivery message through the JOBS consumer and reports whether it was acked or asked to come back. */
+async function consumeOnce(env: Env, job: Job): Promise<{ acked: boolean; retryDelaySeconds: number | null }> {
+  const outcome = { acked: false, retryDelaySeconds: null as number | null };
+  const message = {
+    id: "m",
+    body: job,
+    attempts: 1,
+    timestamp: new Date(),
+    ack: () => void (outcome.acked = true),
+    retry: (options?: { delaySeconds?: number }) => void (outcome.retryDelaySeconds = options?.delaySeconds ?? 0),
+  };
+  await handleJobs({ queue: "lite-crm-jobs", messages: [message], ackAll() {}, retryAll() {} } as unknown as MessageBatch<Job>, env);
+  return outcome;
 }
 
 const invoiceRow = (env: Env, id: string) =>
@@ -432,16 +491,10 @@ describe("a new view link while the email is still queued", () => {
     const oldJob = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
     jobs.length = 0;
 
-    // The old job has passed its link check and is rendering the PDF when the new link is made.
+    // The old job has passed its link check and is about to claim when the new link is made.
     let newLinkStatus = 0;
-    const pausingBrowser = {
-      quickAction: async (action: string, options: { html?: string }) => {
-        newLinkStatus = (await newLink(env, cookie, inv.id)).status;
-        return env.BROWSER.quickAction(action as never, options as never);
-      },
-    } as unknown as BrowserRun;
     const before = sent.length;
-    await runJobs({ ...env, BROWSER: pausingBrowser }, [oldJob]);
+    await runJobs(beforeClaim(env, async () => void (newLinkStatus = (await newLink(env, cookie, inv.id)).status)), [oldJob]);
     expect(newLinkStatus).toBe(200);
     expect(sent.length).toBe(before);
     expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "pending" });
@@ -454,20 +507,24 @@ describe("a new view link while the email is still queued", () => {
     expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "sent" });
   });
 
-  it("lets a retry of the same job finish a delivery it claimed before crashing", async () => {
+  it("is refused while the job renders the PDF, since the claim is taken before it", async () => {
     const { env, cookie, user, jobs, sent } = await sessionAs("admin");
     const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
     await send(env, cookie, inv);
     const job = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
     jobs.length = 0;
-    // As a worker that died after claiming leaves it: still pending, claimed, same link.
-    await env.DB.prepare("UPDATE invoices SET delivery_claimed_at = ? WHERE id = ?").bind(ago(MINUTE), inv.id).run();
-    expect((await newLink(env, cookie, inv.id)).status).toBe(409);
-
+    let newLinkStatus = 0;
+    const pausingBrowser = {
+      quickAction: async (action: string, options: { html?: string }) => {
+        newLinkStatus = (await newLink(env, cookie, inv.id)).status;
+        return env.BROWSER.quickAction(action as never, options as never);
+      },
+    } as unknown as BrowserRun;
     const before = sent.length;
-    await runJobs(env, [job]);
+    await runJobs({ ...env, BROWSER: pausingBrowser }, [job]);
+    expect(newLinkStatus).toBe(409);
     expect(sent.length).toBe(before + 1);
-    expect(await env.DB.prepare("SELECT delivery_status, delivery_claimed_at FROM invoices WHERE id = ?").bind(inv.id).first()).toEqual({ delivery_status: "sent", delivery_claimed_at: null });
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "sent" });
   });
 
   it("writes the audit row only when the link was replaced", async () => {
@@ -478,9 +535,22 @@ describe("a new view link while the email is still queued", () => {
     const created = () => env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'invoice.view_link_created' AND object_id = ?").bind(inv.id).first<{ n: number }>();
     expect((await newLink(env, cookie, inv.id)).status).toBe(200);
     expect((await created())!.n).toBe(1);
-    await env.DB.prepare("UPDATE invoices SET delivery_claimed_at = ? WHERE id = ?").bind(ago(MINUTE), inv.id).run();
+    await holdClaim(env, inv.id, ago(MINUTE));
     expect((await newLink(env, cookie, inv.id)).status).toBe(409);
     expect((await created())!.n).toBe(1);
+  });
+
+  it("is not blocked by a stale claim, which it clears", async () => {
+    const { env, cookie, user, jobs } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    jobs.length = 0;
+    await holdClaim(env, inv.id, ago(CLAIM_STALE_AFTER_MS + MINUTE));
+    expect((await newLink(env, cookie, inv.id)).status).toBe(200);
+    expect(await claimOf(env, inv.id)).toEqual({ delivery_claim_id: null, delivery_claimed_at: null });
+    await holdClaim(env, inv.id, ago(CLAIM_STALE_AFTER_MS + MINUTE));
+    expect((await json(env, cookie, "POST", `/api/invoices/${inv.id}/resend`)).status).toBe(200);
+    expect(await claimOf(env, inv.id)).toEqual({ delivery_claim_id: null, delivery_claimed_at: null });
   });
 
   it("queues nothing when the email already went out", async () => {
@@ -654,6 +724,154 @@ describe("a delivery job that gave up after its retries", () => {
     const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
     await deadLetter(env, oldJob);
     quiet.mockRestore();
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "pending" });
+  });
+});
+
+describe("exclusive delivery claims", () => {
+  const newLink = (env: Env, cookie: string, id: string) => json<Err>(env, cookie, "POST", `/api/invoices/${id}/view-link`);
+
+  it("lets only one of two consumers carrying the same job mail; the other comes back later and finds it sent", async () => {
+    const { env, cookie, user, jobs, sent } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    const job = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
+    jobs.length = 0;
+
+    // The queue hands the same message to a second consumer while the first is inside the provider call.
+    let duplicate: { acked: boolean; retryDelaySeconds: number | null } | undefined;
+    const pausingEmail = {
+      send: async (message: EmailMessageBuilder) => {
+        duplicate = await consumeOnce(env, job);
+        return env.EMAIL.send(message);
+      },
+    } as unknown as SendEmail;
+    const before = sent.length;
+    const first = await consumeOnce({ ...env, EMAIL: pausingEmail }, job);
+    expect(first).toEqual({ acked: true, retryDelaySeconds: null });
+    expect(duplicate).toEqual({ acked: false, retryDelaySeconds: CLAIM_HELD_RETRY_SECONDS });
+    expect(sent.length).toBe(before + 1);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "sent" });
+    expect(await claimOf(env, inv.id)).toEqual({ delivery_claim_id: null, delivery_claimed_at: null });
+
+    // The duplicate's retry finds the delivery sent and mails nothing.
+    expect(await consumeOnce(env, job)).toEqual({ acked: true, retryDelaySeconds: null });
+    expect(sent.length).toBe(before + 1);
+  });
+
+  it("lets a duplicate's failure neither overwrite the holder's outcome nor release its claim", async () => {
+    const { env, cookie, user, jobs, sent } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    const job = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
+    jobs.length = 0;
+    await holdClaim(env, inv.id, ago(MINUTE));
+    // The duplicate's PDF render would fail, but it never gets that far: it can't claim.
+    const brokenBrowser = { quickAction: async () => Promise.reject(new Error("render failed")) } as unknown as BrowserRun;
+    const before = sent.length;
+    expect(await consumeOnce({ ...env, BROWSER: brokenBrowser }, job)).toEqual({ acked: false, retryDelaySeconds: CLAIM_HELD_RETRY_SECONDS });
+    expect(sent.length).toBe(before);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "pending" });
+    expect(await claimOf(env, inv.id)).toMatchObject({ delivery_claim_id: "another-consumer" });
+  });
+
+  it("picks up a crashed claimant's delivery once its claim is stale, and mails once", async () => {
+    const { env, cookie, user, jobs, sent } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    const job = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
+    jobs.length = 0;
+    // A consumer claimed a minute ago and died.
+    await holdClaim(env, inv.id, ago(MINUTE));
+    expect((await newLink(env, cookie, inv.id)).status).toBe(409);
+    const before = sent.length;
+    expect(await consumeOnce(env, job)).toEqual({ acked: false, retryDelaySeconds: CLAIM_HELD_RETRY_SECONDS });
+    expect(sent.length).toBe(before);
+
+    // By the time the queue brings the job back, the dead claim is stale.
+    await holdClaim(env, inv.id, ago(CLAIM_STALE_AFTER_MS + MINUTE));
+    expect(await consumeOnce(env, job)).toEqual({ acked: true, retryDelaySeconds: null });
+    expect(sent.length).toBe(before + 1);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "sent" });
+    expect(await claimOf(env, inv.id)).toEqual({ delivery_claim_id: null, delivery_claimed_at: null });
+    expect(await consumeOnce(env, job)).toEqual({ acked: true, retryDelaySeconds: null });
+    expect(sent.length).toBe(before + 1);
+  });
+
+  it("is released by revoking the link, after which the holder can't record the email as sent", async () => {
+    const { env, cookie, user, jobs } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    const job = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
+    jobs.length = 0;
+    const revokingEmail = {
+      send: async (message: EmailMessageBuilder) => {
+        expect((await json(env, cookie, "DELETE", `/api/invoices/${inv.id}/view-link`)).status).toBe(200);
+        return env.EMAIL.send(message);
+      },
+    } as unknown as SendEmail;
+    await consumeOnce({ ...env, EMAIL: revokingEmail }, job);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "pending" });
+    expect(await claimOf(env, inv.id)).toEqual({ delivery_claim_id: null, delivery_claimed_at: null });
+  });
+});
+
+describe("the delivery backstop", () => {
+  const afterBackstop = () => new Date(Date.now() + DELIVERY_BACKSTOP_AFTER_MS + MINUTE);
+
+  it("fails a delivery marked queued whose job never reached the queue, once no job can still be waiting", async () => {
+    const { env, cookie, user, jobs, sent } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    // The mark is written, then the request dies before JOBS.send.
+    const deadQueue = { send: async () => Promise.reject(new Error("worker terminated")), sendBatch: async () => undefined } as unknown as Queue;
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const noFailureRecord = failingDb(env, (sql) => sql.startsWith("UPDATE invoices SET delivery_status = 'failed', delivery_error = ? WHERE id = ? AND view_token_hash = ?"), { JOBS: deadQueue });
+    await send(noFailureRecord, cookie, inv);
+    quiet.mockRestore();
+    const row = await env.DB.prepare("SELECT delivery_status, delivery_queued_at FROM invoices WHERE id = ?").bind(inv.id).first<{ delivery_status: string; delivery_queued_at: string | null }>();
+    expect(row).toMatchObject({ delivery_status: "pending" });
+    expect(row!.delivery_queued_at).not.toBeNull();
+    expect(jobs.some((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)).toBe(false);
+
+    // Inside the queue's retention a job could still be waiting: left alone.
+    await reconcileInvoices(env, new Date(Date.now() + DELIVERY_BACKSTOP_AFTER_MS - MINUTE * 60));
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "pending" });
+
+    const before = sent.length;
+    const result = await reconcileInvoices(env, afterBackstop());
+    expect(result.deliveriesMarkedFailed).toBeGreaterThanOrEqual(1);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "failed", delivery_error: DELIVERY_JOB_GAVE_UP });
+    expect(sent.length).toBe(before);
+  });
+
+  it("never fails a delivery whose job holds a live claim, and fails it once that claim is stale", async () => {
+    const { env, cookie, user, jobs } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    jobs.length = 0;
+    const later = afterBackstop();
+    // Claimed a minute before the reconciler runs.
+    await holdClaim(env, inv.id, new Date(later.getTime() - MINUTE).toISOString());
+    await reconcileInvoices(env, later);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "pending" });
+
+    await holdClaim(env, inv.id, new Date(later.getTime() - CLAIM_STALE_AFTER_MS - MINUTE).toISOString());
+    await reconcileInvoices(env, later);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "failed", delivery_error: DELIVERY_JOB_GAVE_UP });
+    expect(await claimOf(env, inv.id)).toEqual({ delivery_claim_id: null, delivery_claimed_at: null });
+  });
+
+  it("leaves a live claim to the dead-letter handler's retry instead of failing it", async () => {
+    const { env, cookie, user, jobs } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    const job = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
+    jobs.length = 0;
+    await holdClaim(env, inv.id, ago(MINUTE));
+    let retryDelay: number | undefined;
+    const message = { id: "dead", body: job, attempts: 3, timestamp: new Date(), ack() {}, retry: (o?: { delaySeconds?: number }) => void (retryDelay = o?.delaySeconds) };
+    await handleJobs({ queue: DEAD_LETTER_QUEUE, messages: [message], ackAll() {}, retryAll() {} } as unknown as MessageBatch<Job>, env);
+    expect(retryDelay).toBe(CLAIM_HELD_RETRY_SECONDS);
     expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "pending" });
   });
 });

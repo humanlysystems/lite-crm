@@ -3,7 +3,7 @@ import { sendMail } from "../email/send-mail";
 import { emitEvent } from "../events";
 import { randomToken, sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
-import { nowIso } from "../lib/time";
+import { MINUTE, iso, nowIso } from "../lib/time";
 import { COUNTER_KEYS, formatNumber, getBusinessProfile, getCounter, getInvoiceSettings, getPrintApproverName, getSealMode, sealApplies } from "./billing-settings";
 import { renderInvoicePdf } from "./pdf";
 import { type ApprovedBy, formatAmount, formatDate } from "./render";
@@ -174,7 +174,7 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
       env.DB
         .prepare(
           `UPDATE invoices SET number = ?, status = 'sent', snapshot = ?, issue_date = ?, sent_at = ?, view_token_hash = ?,
-                  delivery_status = 'pending', delivery_error = '', delivery_pending_since = ?, delivery_queued_at = NULL, delivery_claimed_at = NULL,
+                  delivery_status = 'pending', delivery_error = '', delivery_pending_since = ?, delivery_queued_at = NULL, delivery_claim_id = NULL, delivery_claimed_at = NULL,
                   sent_event_owed = CASE WHEN kind = 'invoice' THEN 1 ELSE 0 END,
                   version = version + 1, updated_at = ?, updated_by = ?
             WHERE id = ? AND status = ? AND version = ?
@@ -239,8 +239,9 @@ export const EMAIL_NOT_QUEUED = "email_not_queued";
  * The invoice is already numbered and sent when this runs, so a queue failure must not undo or hide that: it is
  * recorded as a failed delivery, which the app shows as "Email not delivered" with Email again, the same state a
  * failed delivery job leaves. Without it the invoice would say "Email queued" forever with no job behind it.
- * Known gap: if the queue refuses and recording that failure fails too, the delivery stays pending with the mark
- * set and nothing in the queue. It takes both the queue and D1 failing within one request.
+ * If the request dies between the mark and JOBS.send, or the queue refuses and recording that failure fails too,
+ * the delivery stays pending with the mark set and nothing in the queue: the reconciler's backstop
+ * (DELIVERY_BACKSTOP_AFTER_MS, longer than any queued job can live) marks it failed.
  */
 export async function queueDelivery(env: Env, invoiceId: string, viewToken: string): Promise<boolean> {
   const viewTokenHash = await sha256Hex(viewToken);
@@ -273,15 +274,24 @@ export const DELIVERY_JOB_GAVE_UP = "The email could not be sent";
 /**
  * For the dead-letter handler: a delivery job that threw on every retry (D1 unreachable on its first read, say)
  * never recorded an outcome, and its delivery carries the queued mark, so the reconciler would leave it 'pending'
- * forever. Marking it failed shows "Email not delivered" with Email again. Guarded on the job's link and on
- * 'pending', so a newer delivery (Email again, a new view link) or an outcome recorded meanwhile is left alone.
+ * until the reconciler's backstop. Marking it failed shows "Email not delivered" with Email again. Guarded on the
+ * job's link and on 'pending', so a newer delivery (Email again, a new view link) or an outcome recorded meanwhile
+ * is left alone, and on there being no live claim: a duplicate of this job may be mailing right now, and its
+ * outcome must not be overwritten. Returns "held" in that case so the handler retries once the claim is stale.
  */
-export async function failDeadDeliveryJob(env: Env, job: InvoiceDeliverJob): Promise<void> {
-  await env.DB.prepare(
-    "UPDATE invoices SET delivery_status = 'failed', delivery_error = ?, delivery_claimed_at = NULL WHERE id = ? AND view_token_hash = ? AND delivery_status = 'pending'",
+export async function failDeadDeliveryJob(env: Env, job: InvoiceDeliverJob): Promise<"done" | "held"> {
+  const jobTokenHash = await sha256Hex(job.viewToken);
+  const failed = await env.DB.prepare(
+    `UPDATE invoices SET delivery_status = 'failed', delivery_error = ?, delivery_claim_id = NULL, delivery_claimed_at = NULL
+      WHERE id = ? AND view_token_hash = ? AND delivery_status = 'pending' AND ${DELIVERY_NOT_IN_PROGRESS}`,
   )
-    .bind(DELIVERY_JOB_GAVE_UP, job.invoiceId, await sha256Hex(job.viewToken))
+    .bind(DELIVERY_JOB_GAVE_UP, job.invoiceId, jobTokenHash, claimStaleCutoff())
     .run();
+  if (failed.meta.changes === 1) return "done";
+  const held = await env.DB.prepare("SELECT 1 AS held FROM invoices WHERE id = ? AND view_token_hash = ? AND delivery_status = 'pending'")
+    .bind(job.invoiceId, jobTokenHash)
+    .first<{ held: number }>();
+  return held ? "held" : "done";
 }
 
 /** Queues the email and the webhook event for a freshly sent invoice, and returns the invoice as it now stands. */
@@ -334,25 +344,60 @@ export async function dealOwnerCopy(db: D1Database, dealId: string | null, custo
 }
 
 /**
+ * How long a delivery claim protects its holder. A queue consumer invocation is stopped after at most 15 minutes of
+ * wall-clock time (Cloudflare Queues limits), and the claim is taken inside that invocation, before the PDF is
+ * rendered and the email handed to the provider; a claim older than this belongs to a consumer that can no longer
+ * be running, so another try of the job (or a new view link, Email again, the reconciler) may take it over.
+ */
+export const CLAIM_STALE_AFTER_MS = 20 * MINUTE;
+
+/** When a job finds a live claim held by another consumer, it comes back once that claim must have gone stale. */
+export const CLAIM_HELD_RETRY_SECONDS = CLAIM_STALE_AFTER_MS / 1000 + 60;
+
+/** The claimed_at at or before which a delivery claim is stale. */
+export const claimStaleCutoff = (now = new Date()): string => iso(new Date(now.getTime() - CLAIM_STALE_AFTER_MS));
+
+/** What a delivery job tells the queue: done (ack), or come back later because another consumer holds the claim. */
+export type DeliveryOutcome = { kind: "done" } | { kind: "retry"; delaySeconds: number };
+const DELIVERY_DONE: DeliveryOutcome = { kind: "done" };
+
+/**
  * The delivery email: total, due date and the view link. A failure is recorded on the invoice so the app
  * shows "Email not delivered" with a retry; the number and status never change.
  * The PDF, rendered from the same HTML, is attached; if it can't be made, the email isn't sent and the
  * reason is shown, so the customer never gets an invoice email without the invoice.
+ *
+ * Exclusive: the job first claims the delivery with a fresh random id (claimDelivery), and only the one consumer
+ * whose claim landed renders, mails and records the outcome. Queues deliver at least once, so two consumers can
+ * carry the same job; every write after the claim is guarded on this claim's id, so a duplicate can neither mail
+ * nor overwrite (or release) the holder's claim.
  */
-export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<void> {
+export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<DeliveryOutcome> {
   const invoice = await env.DB.prepare("SELECT * FROM invoices WHERE id = ?").bind(job.invoiceId).first<InvoiceRow>();
-  if (!invoice || !invoice.number) return;
-  // Only a delivery still waiting is sent. Once the cron's reconciler has given up on a job that never ran (marked
-  // 'failed' so Email again shows), a late copy of that job must not email the customer as well: a person
-  // decides. A repeat of a job that already delivered ('sent') is dropped the same way.
-  if (invoice.delivery_status !== "pending") return;
+  if (!invoice || !invoice.number) return DELIVERY_DONE;
+  // Only a delivery still waiting is sent. Once the cron's reconciler has given up on a job (marked 'failed' so
+  // Email again shows), a late copy of that job must not email the customer as well: a person decides. A repeat
+  // of a job that already delivered ('sent') is dropped the same way.
+  if (invoice.delivery_status !== "pending") return DELIVERY_DONE;
   // Only the job carrying the current view link is this delivery's. Email again (and a new view link) replaces the
   // link, so an older job arriving late would email a dead link and, by marking the delivery sent, make the
   // current job skip. The invoice's link hash is the delivery's generation: a job for another one does nothing.
   const jobTokenHash = await sha256Hex(job.viewToken);
-  if (invoice.view_token_hash !== jobTokenHash) return;
-  // Every outcome below is written only while this job's delivery is still the current, pending one.
-  const thisDelivery = "id = ? AND view_token_hash = ? AND delivery_status = 'pending'";
+  if (invoice.view_token_hash !== jobTokenHash) return DELIVERY_DONE;
+
+  // Claimed before the PDF is rendered, so a duplicate consumer never gets as far as recording a PDF failure over
+  // the holder's delivery. From here a new view link or Email again is refused (delivery_in_progress) until this
+  // job records its outcome or the claim goes stale.
+  const claimId = randomToken();
+  const claim = await claimDelivery(env.DB, invoice.id, jobTokenHash, claimId);
+  if (claim === "held") return { kind: "retry", delaySeconds: CLAIM_HELD_RETRY_SECONDS };
+  if (claim === "gone") return DELIVERY_DONE;
+  // Every write below lands only while this claim is still the delivery's. A revoked link (DELETE /view-link)
+  // clears the claim meanwhile; the delivery is then left pending for the reconciler, so a revoked link's email
+  // is never reported as sent. Each outcome releases the claim in the same statement.
+  const ourClaim = "id = ? AND delivery_claim_id = ? AND delivery_status = 'pending'";
+  const releaseClaim = "delivery_claim_id = NULL, delivery_claimed_at = NULL";
+
   const billTo = JSON.parse(invoice.bill_to) as { name: string; contactName: string; email: string };
   // Who it's from comes from the frozen snapshot, like the invoice itself: a rename after Send changes neither.
   const snapshot = invoice.snapshot ? (JSON.parse(invoice.snapshot) as InvoiceSnapshot) : null;
@@ -372,17 +417,17 @@ export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<
     "",
     replyTo ? `Questions? Reply to ${replyTo}.` : "",
   ].filter((l, i, all) => l !== "" || all[i - 1] !== "");
+  const recordFailure = (error: unknown) =>
+    recordDeliveryFailed(env, job, error, `UPDATE invoices SET delivery_status = 'failed', delivery_error = ?, ${releaseClaim} WHERE ${ourClaim}`, invoice.id, claimId);
   if (!billTo.email.trim()) {
     // A credit note may have no address: make its PDF for download and leave it un-emailed.
     try {
       if (!invoice.pdf_key) await renderInvoicePdf(env, invoice);
-      await env.DB.prepare(`UPDATE invoices SET delivery_status = NULL, delivery_error = '' WHERE ${thisDelivery}`).bind(invoice.id, jobTokenHash).run();
+      await env.DB.prepare(`UPDATE invoices SET delivery_status = NULL, delivery_error = '', ${releaseClaim} WHERE ${ourClaim}`).bind(invoice.id, claimId).run();
     } catch (error) {
-      await env.DB.prepare(`UPDATE invoices SET delivery_status = 'failed', delivery_error = ? WHERE ${thisDelivery}`)
-        .bind(error instanceof Error ? error.message.slice(0, 300) : "unknown error", invoice.id, jobTokenHash)
-        .run();
+      await recordFailure(error);
     }
-    return;
+    return DELIVERY_DONE;
   }
   let pdf: ArrayBuffer | undefined;
   let copy: { name: string; email: string } | null;
@@ -391,19 +436,9 @@ export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<
     pdf = invoice.pdf_key ? await (await env.FILES.get(invoice.pdf_key))?.arrayBuffer() : await renderInvoicePdf(env, invoice);
     copy = await dealOwnerCopy(env.DB, invoice.deal_id, billTo.email);
   } catch (error) {
-    // Nothing was mailed, so the delivery need not be claimed for this: the link guard alone keeps a newer one safe.
-    // Clears a claim left by an earlier try of this same job that crashed after claiming.
-    await recordDeliveryFailed(env, job, error, `UPDATE invoices SET delivery_status = 'failed', delivery_error = ?, delivery_claimed_at = NULL WHERE ${thisDelivery}`, invoice.id, jobTokenHash);
-    return;
+    await recordFailure(error);
+    return DELIVERY_DONE;
   }
-  // The link was read long before here, and rendering the PDF can take a while: a new view link made meanwhile
-  // must not leave this job mailing the revoked link (and the replacement job mailing again). Claiming re-checks
-  // the link in the same statement that marks the email as on its way, and from then on a new view link or
-  // Email again is refused (delivery_in_progress) until this job records its outcome.
-  if (!(await claimDelivery(env.DB, invoice.id, jobTokenHash))) return;
-  // Outcomes after the claim need it still held. Only a revoked link (DELETE /view-link) releases it meanwhile, and
-  // then the delivery is left pending for the reconciler, so the revoked link's email is not reported as sent.
-  const claimedDelivery = `${thisDelivery} AND delivery_claimed_at IS NOT NULL`;
   try {
     await sendMail(env, {
       from: { email: env.MAIL_FROM, name: from },
@@ -415,46 +450,60 @@ export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<
       text: lines.join("\n"),
       ...(pdf ? { attachments: [{ disposition: "attachment" as const, filename: `${invoice.number}.pdf`, type: "application/pdf", content: pdf }] } : {}),
     });
-    // A worker that dies right here (after the provider took the email, before this write) leaves the claim held
-    // and the job is retried by the queue, which claims again and mails again: at least once, never silently lost.
+    // A worker that dies right here (after the provider took the email, before this write) leaves the claim held.
+    // The queue's retry of this job waits until the claim is stale (CLAIM_HELD_RETRY_SECONDS), then claims and mails
+    // again: at least once, never silently lost.
     await env.DB.batch([
-      env.DB.prepare(`UPDATE invoices SET delivery_status = 'sent', delivery_error = '', delivery_claimed_at = NULL WHERE ${claimedDelivery}`).bind(invoice.id, jobTokenHash),
+      env.DB.prepare(`UPDATE invoices SET delivery_status = 'sent', delivery_error = '', ${releaseClaim} WHERE ${ourClaim}`).bind(invoice.id, claimId),
       // For the invoice's History ("Emailed to … with PDF, copy to …"). Names only, never addresses. Written even
       // when the guard above matched nothing (the link was revoked mid-send): this email did go out.
       auditStatement(env.DB, { actorId: null, action: "invoice.emailed", objectType: "invoice", objectId: invoice.id, detail: { to: billTo.contactName || billTo.name, copyTo: copy?.name ?? null } }),
     ]);
   } catch (error) {
-    await recordDeliveryFailed(env, job, error, `UPDATE invoices SET delivery_status = 'failed', delivery_error = ?, delivery_claimed_at = NULL WHERE ${claimedDelivery}`, invoice.id, jobTokenHash);
+    await recordFailure(error);
   }
+  return DELIVERY_DONE;
 }
 
 /**
- * Marks this job's delivery as on its way to the mail provider, if it is still the current, pending one, and says
- * whether it is. An already-held claim with the same link is taken again: that is the queue retrying this same
- * job after a crash, which must be able to finish.
+ * Claims this job's delivery under `claimId`, if it is still the current, pending one and no other consumer holds a
+ * live claim. "claimed": this consumer is the only one that may mail. "held": another consumer's claim is live (a
+ * duplicate delivery of the job, or this job's own earlier try that crashed after claiming): come back once it is
+ * stale. "gone": nothing to do (an outcome or a newer link landed meanwhile).
  */
-async function claimDelivery(db: D1Database, invoiceId: string, jobTokenHash: string): Promise<boolean> {
+async function claimDelivery(db: D1Database, invoiceId: string, jobTokenHash: string, claimId: string): Promise<"claimed" | "held" | "gone"> {
+  const now = new Date();
   const claimed = await db
-    .prepare("UPDATE invoices SET delivery_claimed_at = ? WHERE id = ? AND view_token_hash = ? AND delivery_status = 'pending'")
-    .bind(nowIso(), invoiceId, jobTokenHash)
+    .prepare(
+      `UPDATE invoices SET delivery_claim_id = ?, delivery_claimed_at = ?
+        WHERE id = ? AND view_token_hash = ? AND delivery_status = 'pending'
+          AND (delivery_claim_id IS NULL OR delivery_claimed_at <= ?)`,
+    )
+    .bind(claimId, iso(now), invoiceId, jobTokenHash, claimStaleCutoff(now))
     .run();
-  return claimed.meta.changes === 1;
+  if (claimed.meta.changes === 1) return "claimed";
+  const held = await db
+    .prepare("SELECT 1 AS held FROM invoices WHERE id = ? AND view_token_hash = ? AND delivery_status = 'pending' AND delivery_claim_id IS NOT NULL")
+    .bind(invoiceId, jobTokenHash)
+    .first<{ held: number }>();
+  return held ? "held" : "gone";
 }
 
 /** Logs a delivery failure without the address (the message is the provider's reason) and records it with `sql`. */
-async function recordDeliveryFailed(env: Env, job: InvoiceDeliverJob, error: unknown, sql: string, invoiceId: string, jobTokenHash: string): Promise<void> {
+async function recordDeliveryFailed(env: Env, job: InvoiceDeliverJob, error: unknown, sql: string, invoiceId: string, claimId: string): Promise<void> {
   const reason = error instanceof Error ? error.message.slice(0, 300) : "unknown error";
   console.error(JSON.stringify({ level: "error", job: job.type, message: reason }));
-  await env.DB.prepare(sql).bind(reason, invoiceId, jobTokenHash).run();
+  await env.DB.prepare(sql).bind(reason, invoiceId, claimId).run();
 }
 
 /**
- * A delivery whose email may be on its way right now (claimed by its job), as an SQL condition on invoices. Changing
- * the link then would leave the customer with an email carrying a dead link, and a replacement job would mail
- * them twice, so a new view link and Email again wait until the job records its outcome. IS NOT keeps a NULL
- * delivery_status from making the whole condition NULL.
+ * A delivery whose email is not on its way right now, as an SQL condition on invoices with one parameter: bind
+ * claimStaleCutoff(). While a job holds a live claim, changing the link would leave the customer with an email
+ * carrying a dead link, and a replacement job would mail them twice, so a new view link and Email again wait until
+ * the job records its outcome. A stale claim (its consumer can no longer be running) does not block them; they
+ * clear it. IS NOT keeps a NULL delivery_status from making the whole condition NULL.
  */
-export const DELIVERY_NOT_IN_PROGRESS = "(delivery_claimed_at IS NULL OR delivery_status IS NOT 'pending')";
+export const DELIVERY_NOT_IN_PROGRESS = "(delivery_claim_id IS NULL OR delivery_status IS NOT 'pending' OR delivery_claimed_at <= ?)";
 
 /** The answer to a new view link or Email again while DELIVERY_NOT_IN_PROGRESS does not hold. */
 export const deliveryInProgress = () => new AppError(409, "delivery_in_progress", "The email is being sent. Try again in a moment.");

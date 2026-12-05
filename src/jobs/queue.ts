@@ -1,6 +1,6 @@
 import type { WebhookDeliverJob } from "../events";
 import { type EmailReceivedJob, processEmail } from "../intake/email-intake";
-import { type InvoiceDeliverJob, deliverInvoice, failDeadDeliveryJob } from "../invoices/send";
+import { CLAIM_HELD_RETRY_SECONDS, type InvoiceDeliverJob, deliverInvoice, failDeadDeliveryJob } from "../invoices/send";
 import type { ApprovalNotifyJob } from "../invoices/approvals";
 import { type DocumentJob, completeDocument, prepareSentDocument, remindAndExpireDocuments } from "../documents/flow";
 import { type LeadAssignedJob, remindDueTasks, sendInvoiceApproval, sendLeadAssigned } from "../notify";
@@ -44,11 +44,15 @@ async function runJob(env: Env, message: Message<Job>): Promise<void> {
       await sendInvoiceApproval(env, job);
       message.ack();
       return;
-    case "invoice.deliver":
-      // Never throws on a failed send: the invoice records it and the app offers a retry.
-      await deliverInvoice(env, job);
-      message.ack();
+    case "invoice.deliver": {
+      // Never throws on a failed send: the invoice records it and the app offers a retry. Asks to come back later
+      // only while another consumer holds a live claim on the delivery, so a crashed holder's work is picked up
+      // once its claim is stale instead of being dropped.
+      const outcome = await deliverInvoice(env, job);
+      if (outcome.kind === "retry") message.retry({ delaySeconds: outcome.delaySeconds });
+      else message.ack();
       return;
+    }
     case "document.sent":
       // Throws when Browser Run fails, so the queue retries it; Remind in the app also re-queues it.
       await prepareSentDocument(env, job.documentId);
@@ -91,8 +95,14 @@ async function handleDeadLetters(batch: MessageBatch<Job>, env: Env): Promise<vo
     try {
       const job = message.body;
       if (job?.type === "webhook.deliver") await markDeliveryDead(env, job.deliveryId);
-      else if (job?.type === "invoice.deliver") await failDeadDeliveryJob(env, job);
-      else logError(job?.type, message.attempts, new Error("job gave up after its retries"));
+      else if (job?.type === "invoice.deliver") {
+        // A live claim means a duplicate of this job may be mailing right now: look again once it is stale. If the
+        // dead-letter retries run out first, the reconciler's backstop still fails the delivery.
+        if ((await failDeadDeliveryJob(env, job)) === "held") {
+          message.retry({ delaySeconds: CLAIM_HELD_RETRY_SECONDS });
+          continue;
+        }
+      } else logError(job?.type, message.attempts, new Error("job gave up after its retries"));
       message.ack();
     } catch (error) {
       logError(message.body?.type, message.attempts, error);
