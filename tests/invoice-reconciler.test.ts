@@ -333,6 +333,63 @@ describe("stranded final approvals", () => {
   });
 });
 
+describe("a new view link while the email is still queued", () => {
+  const newLink = (env: Env, cookie: string, id: string) => json<{ url: string } & Err>(env, cookie, "POST", `/api/invoices/${id}/view-link`);
+
+  it("queues a replacement job carrying the new link, which emails the customer; the old job does nothing", async () => {
+    const { env, cookie, user, jobs, sent } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    expect((await send(env, cookie, inv)).body.invoice.deliveryStatus).toBe("pending");
+    const oldJob = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
+    jobs.length = 0;
+
+    const res = await newLink(env, cookie, inv.id);
+    expect(res.status).toBe(200);
+    const replacement = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
+    expect(replacement).toBeDefined();
+    const newToken = (replacement as { viewToken: string }).viewToken;
+    expect(res.body.url.endsWith(`/i/${newToken}`)).toBe(true);
+    // Queued for the new link, so the reconciler leaves it alone even if the queue holds it a long time.
+    await env.DB.prepare("UPDATE invoices SET delivery_pending_since = ? WHERE id = ?").bind(ago(DELIVERY_STALE_AFTER_MS * 10), inv.id).run();
+    await reconcileInvoices(env);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "pending" });
+
+    const before = sent.length;
+    await runJobs(env, [oldJob]);
+    expect(sent.length).toBe(before);
+    await runJobs(env, [replacement]);
+    expect(sent.length).toBe(before + 1);
+    expect(JSON.stringify(sent.at(-1))).toContain(`/i/${newToken}`);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "sent" });
+  });
+
+  it("marks the delivery failed for the new link when the replacement can't be queued, and still returns the link", async () => {
+    const { env, cookie, user } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    expect((await send(env, cookie, inv)).body.invoice.deliveryStatus).toBe("pending");
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const downQueue = { send: async () => Promise.reject(new Error("queue unavailable")), sendBatch: async () => undefined } as unknown as Queue;
+    const res = await newLink({ ...env, JOBS: downQueue }, cookie, inv.id);
+    quiet.mockRestore();
+    expect(res.status).toBe(200);
+    expect(res.body.url).toMatch(/\/i\//);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "failed", delivery_error: "The email could not be queued" });
+  });
+
+  it("queues nothing when the email already went out", async () => {
+    const { env, cookie, user, jobs } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    await runJobs(env, jobs);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "sent" });
+    jobs.length = 0;
+
+    expect((await newLink(env, cookie, inv.id)).status).toBe(200);
+    expect(jobs.some((j) => j.type === "invoice.deliver")).toBe(false);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "sent" });
+  });
+});
+
 describe("invoice.sent events", () => {
   async function adminWithSentWebhook() {
     const admin = await sessionAs("admin");

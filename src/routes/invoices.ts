@@ -259,6 +259,20 @@ async function draftFromDeal(c: Context<AppEnv>, dealId: string) {
 }
 
 /** Strict CSP for invoice HTML: no script at all, images only from data: URLs, fonts from our own origin. */
+/**
+ * Queues the delivery job for a pending delivery whose link was just replaced. A failed queue call is already
+ * recorded by queueDelivery as a failed delivery; only a failure to record even that is caught here and logged,
+ * since the new link exists and is the reply. That delivery stays pending with no job queued for its link, which
+ * the cron's reconciler marks failed once its window passes.
+ */
+async function queueReplacementDelivery(env: Env, invoiceId: string, viewToken: string): Promise<void> {
+  try {
+    await queueDelivery(env, invoiceId, viewToken);
+  } catch (error) {
+    console.error(JSON.stringify({ level: "error", invoiceId, message: error instanceof Error ? error.message : String(error) }));
+  }
+}
+
 export const INVOICE_HTML_HEADERS = {
   "Content-Type": "text/html; charset=utf-8",
   "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -498,17 +512,26 @@ export const invoiceRoutes = new Hono<AppEnv>()
     return c.json({ invoice: await fullJson(c, await loadInvoice(c.env.DB, invoice.id)) });
   })
 
-  // A new public link (shown once, to copy); the previous one stops working. A delivery job still in flight then
-  // carries a dead link, so it does nothing (deliverInvoice) and the reconciler later offers Email again.
+  // A new public link (shown once, to copy); the previous one stops working. A delivery job still waiting then
+  // carries a dead link and does nothing (deliverInvoice), so while the delivery is pending a replacement job
+  // carrying the new link is queued here; if that fails, queueDelivery marks the delivery failed (Email again).
   .post("/:id/view-link", INVOICE_WRITERS, async (c) => {
     const invoice = await visibleInvoice(c);
     if (!invoice.number) throw new AppError(409, "not_sent", "Send the invoice first.");
     const viewToken = randomToken();
     const actor = c.get("user");
-    await c.env.DB.batch([
-      c.env.DB.prepare("UPDATE invoices SET view_token_hash = ? WHERE id = ?").bind(await sha256Hex(viewToken), invoice.id),
+    // Pending or not is read in the same statement that replaces the link, so a delivery job finishing meanwhile
+    // can't leave a pending delivery without a job for the new link. The queued mark belongs to the old link.
+    const [rotated] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE invoices SET view_token_hash = ?, delivery_queued_at = NULL,
+                delivery_pending_since = CASE WHEN delivery_status = 'pending' THEN ? ELSE delivery_pending_since END
+          WHERE id = ? RETURNING delivery_status`,
+      ).bind(await sha256Hex(viewToken), nowIso(), invoice.id),
       auditStatement(c.env.DB, { actorId: actor.id, action: "invoice.view_link_created", objectType: "invoice", objectId: invoice.id }),
     ]);
+    const deliveryPending = (rotated!.results as { delivery_status: string | null }[])[0]?.delivery_status === "pending";
+    if (deliveryPending) await queueReplacementDelivery(c.env, invoice.id, viewToken);
     return c.json({ url: `${c.env.APP_ORIGIN}${viewPath(viewToken)}` });
   })
   .delete("/:id/view-link", INVOICE_WRITERS, async (c) => {
