@@ -1,7 +1,7 @@
 import { Fragment, type ReactNode, useEffect, useMemo } from "react";
 import { SaveTrackerContext, useSaveState, useTrackerValue } from "../../components/SaveStatus";
 import { Link, navigate } from "../../lib/router";
-import type { Me, Role } from "../../lib/types";
+import type { Me, MeChange, Role } from "../../lib/types";
 import { ApiKeysPane } from "./ApiKeysPane";
 import { AuditPane } from "./AuditPane";
 import { type BusinessTab, BusinessPane } from "./BusinessPane";
@@ -39,6 +39,7 @@ interface BodyProps {
   /** The open tab's slug ("" on a page with one tab). */
   tab: string;
   onCompanySaved?: (name: string) => void;
+  onMeChanged?: MeChange;
 }
 
 interface TabDef {
@@ -189,7 +190,7 @@ const PAGES: PageDef[] = [
       { slug: "passkeys", label: "Passkeys", roles: "all" },
       { slug: "sessions", label: "Sessions", roles: "all" },
     ],
-    body: ({ me, tab }) => <ProfilePane me={me} tab={tab as ProfileTab} />,
+    body: ({ me, tab, onMeChanged }) => <ProfilePane me={me} tab={tab as ProfileTab} onMeChanged={onMeChanged} />,
   },
 ];
 
@@ -249,7 +250,7 @@ export function resolveSettingsPath(rawPath: string, pages: OpenablePage[]): Res
   return { kind: "redirect", to: firstTabOf(open) };
 }
 
-export function Settings({ me, path, onCompanySaved }: { me: Me; path: string; onCompanySaved?: (name: string) => void }) {
+export function Settings({ me, path, onCompanySaved, onMeChanged }: { me: Me; path: string; onCompanySaved?: (name: string) => void; onMeChanged?: MeChange }) {
   const pages = useMemo(() => openablePages(me), [me]);
   const resolved = resolveSettingsPath(path, pages);
   const redirectTo = resolved.kind === "redirect" ? resolved.to : null;
@@ -306,7 +307,7 @@ export function Settings({ me, path, onCompanySaved }: { me: Me; path: string; o
             {shown && pageInfo && (
               <SettingsPageContext.Provider value={pageInfo}>
                 <SaveTrackerContext.Provider value={tracker}>
-                  <Fragment key={shown.open.page.slug}>{shown.open.page.body({ me, tab: shown.tab.slug, onCompanySaved })}</Fragment>
+                  <Fragment key={shown.open.page.slug}>{shown.open.page.body({ me, tab: shown.tab.slug, onCompanySaved, onMeChanged })}</Fragment>
                 </SaveTrackerContext.Provider>
               </SettingsPageContext.Provider>
             )}

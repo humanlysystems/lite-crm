@@ -7,7 +7,7 @@ import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
 import { addPasskey } from "../../lib/passkey";
 import { signOutAndGoToSignIn } from "../../lib/sign-out";
-import { type Me, rolesLabel } from "../../lib/types";
+import { type Me, type MeChange, rolesLabel } from "../../lib/types";
 import { PaneHead, PrimaryAdd } from "./pane-bits";
 
 interface Passkey {
@@ -22,7 +22,7 @@ const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: 
 export type ProfileTab = "profile" | "passkeys" | "sessions";
 
 /** Settings › Your profile (everyone), pinned under the rail: Profile, Passkeys and Sessions, a tab each. */
-export function ProfilePane({ me, tab }: { me: Me; tab: ProfileTab }) {
+export function ProfilePane({ me, tab, onMeChanged = () => {} }: { me: Me; tab: ProfileTab; onMeChanged?: MeChange }) {
   const [passkeys, setPasskeys] = useState<Passkey[] | null>(null);
   const [error, setError] = useState("");
   const [renaming, setRenaming] = useState<Passkey | null>(null);
@@ -68,7 +68,7 @@ export function ProfilePane({ me, tab }: { me: Me; tab: ProfileTab }) {
       {tab === "profile" && (
         <>
           <p>Role: {rolesLabel(me.user.roles)}. An Admin changes roles in People.</p>
-          <ProfileRows me={me} />
+          <ProfileRows me={me} onMeChanged={onMeChanged} />
         </>
       )}
 
@@ -182,19 +182,23 @@ export function ProfilePane({ me, tab }: { me: Me; tab: ProfileTab }) {
   );
 }
 
-/** The Profile tab's list: view currency (when there is a choice) and the work emails switch. */
-function ProfileRows({ me }: { me: Me }) {
+/**
+ * The Profile tab's list: view currency (when there is a choice) and the work emails switch. Each row starts
+ * from `me` when the tab opens, so every save also goes into the shared `me` (onMeChanged); otherwise opening
+ * Passkeys and coming back would show the values from sign-in again.
+ */
+function ProfileRows({ me, onMeChanged }: { me: Me; onMeChanged: MeChange }) {
   const [error, setError] = useState("");
   return (
     <>
       <div className="list">
-        <NameField me={me} onError={setError} />
+        <NameField me={me} onError={setError} onMeChanged={onMeChanged} />
         <div className="field">
           <label htmlFor="profile-email">Email</label>
           <input id="profile-email" value={me.user.email} disabled />
         </div>
-        <ViewCurrency me={me} onError={setError} />
-        <NotifyEmail me={me} onError={setError} />
+        <ViewCurrency me={me} onError={setError} onMeChanged={onMeChanged} />
+        <NotifyEmail me={me} onError={setError} onMeChanged={onMeChanged} />
       </div>
       {error && (
         <p className="err" role="alert" style={{ marginTop: 10 }}>
@@ -205,8 +209,14 @@ function ProfileRows({ me }: { me: Me }) {
   );
 }
 
+interface RowProps {
+  me: Me;
+  onError: (message: string) => void;
+  onMeChanged: MeChange;
+}
+
 /** Which currency the pipeline totals show first. Following the default means a later default change applies. */
-function ViewCurrency({ me, onError }: { me: Me; onError: (message: string) => void }) {
+function ViewCurrency({ me, onError, onMeChanged }: RowProps) {
   const [own, setOwn] = useState(me.ownViewCurrency);
   const { track } = useSaveTracker();
   const { enabled, default: orgDefault } = me.currencies;
@@ -218,6 +228,12 @@ function ViewCurrency({ me, onError }: { me: Me; onError: (message: string) => v
     try {
       await track(api("PUT", "/api/me/view-currency", { currency }));
       setOwn(currency);
+      // The same rule /api/me uses (src/routes/auth.ts): an own pick that's enabled, else the organisation default.
+      onMeChanged((current) => ({
+        ...current,
+        ownViewCurrency: currency,
+        viewCurrency: currency !== null && current.currencies.enabled.includes(currency) ? currency : current.currencies.default,
+      }));
     } catch (e) {
       onError(errorMessage(e));
     }
@@ -242,7 +258,7 @@ function ViewCurrency({ me, onError }: { me: Me; onError: (message: string) => v
 }
 
 /** The person's own name, saved when the field loses focus or on Enter, like the company name. */
-function NameField({ me, onError }: { me: Me; onError: (message: string) => void }) {
+function NameField({ me, onError, onMeChanged }: RowProps) {
   const [saved, setSaved] = useState(me.user.name);
   const [name, setName] = useState(me.user.name);
   const { track } = useSaveTracker();
@@ -260,6 +276,7 @@ function NameField({ me, onError }: { me: Me; onError: (message: string) => void
       await track(api("PUT", "/api/me/name", { name: next }));
       setSaved(next);
       setName(next);
+      onMeChanged((current) => ({ ...current, user: { ...current.user, name: next } }));
     } catch (e) {
       onError(errorMessage(e));
     }
@@ -274,7 +291,7 @@ function NameField({ me, onError }: { me: Me; onError: (message: string) => void
 }
 
 /** "New lead" and "Due now" emails. Saves at once, like the other switches. */
-function NotifyEmail({ me, onError }: { me: Me; onError: (message: string) => void }) {
+function NotifyEmail({ me, onError, onMeChanged }: RowProps) {
   const [on, setOn] = useState(me.notifyEmail);
   const { track } = useSaveTracker();
 
@@ -283,6 +300,7 @@ function NotifyEmail({ me, onError }: { me: Me; onError: (message: string) => vo
     setOn(next);
     try {
       await track(api("PUT", "/api/me/notify-email", { on: next }));
+      onMeChanged((current) => ({ ...current, notifyEmail: next }));
     } catch (e) {
       setOn(!next);
       onError(errorMessage(e));

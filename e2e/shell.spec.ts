@@ -64,3 +64,24 @@ test("an unknown path inside the app says so", async ({ page }) => {
   await page.goto("/nowhere");
   await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
 });
+
+test("a saved name and email switch stay after leaving Your profile, and the sidebar shows the new name", async ({ page, isMobile }) => {
+  test.skip(isMobile, "sidebar is desktop only");
+  setCompanyName("Acme Labs");
+  await signInAs(page, "sales", "Marco Neri");
+  await page.goto("/settings/profile/profile");
+  const sidebar = page.getByRole("complementary", { name: "Main" });
+
+  await page.getByLabel("Name", { exact: true }).fill("Marco Rossi");
+  await page.getByLabel("Name", { exact: true }).press("Enter");
+  await expect(sidebar.getByText("Marco Rossi")).toBeVisible();
+  const notifySaved = page.waitForResponse((response) => response.url().endsWith("/api/me/notify-email") && response.ok());
+  await page.getByRole("checkbox", { name: "Email me about my work" }).click();
+  await notifySaved;
+
+  await page.getByRole("link", { name: "Passkeys", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings\/profile\/passkeys$/);
+  await page.getByRole("link", { name: "Profile", exact: true }).click();
+  await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Marco Rossi");
+  await expect(page.getByRole("checkbox", { name: "Email me about my work" })).not.toBeChecked();
+});

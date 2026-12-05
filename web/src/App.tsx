@@ -106,6 +106,7 @@ export function App() {
     <Shell
       me={session.me}
       onCompanySaved={(name) => setSession({ state: "signed_in", me: { ...session.me, company: { name } } })}
+      onMeChanged={(change) => setSession((current) => (current.state === "signed_in" ? { ...current, me: change(current.me) } : current))}
     />
   );
 }

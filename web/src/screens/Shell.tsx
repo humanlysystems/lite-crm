@@ -4,7 +4,7 @@ import { TruncatedText } from "../components/TruncatedText";
 import { Link, usePath } from "../lib/router";
 import { avatarStyle } from "../lib/avatar";
 import { initials } from "../lib/initials";
-import { type Me, canWriteInvoices, rolesLabel } from "../lib/types";
+import { type Me, type MeChange, canWriteInvoices, rolesLabel } from "../lib/types";
 import { CompanyNameDialog } from "./CompanyNameDialog";
 import { ReportsView } from "./ReportsView";
 import { ApprovalsView } from "./invoices/ApprovalsView";
@@ -80,7 +80,7 @@ function tabCurrent(path: string, tabPath: string): "page" | undefined {
   return sidebarCurrent(path, tabPath);
 }
 
-export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: string) => void }) {
+export function Shell({ me, onCompanySaved, onMeChanged }: { me: Me; onCompanySaved: (name: string) => void; onMeChanged: MeChange }) {
   const path = usePath();
   const [searchOpen, setSearchOpen] = useState(false);
   const counts = useLeadCounts();
@@ -104,7 +104,7 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
   }, []);
 
   let view;
-  if (current(path, "/settings")) view = <Settings me={me} path={path} onCompanySaved={onCompanySaved} />;
+  if (current(path, "/settings")) view = <Settings me={me} path={path} onCompanySaved={onCompanySaved} onMeChanged={onMeChanged} />;
   else if (current(path, "/tasks")) view = <TasksView me={user} />;
   else if (current(path, "/reports")) view = <ReportsView />;
   else if (under(path, "/documents") && recordId(path)) view = <DocumentPage key={recordId(path)} me={me} id={recordId(path)!} />;

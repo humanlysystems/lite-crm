@@ -31,6 +31,12 @@ export interface SessionUser {
   roles: Role[];
 }
 
+/**
+ * Applies a change to the signed-in person's shared `me` (App's session), after the server saved it, so every
+ * screen that reads `me` (the sidebar's name, a Settings tab opened again) shows the saved value.
+ */
+export type MeChange = (change: (me: Me) => Me) => void;
+
 export interface Me {
   user: SessionUser;
   company: { name: string | null };
