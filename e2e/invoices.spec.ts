@@ -115,6 +115,21 @@ test("Accounts sets up a tax rate and payment link; the business profile stays r
   await expect(page.getByRole("button", { name: "Add ID" })).toBeVisible();
 });
 
+test("a draft shows the picked template's look while it's being edited", async ({ page }) => {
+  await signInAs(page, "sales", "Tia Template");
+  await wonDealDraft(page, `Ledger deal ${tag()}`);
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("complementary", { name: "Invoice details" }).getByLabel("Template").selectOption("template-ledger");
+  // The editor draws the server's Ledger rules straight away, before anything is saved: shaded head, Mono figures.
+  const paper = page.getByRole("form", { name: "Edit draft" });
+  await expect(paper).toHaveClass(/\btpl-ledger\b/);
+  await expect(paper.locator("th").first()).toHaveCSS("background-color", "rgb(243, 245, 248)");
+  await expect(paper.locator("td.r").first()).toHaveCSS("font-family", /IBM Plex Mono/);
+  // And back: Standard has no shaded head.
+  await page.getByRole("complementary", { name: "Invoice details" }).getByLabel("Template").selectOption("template-standard");
+  await expect(paper.locator("th").first()).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+});
+
 test("a won deal becomes an invoice: edit the draft, send it, share the link, mark it paid", async ({ page, context, isMobile }) => {
   await signInAs(page, "sales", "Sam Sales");
   const name = `Invoice deal ${tag()}`;
