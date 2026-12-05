@@ -176,7 +176,8 @@ describe("migration 0018", () => {
   const insertQueries = () => {
     const migration = env.TEST_MIGRATIONS.find((m) => m.name.startsWith("0018_"));
     if (!migration) throw new Error("no migration 0018");
-    return migration.queries.filter((q) => q.trimStart().startsWith("INSERT INTO invoice_templates ("));
+    // The seven guarded inserts, not the rebuild's copy of the kept rows back into the table.
+    return migration.queries.filter((q) => q.trimStart().startsWith("INSERT INTO invoice_templates (") && !q.includes("invoice_templates_keep"));
   };
 
   it("adds the seven templates with the mock's names, none of them the default", async () => {
