@@ -2,8 +2,9 @@ import { dataUrl } from "../invoices/images";
 
 // PDF rendering shared by invoices and documents (design §9): one Browser Run call per PDF, fonts inlined.
 
+// 500: the paper's table heads, as the mock loads a real 500 face (M:12, M:383), so the PDF matches the preview.
 // 700: the paper's bold (seller and customer names), as the mock's default bold.
-const FONT_WEIGHTS = [400, 600, 700] as const;
+const FONT_WEIGHTS = [400, 500, 600, 700] as const;
 
 /** Thrown when Browser Run can't make the PDF; callers record the message or retry the job. */
 export class PdfError extends Error {}

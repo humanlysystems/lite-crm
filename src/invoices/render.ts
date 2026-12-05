@@ -47,7 +47,15 @@ export interface InvoiceView {
   currency: string;
   seller: PartyBlock & { logo: string | null; icon: string | null };
   billTo: PartyBlock;
-  lines: { description: string; quantityMilli: number; unitPriceMinor: number; taxes: TaxAmount[]; subtotalMinor: number }[];
+  lines: {
+    description: string;
+    quantityMilli: number;
+    unitPriceMinor: number;
+    taxes: TaxAmount[];
+    subtotalMinor: number;
+    /** The picked tax group's label, as the mock's Tax cell prints it. Missing on invoices sent before labels were frozen. */
+    taxLabel?: string;
+  }[];
   subtotalMinor: number;
   taxes: TaxAmount[];
   totalMinor: number;
@@ -136,15 +144,15 @@ export function daysBetween(fromIsoDay: string, toIsoDay: string): number {
 }
 
 /**
- * The Tax cell of a line: the mock prints the line's tax group ("VAT 5%"). A line taxed by a compound rate
- * carries one entry per named part, so those print joined ("CGST 9% + SGST 9%"); an untaxed line says "No tax".
+ * The Tax cell of a line when its tax group's label isn't known (invoices sent before labels were frozen in the
+ * snapshot): rebuilt from the parts, "CGST 9% + SGST 9%"; an untaxed line says "No tax".
  */
 export function lineTaxLabel(taxes: readonly Pick<TaxAmount, "name" | "rateBp">[]): string {
   if (taxes.length === 0) return "No tax";
   return taxes.map((t) => `${t.name} ${formatRate(t.rateBp)}`).join(" + ");
 }
 
-const FONT_FACES = [400, 600, 700]
+const FONT_FACES = [400, 500, 600, 700]
   .map((w) => `@font-face{font-family:"IBM Plex Sans";font-weight:${w};src:url("/fonts/ibm-plex-sans-latin-${w}-normal.woff2") format("woff2")}`)
   .join("");
 
@@ -191,7 +199,7 @@ td{padding:10px 6px;border-bottom:1px solid var(--line);vertical-align:top}
 .pay{margin-top:32px;padding-top:16px;border-top:1px solid var(--line);display:grid;grid-template-columns:1fr 1fr;gap:24px;line-height:1.6}
 .notes{margin-top:24px;line-height:1.6}
 .approved{display:flex;align-items:center;gap:14px;margin-top:24px;color:var(--ink-2)}
-.approved .seal{width:92px;height:92px;object-fit:contain;transform:rotate(-10deg)}
+.approved .seal{width:92px;height:92px;object-fit:contain;transform:rotate(-10deg);opacity:.9}
 .approved b{color:var(--ink)}
 .seal-slot{width:64px;height:64px;border-radius:10px;border:1px dashed var(--line-strong);display:grid;place-items:center;font-size:.7rem;color:var(--ink-3);flex:none}
 .foot{margin-top:28px;color:var(--ink-3);font-size:.72rem;line-height:1.6}
@@ -284,7 +292,7 @@ function linesTable(view: InvoiceView, money: (minor: number) => string): string
   const rows = view.lines
     .map(
       (l) =>
-        `<tr><td>${lines(l.description)}</td><td class="r">${formatQuantity(l.quantityMilli)}</td><td class="r">${money(l.unitPriceMinor)}</td><td class="r">${e(lineTaxLabel(l.taxes))}</td><td class="r">${money(l.subtotalMinor)}</td></tr>`,
+        `<tr><td>${lines(l.description)}</td><td class="r">${formatQuantity(l.quantityMilli)}</td><td class="r">${money(l.unitPriceMinor)}</td><td class="r">${e(l.taxLabel ?? lineTaxLabel(l.taxes))}</td><td class="r">${money(l.subtotalMinor)}</td></tr>`,
     )
     .join("");
   return `<table><thead><tr><th>Description</th><th class="r">Qty</th><th class="r">Unit price</th><th class="r">Tax</th><th class="r">Amount (${e(view.currency)})</th></tr></thead><tbody>${rows}</tbody></table>`;

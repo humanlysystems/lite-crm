@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { renderInvoiceHtml } from "../src/invoices/render";
+import { invoiceView, loadInvoice, loadLines } from "../src/invoices/repo";
 import { invoiceTotals, lineAmounts } from "../src/invoices/totals";
 import { json, seedUser, sessionAs } from "./helpers";
 import { type Err, type Invoice, draftBody, newInvoice, wonDeal } from "./invoice-fixtures";
@@ -64,6 +66,28 @@ describe("tax rates made of parts", () => {
     expect(after.body.taxRates.find((r) => r.id === created.body.id)).toMatchObject({ name: "IGST", rateBp: 1800, parts: null });
     const reread = await json<{ invoice: Invoice }>(env, cookie, "GET", `/api/invoices/${inv.id}`);
     expect(reread.body.invoice.taxes.map((t) => t.name)).toEqual(["CGST", "SGST"]);
+  });
+
+  it("prints the picked tax group's label in the paper's Tax column, as the mock does", async () => {
+    const { env, cookie, user } = await sessionAs("admin");
+    const zero = await json<{ id: string }>(env, cookie, "POST", "/api/billing/tax-rates", { name: "Zero-rated", parts: [{ name: "VAT", ratePercent: 0 }] });
+    const gst = await json<{ id: string }>(env, cookie, "POST", "/api/billing/tax-rates", {
+      name: "GST 18% (CGST + SGST)",
+      parts: [
+        { name: "CGST", ratePercent: 9 },
+        { name: "SGST", ratePercent: 9 },
+      ],
+    });
+    const vat = await json<{ id: string }>(env, cookie, "POST", "/api/billing/tax-rates", { name: "VAT", ratePercent: 5 });
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id, 100_00)).dealId);
+    const line = (taxRateIds: string[]) => ({ description: "Work", quantityMilli: 1000, unitPriceMinor: 100_00, taxRateIds });
+    const saved = await json(env, cookie, "PUT", `/api/invoices/${inv.id}`, draftBody(inv, { lines: [line([zero.body.id]), line([gst.body.id]), line([vat.body.id]), line([])] }));
+    expect(saved.status).toBe(200);
+    const view = await invoiceView(env, await loadInvoice(env.DB, inv.id), await loadLines(env.DB, inv.id));
+    expect(view.lines.map((l) => l.taxLabel)).toEqual(["Zero-rated", "GST 18% (CGST + SGST)", "VAT 5%", "No tax"]);
+    const html = renderInvoiceHtml(view);
+    expect(html).toContain(">Zero-rated</td>");
+    expect(html).not.toContain("CGST 9% + SGST 9%");
   });
 
   it("refuses a rate with neither a percent nor parts", async () => {

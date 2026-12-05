@@ -21,6 +21,16 @@ export interface TaxRateRef {
   parts?: TaxPart[] | null;
 }
 
+/**
+ * What a rate is called where a line picks it, and in the paper's Tax column (mock taxSetup.groups[].label):
+ * "VAT 5%" for a rate without parts, its own name for one with parts ("Zero-rated", "GST 18% (CGST + SGST)").
+ * Same rule as web/src/lib/invoices.ts rateLabel.
+ */
+export function taxRateLabel(rate: Pick<TaxRateRef, "name" | "rateBp" | "parts">): string {
+  if (rate.parts) return rate.name;
+  return `${rate.name} ${(rate.rateBp / 100).toLocaleString("en", { maximumFractionDigits: 2 })}%`;
+}
+
 /** The lines a rate prints as. A rate without parts is its own single part, so older rates print as before. */
 export function taxPartsOf(rate: Pick<TaxRateRef, "name" | "rateBp" | "parts">): TaxPart[] {
   return rate.parts ?? [{ name: rate.name, rateBp: rate.rateBp }];

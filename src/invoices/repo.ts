@@ -4,7 +4,7 @@ import { type BusinessProfile, getBusinessProfile, getInvoiceApproval, getSealMo
 import { dataUrl } from "./images";
 import type { ApprovedBy, BankAccountBlock, InvoiceView, PartyBlock } from "./render";
 import { type TemplateLayout, type TemplateOptions, parseTemplateOptions } from "./templates";
-import { type LineAmounts, type TaxAmount, type TaxPart, type TaxRateRef, invoiceTotals, lineAmounts } from "./totals";
+import { type LineAmounts, type TaxAmount, type TaxPart, type TaxRateRef, invoiceTotals, lineAmounts, taxRateLabel } from "./totals";
 
 export type InvoiceStatus = "draft" | "awaiting_approval" | "sent" | "paid" | "void";
 
@@ -89,6 +89,11 @@ export interface InvoiceSnapshot {
    * after an Admin uploads a new one (old files are kept). Missing on invoices sent before it was recorded.
    */
   sealKey?: string | null;
+  /**
+   * Each used tax rate's label by rate id, as the Tax column prints it, frozen at Send so renaming a rate later
+   * never changes a sent invoice. Missing on invoices sent before it was recorded: those rebuild it from parts.
+   */
+  taxLabels?: Record<string, string>;
 }
 
 export const notFound = () => new AppError(404, "not_found", "Not found.");
@@ -245,13 +250,35 @@ export async function buildSnapshot(env: Env, invoice: InvoiceRow): Promise<Invo
     templateFor(env.DB, invoice.template_id),
     invoice.credits_invoice_id ? env.DB.prepare("SELECT number FROM invoices WHERE id = ?").bind(invoice.credits_invoice_id).first<{ number: string | null }>() : null,
   ]);
+  const taxLabels = await usedTaxLabels(env.DB, invoice.id);
   return {
     seller,
     billTo: { name: billTo.name, contactName: billTo.contactName, email: billTo.email, address: billTo.address, taxIds: billTo.taxIds },
     paymentMethods,
     template,
     creditsNumber: credited?.number ?? null,
+    taxLabels,
   };
+}
+
+/** The label of every tax rate the invoice's lines use, by rate id (see InvoiceSnapshot.taxLabels). */
+async function usedTaxLabels(db: D1Database, invoiceId: string): Promise<Record<string, string>> {
+  const { results } = await db.prepare("SELECT tax_rate_ids FROM invoice_lines WHERE invoice_id = ?").bind(invoiceId).all<{ tax_rate_ids: string }>();
+  const ids = results.flatMap((row) => JSON.parse(row.tax_rate_ids) as string[]);
+  const rates = await taxRatesById(db, ids);
+  return Object.fromEntries([...rates].map(([id, rate]) => [id, taxRateLabel(rate)]));
+}
+
+/**
+ * A line's Tax cell as the mock prints it: the label of the group the line picked (M:1422). Undefined when a
+ * label is missing (older snapshots), so the paper falls back to rebuilding it from the parts.
+ */
+function lineTaxLabelFromSnapshot(taxRateIdsJson: string, taxLabels: Record<string, string> | undefined): string | undefined {
+  if (!taxLabels) return undefined;
+  const ids = JSON.parse(taxRateIdsJson) as string[];
+  if (ids.length === 0) return "No tax";
+  const labels = ids.map((id) => taxLabels[id]);
+  return labels.every((label): label is string => label !== undefined) ? labels.join(" + ") : undefined;
 }
 
 /** Stripe Checkout is on when both secrets are set. Inlined rather than imported: stripe.ts imports this module. */
@@ -326,6 +353,7 @@ export async function invoiceView(env: Env, invoice: InvoiceRow, lineRows: LineR
       unitPriceMinor: l.unit_price_minor,
       taxes: JSON.parse(l.taxes) as TaxAmount[],
       subtotalMinor: l.subtotal_minor,
+      taxLabel: lineTaxLabelFromSnapshot(l.tax_rate_ids, snapshot.taxLabels),
     })),
     subtotalMinor: invoice.subtotal_minor,
     taxes: JSON.parse(invoice.taxes) as TaxAmount[],
