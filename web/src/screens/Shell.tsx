@@ -29,20 +29,20 @@ interface NavItem {
   empty: string;
 }
 
-// Groups separated by a gap, as in the mock. Approvals sits in the money group, for approvers only.
+// Groups and order as in the mock: work, then records, then Settings (drawn separately below).
+// Approvals (approvers only) sits after Tasks as in the mock. Invoices and Reports are not in the mock;
+// they join the records group so the mock's three groups stay as they are.
 const NAV_GROUPS: NavItem[][] = [
   [
     { path: "/leads", label: "Leads", icon: "inbox", empty: "Leads from your website forms, API and email will show here." },
     { path: "/pipeline", label: "Pipeline", icon: "board", empty: "Deals and their stages will show here." },
     { path: "/tasks", label: "Tasks", icon: "check", empty: "Your follow-ups and reminders will show here." },
+    { path: "/approvals", label: "Approvals", icon: "flag", empty: "Only people who can approve invoices or documents see this." },
   ],
   [
     { path: "/contacts", label: "Contacts", icon: "person", empty: "People at the companies you work with will show here." },
     { path: "/companies", label: "Companies", icon: "building", empty: "The companies you sell to will show here." },
-  ],
-  [
     { path: "/invoices", label: "Invoices", icon: "receipt", empty: "" },
-    { path: "/approvals", label: "Approvals", icon: "stamp", empty: "" },
     { path: "/reports", label: "Reports", icon: "chart", empty: "" },
   ],
 ];
@@ -61,6 +61,7 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
   const [moreOpen, setMoreOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const counts = useLeadCounts();
+  const navCounts = useNavCounts(path);
   const { user, company } = me;
   const item = ALL_ITEMS.find((i) => current(path, i.path));
   const approver = me.permissions.approveInvoices || me.permissions.approveDocuments;
@@ -127,7 +128,9 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
                 <Link key={n.path} to={n.path} aria-current={current(path, n.path)}>
                   <Icon name={n.icon} />
                   {n.label}
-                  {n.path === "/leads" && counts !== null && counts.open > 0 && <span className="count">{counts.open}</span>}
+                  {n.path === "/leads" && counts !== null && <span className="count">{counts.open}</span>}
+                  {n.path === "/pipeline" && navCounts.openDeals !== null && <span className="count">{navCounts.openDeals}</span>}
+                  {n.path === "/tasks" && navCounts.overdueTasks > 0 && <span className="count due">{navCounts.overdueTasks} overdue</span>}
                   {n.path === "/approvals" && approvals > 0 && <span className="count">{approvals}</span>}
                 </Link>
               ))}
@@ -144,13 +147,13 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
             {initials(user.name, user.email)}
           </span>
           <span style={{ minWidth: 0 }}>
-            <b>{user.name || user.email}</b>
+            <b style={{ fontWeight: 550 }}>{user.name || user.email}</b>
             <span className="faint" style={{ fontSize: ".75rem" }}>
               {rolesLabel(user.roles)}
             </span>
           </span>
         </Link>
-        <a className="credit logo-credit" href="https://litecrm.org" target="_blank" rel="noopener">
+        <a className="credit logo-credit" href="https://litecrm.org" target="_blank" rel="noopener" aria-label="Lite CRM">
           <img src="/logo.svg" alt="Lite CRM" width={53} height={15} />
         </a>
       </aside>
@@ -196,7 +199,7 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
           </Link>
           {approver && (
             <Link to="/approvals" onClick={() => setMoreOpen(false)}>
-              <Icon name="stamp" />
+              <Icon name="flag" />
               Approvals{approvals > 0 ? ` (${approvals})` : ""}
             </Link>
           )}
@@ -236,4 +239,20 @@ function useApprovalCount(enabled: boolean, path: string): number {
     };
   }, [enabled, path]);
   return count;
+}
+
+/** Open deals and my overdue tasks for the sidebar, refreshed as I move around (two small count queries). */
+function useNavCounts(path: string): { openDeals: number | null; overdueTasks: number } {
+  const [openDeals, setOpenDeals] = useState<number | null>(null);
+  const [overdueTasks, setOverdueTasks] = useState(0);
+  useEffect(() => {
+    let live = true;
+    // A badge is not worth an error message, so failures keep the last value.
+    api<{ open: number }>("GET", "/api/deals/counts").then((r) => live && setOpenDeals(r.open), () => undefined);
+    api<{ overdue: number }>("GET", "/api/tasks/counts").then((r) => live && setOverdueTasks(r.overdue), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [path]);
+  return { openDeals, overdueTasks };
 }

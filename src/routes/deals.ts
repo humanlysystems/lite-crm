@@ -312,6 +312,15 @@ export const dealRoutes = new Hono<AppEnv>()
     return c.json({ stages: stages!.results, deals: (deals!.results as unknown as DealRow[]).map((row) => dealJson(row, related)) });
   })
 
+  // For the sidebar badge: open deals the person can see.
+  .get("/counts", async (c) => {
+    const scope = scopeFilter(await ownerScope(c), "owner_id");
+    const row = await c.env.DB.prepare(`SELECT COUNT(*) AS open FROM deals WHERE archived_at IS NULL AND outcome = 'open'${scope.sql}`)
+      .bind(...scope.binds)
+      .first<{ open: number }>();
+    return c.json({ open: row?.open ?? 0 });
+  })
+
   .post("/", requireWriter, async (c) => {
     const body = await parseJson(c, CreateBody);
     const actor = c.get("user");

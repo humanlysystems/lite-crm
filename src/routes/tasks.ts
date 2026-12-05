@@ -48,6 +48,16 @@ const VIEW_SQL = {
  */
 export const taskRoutes = new Hono<AppEnv>()
   .use("*", requireUser)
+  // For the sidebar badge: my own tasks that are past due, as the Tasks tab opens on "mine".
+  .get("/counts", async (c) => {
+    const row = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS overdue FROM activities t
+        WHERE t.type = 'task' AND t.archived_at IS NULL AND ${VIEW_SQL.overdue} AND t.owner_id = ?`,
+    )
+      .bind(nowIso(), c.get("user").id)
+      .first<{ overdue: number }>();
+    return c.json({ overdue: row?.overdue ?? 0 });
+  })
   .get("/", async (c) => {
     const params = parseQuery(TasksQuery, c.req.query());
     const user = c.get("user");
