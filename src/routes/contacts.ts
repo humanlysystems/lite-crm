@@ -147,7 +147,7 @@ export const contactRoutes = new Hono<AppEnv>()
     // Leads whose email matched this contact (design §3 dedupe rule 1): shown so nobody works the same person twice.
     const { results: leads } = await c.env.DB.prepare(
       `SELECT id, name, status, created_at, owner_id FROM leads
-        WHERE matched_contact_id = ? AND archived_at IS NULL AND (?2 IS NULL OR owner_id = ?2) ORDER BY id DESC LIMIT 50`,
+        WHERE matched_contact_id = ?1 AND archived_at IS NULL AND (?2 IS NULL OR owner_id = ?2) ORDER BY id DESC LIMIT 50`,
     )
       .bind(id, related)
       .all<{ id: string; name: string; status: string; created_at: string; owner_id: string | null }>();

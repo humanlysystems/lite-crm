@@ -194,7 +194,10 @@ export const documentRoutes = new Hono<AppEnv>()
   .post("/:id/send", DOCUMENT_SENDERS, async (c) => {
     const { version } = await parseJson(c, z.object({ version: z.number().int().min(1) }));
     const { subjectName } = await visibleDocument(c);
-    return c.json(await fullJson(c, await sendDocument(c.env, c.req.param("id"), version, c.get("user").id), subjectName));
+    // Admins and Managers set templates' approval steps, so they may also change them on one document.
+    const user = c.get("user");
+    const mayChangeApproval = user.role === "admin" || user.role === "manager";
+    return c.json(await fullJson(c, await sendDocument(c.env, c.req.param("id"), version, user.id, mayChangeApproval), subjectName));
   })
 
   // Approvers act on what's waiting for them whatever their role, like invoice approval.

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { auditStatement } from "../audit";
 import { requireUser } from "../auth/require-user";
 import { notFound, requireWriter, text } from "../crm/common";
-import { assertVisible } from "../crm/visibility";
+import { assertVisible, ownerScope } from "../crm/visibility";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
@@ -64,6 +64,7 @@ interface ActivityRow {
   id: string;
   type: string;
   created_by: string | null;
+  owner_id: string | null;
   done_at: string | null;
   lead_id: string | null;
   contact_id: string | null;
@@ -114,7 +115,7 @@ export const activityRoutes = new Hono<AppEnv>()
     const body = await parseJson(c, UpdateBody, ACTIVITY_JSON_BYTES);
     const actor = c.get("user");
     const id = c.req.param("id");
-    const row = await c.env.DB.prepare("SELECT id, type, created_by, done_at, lead_id, contact_id, company_id, deal_id FROM activities WHERE id = ? AND archived_at IS NULL")
+    const row = await c.env.DB.prepare("SELECT id, type, created_by, owner_id, done_at, lead_id, contact_id, company_id, deal_id FROM activities WHERE id = ? AND archived_at IS NULL")
       .bind(id)
       .first<ActivityRow>();
     if (!row) throw notFound();
@@ -123,6 +124,14 @@ export const activityRoutes = new Hono<AppEnv>()
     await assertVisible(c, "contacts", row.contact_id);
     await assertVisible(c, "companies", row.company_id);
     await assertVisible(c, "deals", row.deal_id);
+    // Another Sales rep's task or note, shown read-only when the Admin sets others' records to visible, can't be
+    // ticked or changed by a rep limited to their own records (owner, or author when it has no owner).
+    const scope = await ownerScope(c);
+    const belongsTo = row.owner_id ?? row.created_by;
+    if (scope && belongsTo && belongsTo !== scope) {
+      const other = await c.env.DB.prepare("SELECT role FROM users WHERE id = ?").bind(belongsTo).first<{ role: string }>();
+      if (other?.role === "sales") throw notFound();
+    }
     if (body.done !== undefined && row.type !== "task") throw new AppError(400, "invalid_input", "Only tasks can be marked done.");
     // Anyone who can write may tick a task off; only the author or an Admin may reword what someone wrote.
     if ((body.subject !== undefined || body.body !== undefined) && row.created_by !== actor.id && actor.role !== "admin") {

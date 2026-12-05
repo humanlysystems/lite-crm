@@ -18,6 +18,13 @@ interface ErrorEnvelope {
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 /**
+ * When this tab last reached the server. The server ends a session 15 minutes after its last request
+ * (src/auth/sessions.ts), so App.tsx uses this to notice an expired session on an idle screen and hide it.
+ */
+let lastServerContactMs = Date.now();
+export const msSinceServerContact = () => Date.now() - lastServerContactMs;
+
+/**
  * Calls the Worker API. Every call carries X-Requested-With (the CSRF guard requires it on mutations);
  * the browser adds Origin itself. Errors come back as ApiError with the server's user-safe message.
  */
@@ -32,6 +39,7 @@ export async function api<T>(method: Method, path: string, body?: unknown): Prom
     throw new ApiError(0, "network", "Can't reach the server. Check your connection and try again.");
   }
 
+  lastServerContactMs = Date.now();
   const data: unknown = await res.json().catch(() => null);
   // Any 401 means the session is gone, whichever screen asked: the whole app goes back to sign-in.
   if (res.status === 401) announceSignedOutInThisTab();

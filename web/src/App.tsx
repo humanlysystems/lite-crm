@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, api } from "./lib/api";
+import { ApiError, api, msSinceServerContact } from "./lib/api";
 import { errorMessage } from "./lib/errors";
 import { navigate, usePath } from "./lib/router";
 import { listenForPasskeyRequired, listenForSignedOut } from "./lib/session-events";
@@ -12,6 +12,8 @@ import { SignIn } from "./screens/SignIn";
 type Session = { state: "loading" } | { state: "signed_out" } | { state: "signed_in"; me: Me } | { state: "error"; message: string };
 
 const SIGNED_OUT_PATHS = new Set(["/sign-in", "/auth/link"]);
+/** Matches IDLE_LIMIT_MS in src/auth/sessions.ts. */
+const SESSION_IDLE_MS = 15 * 60_000;
 
 export function App() {
   const path = usePath();
@@ -34,6 +36,16 @@ export function App() {
   useEffect(() => listenForSignedOut(() => setSession({ state: "signed_out" })), []);
   // The passkey requirement was turned on mid-session: reload who we are, which then shows PasskeyRequired.
   useEffect(() => listenForPasskeyRequired(() => void refresh()), [refresh]);
+
+  // The server ends a session after 15 minutes without a request. Without this, an unattended screen would keep
+  // showing CRM data until someone clicks. Once that long has passed, ask the server: a 401 drops to sign-in.
+  useEffect(() => {
+    if (session.state !== "signed_in") return;
+    const timer = window.setInterval(() => {
+      if (msSinceServerContact() > SESSION_IDLE_MS) void refresh();
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [session.state, refresh]);
 
   // Back/forward can restore this page from the browser's memory (bfcache) after a sign-out. Hide it until the
   // server says the session is still alive, so no signed-in content shows to whoever is at the keyboard.

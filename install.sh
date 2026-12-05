@@ -9,6 +9,9 @@ set -euo pipefail
 
 REPO="https://github.com/humanlysystems/lite-crm"
 DIR="${LITE_CRM_DIR:-lite-crm}"
+# The release workflow writes the release's own tag here in the copy it attaches, so that script installs its
+# own release. Empty (as in the repository) means "find the newest release". LITE_CRM_VERSION overrides both.
+PINNED_VERSION=""
 
 die() { printf '[x] %s\n' "$*" >&2; exit 1; }
 
@@ -23,7 +26,10 @@ latest_release() {
     *) die "No Lite CRM release is published yet." ;;
   esac
 }
-VERSION="${LITE_CRM_VERSION:-$(latest_release)}"
+# Everything that acts lives in main, called on the script's last line: when piped into bash, a download cut off
+# part-way then defines a function that never runs, instead of running half a script.
+main() {
+VERSION="${LITE_CRM_VERSION:-${PINNED_VERSION:-$(latest_release)}}"
 # A tag only ever comes from GitHub's redirect or the person running this; still, refuse anything that isn't
 # tag-shaped before it reaches git or a URL.
 [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || die "\"$VERSION\" isn't a release tag (such as v1.2.0)."
@@ -58,3 +64,6 @@ if (exec < /dev/tty) 2>/dev/null; then
   exec node scripts/deploy.mjs "$@" < /dev/tty
 fi
 exec node scripts/deploy.mjs "$@"
+}
+
+main "$@"

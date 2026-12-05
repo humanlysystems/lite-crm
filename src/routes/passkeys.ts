@@ -18,6 +18,7 @@ import { findActiveUserByEmail, findActiveUserById } from "../auth/users-repo";
 import { type PasskeyChange, sendPasskeyChangeEmail } from "../email/passkey-change-email";
 import { base64url, hmacWithAuthSecret, requireAuthSecret } from "../lib/crypto";
 import { AppError } from "../lib/errors";
+import { newId } from "../lib/ids";
 import { clientIp, enforceLimit } from "../lib/rate-limit";
 import { nowIso } from "../lib/time";
 import { parseJson } from "../lib/validate";
@@ -212,7 +213,12 @@ export const passkeyManageRoutes = new Hono<AppEnv>()
            AND (?3 = 0 OR (SELECT COUNT(*) FROM passkeys WHERE user_id = ?2) > 1)
          RETURNING name`,
       ).bind(id, user.id, keepLast),
-      auditStatement(c.env.DB, { actorId: user.id, action: "passkey.removed", objectType: "passkey", objectId: id }),
+      // Written unless the passkey is still there: a removal the keep-last rule refused isn't logged as done.
+      // (An id that never existed is still logged, as before: it records the attempt.)
+      c.env.DB.prepare(
+        `INSERT INTO audit_log (id, at, actor_id, action, object_type, object_id, detail)
+         SELECT ?1, ?2, ?3, 'passkey.removed', 'passkey', ?4, '{}' WHERE NOT EXISTS (SELECT 1 FROM passkeys WHERE id = ?4 AND user_id = ?3)`,
+      ).bind(newId(), nowIso(), user.id, id),
     ]);
     const removedPasskey = del!.results[0];
     if (!removedPasskey) {

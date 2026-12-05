@@ -190,3 +190,30 @@ describe("own records only: a rep's contact linked to another rep's company", ()
     expect(row?.company_id).toBe(theirCompany.id);
   });
 });
+
+describe("own records only: a rep's deal", () => {
+  it("hides another rep's contacts and notes on it, and their tasks can't be ticked even when shown", async () => {
+    const { env, admin, otherRep, rep } = await twoRepsWithOwnRecordsOnly();
+    const deal = (await json<{ deal: { id: string } }>(env, admin.cookie, "POST", "/api/deals", { name: "Shared history", ownerId: rep.id })).body.deal;
+    const theirContact = (await json<{ contact: { id: string } }>(env, admin.cookie, "POST", "/api/contacts", { firstName: "Theirs", ownerId: otherRep.id })).body.contact;
+    expect((await json(env, admin.cookie, "PUT", `/api/deals/${deal.id}/contacts/${theirContact.id}`, { role: "champion" })).status).toBe(200);
+    const now = new Date().toISOString();
+    const taskId = crypto.randomUUID();
+    await env.DB.prepare(
+      "INSERT INTO activities (id, type, subject, body, owner_id, deal_id, created_at, updated_at, created_by) VALUES (?, 'task', 'their task', '', ?, ?, ?, ?, ?)",
+    )
+      .bind(taskId, otherRep.id, deal.id, now, now, otherRep.id)
+      .run();
+
+    type DealDetail = { contacts: { id: string; canOpen: boolean }[]; timeline: { kind: string; subject?: string }[] };
+    const hidden = (await json<DealDetail>(env, rep.cookie, "GET", `/api/deals/${deal.id}`)).body;
+    expect(hidden.contacts).toEqual([]);
+    expect(hidden.timeline.filter((e) => e.kind === "activity")).toEqual([]);
+
+    await json(env, admin.cookie, "PUT", "/api/settings/general", { relatedRecordsOfOthers: "visible" });
+    const shown = (await json<DealDetail>(env, rep.cookie, "GET", `/api/deals/${deal.id}`)).body;
+    expect(shown.contacts).toEqual([expect.objectContaining({ id: theirContact.id, canOpen: false })]);
+    expect(shown.timeline.some((e) => e.subject === "their task")).toBe(true);
+    expect((await json(env, rep.cookie, "PATCH", `/api/activities/${taskId}`, { done: true })).status).toBe(404);
+  });
+});

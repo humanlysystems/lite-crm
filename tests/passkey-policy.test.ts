@@ -116,6 +116,9 @@ describe("passkey requirement: losing a passkey", () => {
     const res = await json<{ error: { code: string } }>(admin.env, admin.cookie, "DELETE", `/api/passkeys/${only!.id}`);
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe("last_passkey");
+    // A refused removal isn't logged as a removal.
+    const logged = await admin.env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'passkey.removed' AND object_id = ?").bind(only!.id).first<{ n: number }>();
+    expect(logged?.n).toBe(0);
   });
 
   it("two removals at once can't take both of the last two passkeys", async () => {

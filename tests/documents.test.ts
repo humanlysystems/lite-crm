@@ -475,3 +475,40 @@ describe("after completion, reminders and expiry", () => {
     expect(list.body.documents.mine.map((d) => d.id)).toContain(docId);
   });
 });
+
+describe("a template's approval steps", () => {
+  it("Sales can't send without them; a Manager may change them on one document", async () => {
+    const s = await sessionAs("sales");
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const approver = await person(s, "accounts", { approve: true }, "Lee Legal");
+    const t = await template(s, "Needs approval.", {
+      defaultRoute: [
+        { role: "approve", step: 1, who: `user:${approver.id}` },
+        { role: "sign", step: 2, who: "primary_contact" },
+      ],
+    });
+    const signOnly = [{ role: "sign", step: 1, userId: null, email: "hank@globex.example", name: "Hank Scorpio" }];
+
+    // Sales took the approver out: refused at send.
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    doc = await saveDraft(s, s.cookie, doc, { route: signOnly });
+    const refused = await json<Err>(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version });
+    expect(refused.status).toBe(400);
+    expect(refused.body.error.code).toBe("approval_required");
+
+    // Sales moved the approval after the signer: also refused.
+    doc = await saveDraft(s, s.cookie, doc, {
+      route: [
+        { role: "sign", step: 1, userId: null, email: "hank@globex.example", name: "Hank Scorpio" },
+        { role: "approve", step: 2, userId: approver.id, email: "", name: "" },
+      ],
+    });
+    expect((await json<Err>(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).body.error.code).toBe("approval_required");
+
+    // A Manager sends the same kind of draft without approval.
+    const manager = await person(s, "manager");
+    let theirs = await newDoc(s, manager.cookie, t.id, dealId);
+    theirs = await saveDraft(s, manager.cookie, theirs, { route: signOnly });
+    expect((await json(s.env, manager.cookie, "POST", `/api/documents/${theirs.id}/send`, { version: theirs.version })).status).toBe(200);
+  });
+});

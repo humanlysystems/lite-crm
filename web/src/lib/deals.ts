@@ -63,7 +63,7 @@ export const COST_LABEL: Record<CostCategory, string> = { travel: "Travel", infr
 
 export interface DealDetail {
   deal: Deal;
-  contacts: { id: string; name: string; email: string | null; title: string; role: DealRole; primary: boolean }[];
+  contacts: { id: string; name: string; email: string | null; title: string; role: DealRole; primary: boolean; canOpen: boolean }[];
   stageHistory: { id: string; from: { id: string; name: string } | null; to: { id: string; name: string }; at: string; actorName: string | null }[];
   closures: {
     id: string;

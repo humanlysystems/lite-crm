@@ -70,7 +70,7 @@ export async function loadTimeline(db: D1Database, object: TimelineObject, id: s
       .prepare(
         `SELECT a.id, a.type, a.subject, a.body, a.due_at, a.done_at, a.created_at, a.created_by, u.name AS actor_name
            FROM activities a LEFT JOIN users u ON u.id = a.created_by
-          WHERE a.${LINK_COLUMN[object]} = ? AND a.archived_at IS NULL
+          WHERE a.${LINK_COLUMN[object]} = ?1 AND a.archived_at IS NULL
             AND (?2 IS NULL OR COALESCE(a.owner_id, a.created_by) IS NULL OR COALESCE(a.owner_id, a.created_by) = ?2
                  OR NOT EXISTS (SELECT 1 FROM users o WHERE o.id = COALESCE(a.owner_id, a.created_by) AND o.role = 'sales'))
           ORDER BY a.created_at DESC LIMIT ${TIMELINE_LIMIT}`,

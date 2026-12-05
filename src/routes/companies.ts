@@ -130,7 +130,7 @@ export const companyRoutes = new Hono<AppEnv>()
     const [scope, related] = [await ownerScope(c), await relatedScope(c)];
     const { results: contacts } = await c.env.DB.prepare(
       `SELECT id, first_name, last_name, email, title, owner_id FROM contacts
-        WHERE company_id = ? AND archived_at IS NULL AND (?2 IS NULL OR owner_id = ?2) ORDER BY last_name, first_name LIMIT 200`,
+        WHERE company_id = ?1 AND archived_at IS NULL AND (?2 IS NULL OR owner_id = ?2) ORDER BY last_name, first_name LIMIT 200`,
     )
       .bind(id, related)
       .all<{ id: string; first_name: string; last_name: string; email: string | null; title: string; owner_id: string | null }>();

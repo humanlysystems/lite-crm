@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# Two tags pushed together must not race over which release is "latest".
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   check:
     uses: ./.github/workflows/check.yml
@@ -23,6 +28,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # All tags, to tell whether this one is the newest version.
+          fetch-depth: 0
 
       # A release must come from the main line, so a tag pushed on a side branch can't become "latest".
       - name: Tag is on master
@@ -30,7 +38,26 @@ jobs:
           git fetch --no-tags origin master
           git merge-base --is-ancestor "$GITHUB_SHA" origin/master || { echo "::error::$GITHUB_REF_NAME is not on master"; exit 1; }
 
+      # Each attached installer installs its own release: the tag is written into the copy, so a script downloaded
+      # from release N never goes looking for a newer release it was never tested with. LITE_CRM_VERSION still
+      # overrides it. The check after each sed fails the job if the marker line ever changes shape.
+      - name: Pin the installers to this release
+        run: |
+          mkdir -p dist-installers
+          sed "s/^PINNED_VERSION=\"\"\$/PINNED_VERSION=\"$GITHUB_REF_NAME\"/" install.sh > dist-installers/install.sh
+          sed "s/^\\\$PinnedVersion = ''\$/\\\$PinnedVersion = '$GITHUB_REF_NAME'/" install.ps1 > dist-installers/install.ps1
+          grep -qxF "PINNED_VERSION=\"$GITHUB_REF_NAME\"" dist-installers/install.sh
+          grep -qxF "\$PinnedVersion = '$GITHUB_REF_NAME'" dist-installers/install.ps1
+
+      # A prerelease (v1.3.0-rc.1) is published as one and never becomes "latest". A stable tag becomes latest
+      # only if it is the highest stable version, so tagging an old commit (a backport) can't roll installs back.
       - name: Publish the release with the installers attached
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" install.sh install.ps1 --verify-tag --generate-notes --title "Lite CRM $GITHUB_REF_NAME"
+        run: |
+          flags=(--verify-tag --generate-notes --title "Lite CRM $GITHUB_REF_NAME")
+          highest="$(git tag -l 'v*.*.*' --sort=-v:refname | grep -v -- '-' | head -n 1)"
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease --latest=false)
+          elif [[ "$GITHUB_REF_NAME" != "$highest" ]]; then flags+=(--latest=false)
+          fi
+          gh release create "$GITHUB_REF_NAME" dist-installers/install.sh dist-installers/install.ps1 "${flags[@]}"

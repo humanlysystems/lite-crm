@@ -7,6 +7,9 @@ $ErrorActionPreference = 'Stop'
 
 $Repo = 'https://github.com/humanlysystems/lite-crm'
 $Dir = if ($env:LITE_CRM_DIR) { $env:LITE_CRM_DIR } else { 'lite-crm' }
+# The release workflow writes the release's own tag here in the copy it attaches, so that script installs its
+# own release. Empty (as in the repository) means "find the newest release". LITE_CRM_VERSION overrides both.
+$PinnedVersion = ''
 
 function Fail($message) { Write-Host "[x] $message" -ForegroundColor Red; exit 1 }
 
@@ -22,7 +25,7 @@ function Get-LatestRelease {
   if ($final -notmatch '/releases/tag/([^/?#]+)$') { Fail 'No Lite CRM release is published yet.' }
   return $Matches[1]
 }
-$Version = if ($env:LITE_CRM_VERSION) { $env:LITE_CRM_VERSION } else { Get-LatestRelease }
+$Version = if ($env:LITE_CRM_VERSION) { $env:LITE_CRM_VERSION } elseif ($PinnedVersion) { $PinnedVersion } else { Get-LatestRelease }
 # Refuse anything that isn't tag-shaped before it reaches git or a URL.
 if ($Version -notmatch '^v\d+\.\d+\.\d+([.-][A-Za-z0-9.]+)?$') { Fail "`"$Version`" isn't a release tag (such as v1.2.0)." }
 $Archive = "https://codeload.github.com/humanlysystems/lite-crm/zip/refs/tags/$Version"

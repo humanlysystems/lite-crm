@@ -26,7 +26,7 @@ import {
 import { getCurrencies } from "../crm/currencies";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
-import { assertVisible, guardRecord, ownerScope, scopeFilter } from "../crm/visibility";
+import { assertVisible, canSee, guardRecord, ownerScope, relatedScope, scopeFilter } from "../crm/visibility";
 import { type ColumnValues, type Guard, changeDetail, changedFields, ifWritten, versionedUpdate } from "../crm/versioned-write";
 import { dealEventData, emitSafely } from "../events";
 import { AppError } from "../lib/errors";
@@ -139,17 +139,22 @@ function pocCloseStatement(
   ];
 }
 
-async function dealDetail(db: D1Database, row: DealRow) {
+/**
+ * `access`: the reader's ownerScope and relatedScope. With other reps' records hidden, the deal's contacts and
+ * activities that belong to another rep are left out (as on lead, contact and company pages); visible, contacts
+ * are listed with canOpen so the page doesn't link what the reader can't open.
+ */
+async function dealDetail(db: D1Database, row: DealRow, access: { scope: string | null; related: string | null } = { scope: null, related: null }) {
   const id = row.id;
   const [contacts, history, closures, costs, poc, lead] = await Promise.all([
     db
       .prepare(
-        `SELECT p.id, p.first_name, p.last_name, p.email, p.title, dc.role
+        `SELECT p.id, p.first_name, p.last_name, p.email, p.title, p.owner_id, dc.role
            FROM deal_contacts dc JOIN contacts p ON p.id = dc.contact_id
-          WHERE dc.deal_id = ? ORDER BY dc.created_at`,
+          WHERE dc.deal_id = ?1 AND (?2 IS NULL OR p.owner_id = ?2) ORDER BY dc.created_at`,
       )
-      .bind(id)
-      .all<{ id: string; first_name: string; last_name: string; email: string | null; title: string; role: string }>(),
+      .bind(id, access.related)
+      .all<{ id: string; first_name: string; last_name: string; email: string | null; title: string; owner_id: string | null; role: string }>(),
     db
       .prepare(
         `SELECT h.write_id, h.from_stage_id, f.name AS from_name, h.to_stage_id, t.name AS to_name, h.at, u.name AS actor_name
@@ -215,6 +220,7 @@ async function dealDetail(db: D1Database, row: DealRow) {
       title: p.title,
       role: p.role,
       primary: p.id === row.primary_contact_id,
+      canOpen: canSee(access.scope, p.owner_id),
     })),
     stageHistory: history.results.map((h) => ({
       id: h.write_id,
@@ -263,7 +269,7 @@ async function dealDetail(db: D1Database, row: DealRow) {
       daysOpen: daysBetween(row.created_at, row.closed_at ?? now),
       daysInStage: stageDays,
     },
-    timeline: await loadTimeline(db, "deal", id),
+    timeline: await loadTimeline(db, "deal", id, access.related),
   };
 }
 
@@ -347,7 +353,7 @@ export const dealRoutes = new Hono<AppEnv>()
     return c.json({ deal: dealJson(await loadDeal(db, id)) }, 201);
   })
 
-  .get("/:id", async (c) => c.json(await dealDetail(c.env.DB, await loadDeal(c.env.DB, c.req.param("id")))))
+  .get("/:id", async (c) => c.json(await dealDetail(c.env.DB, await loadDeal(c.env.DB, c.req.param("id")), { scope: await ownerScope(c), related: await relatedScope(c) })))
 
   .patch("/:id", requireWriter, async (c) => {
     const body = await parseJson(c, UpdateBody);
