@@ -53,6 +53,25 @@ describe("tax labels on the paper", () => {
     expect(await paperTaxLabels(session, credit.body.invoice.id)).toEqual(["VAT 5%"]);
   });
 
+  it("an older credit-note draft takes its labels from the credited invoice and sends despite a rate change", async () => {
+    const session = await sessionAs("admin");
+    const { env, cookie } = session;
+    const { invoice, rateId } = await draftAtVat5(session);
+    const sent = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${invoice.id}/send`, { version: invoice.version });
+    expect(sent.status).toBe(200);
+    const credit = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${invoice.id}/credit-note`);
+    // As a credit-note draft made before labels were stored with its lines, then the rate is edited.
+    await forgetStoredLabels(session, credit.body.invoice.id);
+    await setRatePercent(session, rateId, 10);
+
+    expect(await paperTaxLabels(session, credit.body.invoice.id)).toEqual(["VAT 5%"]);
+    const creditSent = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${credit.body.invoice.id}/send`, { version: credit.body.invoice.version });
+    expect(creditSent.status).toBe(200);
+    // The copied amounts stand; nothing was recomputed at today's 10%.
+    expect(creditSent.body.invoice).toMatchObject({ taxMinor: 5_00, totalMinor: 105_00 });
+    expect(await paperTaxLabels(session, credit.body.invoice.id)).toEqual(["VAT 5%"]);
+  });
+
   it("an older line with no stored label sends with today's label while today's rate still gives its amounts", async () => {
     const session = await sessionAs("admin");
     const { invoice } = await draftAtVat5(session);

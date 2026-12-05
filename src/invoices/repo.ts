@@ -271,9 +271,13 @@ export async function buildSnapshot(env: Env, invoice: InvoiceRow, purpose: TaxL
     getBusinessProfile(env.DB).then((p) => sellerBlock(env, p)),
     paymentBlock(env.DB, JSON.parse(invoice.payment_methods) as PaymentMethodChoice),
     templateFor(env.DB, invoice.template_id),
-    invoice.credits_invoice_id ? env.DB.prepare("SELECT number FROM invoices WHERE id = ?").bind(invoice.credits_invoice_id).first<{ number: string | null }>() : null,
+    invoice.credits_invoice_id
+      ? env.DB.prepare("SELECT number, snapshot FROM invoices WHERE id = ?").bind(invoice.credits_invoice_id).first<{ number: string | null; snapshot: string | null }>()
+      : null,
   ]);
-  const taxLabels = await usedTaxLabels(env.DB, invoice.id, purpose);
+  // A credit note copies the credited invoice's amounts, so its labels come from that invoice's frozen snapshot.
+  const labelsFromCreditedInvoice = invoice.kind === "credit_note" && credited ? creditNoteTaxLabels(credited) : null;
+  const taxLabels = await usedTaxLabels(env.DB, invoice.id, purpose, labelsFromCreditedInvoice);
   return {
     seller,
     billTo: { name: billTo.name, contactName: billTo.contactName, email: billTo.email, address: billTo.address, taxIds: billTo.taxIds },
@@ -312,13 +316,26 @@ export const taxRatesChangedSinceSave = () =>
  * (the rate was edited after the save), Send refuses rather than recompute amounts nobody looked at or print a
  * label that contradicts them; saving the draft again works the taxes out afresh. A preview leaves that rate
  * unlabelled, and the paper prints the line's stored parts instead.
+ *
+ * A credit note's lines are never checked against today's rates: they copy the amounts the credited invoice was
+ * sent with, so `labelsFromCreditedInvoice` (that invoice's snapshot) names them and rate drift never refuses it.
  */
-async function usedTaxLabels(db: D1Database, invoiceId: string, purpose: TaxLabelPurpose): Promise<Record<string, string>> {
+async function usedTaxLabels(
+  db: D1Database,
+  invoiceId: string,
+  purpose: TaxLabelPurpose,
+  labelsFromCreditedInvoice: ((line: Pick<LineRow, "tax_rate_ids">) => Record<string, string>) | null = null,
+): Promise<Record<string, string>> {
   const lines = await loadLines(db, invoiceId);
   const labels: Record<string, string> = {};
   const linesWithoutLabels = lines.filter((line) => line.tax_labels === null);
   for (const line of lines) if (line.tax_labels !== null) Object.assign(labels, JSON.parse(line.tax_labels) as Record<string, string>);
   if (linesWithoutLabels.length === 0) return labels;
+  if (labelsFromCreditedInvoice) {
+    // A rate the credited snapshot doesn't name stays unlabelled: the paper prints that line's stored parts.
+    for (const line of linesWithoutLabels) Object.assign(labels, labelsFromCreditedInvoice(line));
+    return labels;
+  }
 
   const currentRates = await taxRatesById(db, linesWithoutLabels.flatMap((line) => JSON.parse(line.tax_rate_ids) as string[]));
   for (const line of linesWithoutLabels) {
