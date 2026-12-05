@@ -49,7 +49,9 @@ const fieldsOf = (detail: DocumentDetail): DraftFields => ({
 
 /**
  * Saves the draft a moment after the last change, one request at a time, always against the newest version.
- * `flush` saves anything pending now and resolves once the server has it.
+ * `flush` saves anything pending now and resolves once the server has it. It rejects when that save fails, so
+ * Send, Preview and a template switch stop instead of going on with the older saved copy; the error is shown
+ * through `onError` either way.
  */
 function useDraftAutosave(detail: DocumentDetail, fields: DraftFields, onSaved: (next: DocumentDetail) => void, onError: (message: string) => void) {
   const version = useRef(detail.document.version);
@@ -63,7 +65,7 @@ function useDraftAutosave(detail: DocumentDetail, fields: DraftFields, onSaved: 
   const flush = (): Promise<void> => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
-    queue.current = queue.current.then(async () => {
+    const save = queue.current.then(async () => {
       const json = JSON.stringify(latest.current);
       if (json === savedJson.current) return;
       setSaving(true);
@@ -74,18 +76,22 @@ function useDraftAutosave(detail: DocumentDetail, fields: DraftFields, onSaved: 
         onSaved(next);
       } catch (e) {
         onError(errorMessage(e));
+        throw e;
       } finally {
         setSaving(false);
       }
     });
-    return queue.current;
+    // The queue itself carries on after a failure, so the next change still saves.
+    queue.current = save.catch(() => undefined);
+    return save;
   };
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-arm the timer whenever the fields change.
   useEffect(() => {
     if (JSON.stringify(fields) === savedJson.current) return;
     if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => void flush(), SAVE_DELAY_MS);
+    // A background save's failure is already shown through onError.
+    timer.current = setTimeout(() => void flush().catch(() => undefined), SAVE_DELAY_MS);
   }, [fields]);
 
   return { flush, saving, version };
@@ -198,11 +204,11 @@ export function DraftDocument({ me, detail, onChange }: DraftDocumentProps) {
           <button type="button" aria-pressed={mode === "edit"} onClick={() => setMode("edit")}>
             Edit
           </button>
-          <button type="button" aria-pressed={mode === "preview"} onClick={() => void autosave.flush().then(() => setMode("preview"))}>
+          <button type="button" aria-pressed={mode === "preview"} onClick={() => void autosave.flush().then(() => setMode("preview"), () => undefined)}>
             Preview
           </button>
         </div>
-        <button className="btn primary" type="button" disabled={doc.missing.length > 0 || busy} onClick={() => void autosave.flush().then(() => setDialog("send"))}>
+        <button className="btn primary" type="button" disabled={doc.missing.length > 0 || busy} onClick={() => void autosave.flush().then(() => setDialog("send"), () => undefined)}>
           Send for signing
         </button>
       </div>
@@ -211,7 +217,7 @@ export function DraftDocument({ me, detail, onChange }: DraftDocumentProps) {
           <div className="desk">
             {mode === "edit" ? (
               <>
-                <textarea className="editor" aria-label="Document text" spellCheck value={fields.body} onChange={(e) => set({ body: e.target.value })} onBlur={() => void autosave.flush()} />
+                <textarea className="editor" aria-label="Document text" spellCheck value={fields.body} onChange={(e) => set({ body: e.target.value })} onBlur={() => void autosave.flush().catch(() => undefined)} />
                 <p className="faint" style={{ maxWidth: 720, margin: "10px auto 0", fontSize: ".75rem" }}>
                   {`Fields in {{double braces}} are filled from the ${subjectWord}. This edit changes only this copy, not the template.`}
                 </p>
