@@ -1,5 +1,5 @@
 import { browserSupportsWebAuthn } from "@simplewebauthn/browser";
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ErrorNote } from "../../components/ErrorNote";
 import { useSaveTracker } from "../../components/SaveStatus";
 import { Sheet } from "../../components/Sheet";
@@ -297,17 +297,23 @@ function NameField({ me, onError, onMeChanged }: RowProps) {
 function NotifyEmail({ me, onError, onMeChanged }: RowProps) {
   const [on, setOn] = useState(me.notifyEmail);
   const { track } = useSaveTracker();
+  // Quick toggles are sent one after another, never overlapping, so the server and the shared `me` both end on
+  // the last choice: with overlapping requests a late "on" reply could leave `me` on while the database holds off.
+  const pending = useRef<Promise<void>>(Promise.resolve());
 
-  async function toggle(next: boolean) {
+  function toggle(next: boolean) {
     onError("");
     setOn(next);
-    try {
-      await track(api("PUT", "/api/me/notify-email", { on: next }));
-      onMeChanged((current) => ({ ...current, notifyEmail: next }));
-    } catch (e) {
-      setOn(!next);
-      onError(errorMessage(e));
-    }
+    const write = pending.current.then(async () => {
+      try {
+        await track(api("PUT", "/api/me/notify-email", { on: next }));
+        onMeChanged((current) => ({ ...current, notifyEmail: next }));
+      } catch (e) {
+        setOn(!next);
+        onError(errorMessage(e));
+      }
+    });
+    pending.current = write;
   }
 
   return (
@@ -316,7 +322,7 @@ function NotifyEmail({ me, onError, onMeChanged }: RowProps) {
         <b>Email me about my work</b>
         <span>When a lead is given to you, and when one of your tasks falls due.</span>
       </span>
-      <input type="checkbox" className="switch" checked={on} aria-label="Email me about my work" onChange={(e) => void toggle(e.target.checked)} />
+      <input type="checkbox" className="switch" checked={on} aria-label="Email me about my work" onChange={(e) => toggle(e.target.checked)} />
     </div>
   );
 }

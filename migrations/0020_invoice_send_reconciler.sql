@@ -93,7 +93,7 @@ END;
 CREATE TRIGGER invoices_delivery_pending_since_rollout
 AFTER UPDATE OF view_token_hash ON invoices
 FOR EACH ROW
-WHEN NEW.delivery_status = 'pending' AND NEW.delivery_pending_since IS OLD.delivery_pending_since
+WHEN NEW.delivery_status = 'pending' AND NEW.view_token_hash IS NOT NULL AND NEW.delivery_pending_since IS OLD.delivery_pending_since
 BEGIN
   UPDATE invoices
      SET delivery_pending_since = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),

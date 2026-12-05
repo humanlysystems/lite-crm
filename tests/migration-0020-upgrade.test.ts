@@ -113,6 +113,12 @@ describe("0020 while the previous Worker is still serving", () => {
     // Queued at the rollout: neither repair fails it straight away.
     expect(await failStaleDeliveries(db, new Date(Date.parse(old!.delivery_pending_since) + DELIVERY_STALE_AFTER_MS * 2))).toBe(0);
 
+    // Turning the link off (view_token_hash NULL) leaves the window alone: no replacement job exists, so the
+    // reconciler must still be able to fail it and show Email again.
+    const window = old!.delivery_pending_since;
+    await db.prepare("UPDATE invoices SET view_token_hash = NULL, delivery_queued_at = NULL WHERE id = 'inv-roll-old'").run();
+    expect(await db.prepare("SELECT delivery_pending_since, delivery_queued_at FROM invoices WHERE id = 'inv-roll-old'").first()).toEqual({ delivery_pending_since: window, delivery_queued_at: null });
+
     // The current code writes its own window in the same UPDATE; the trigger leaves it as written.
     const mine = "2026-12-05T10:00:00.000Z";
     await db
