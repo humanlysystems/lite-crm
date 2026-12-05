@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { CompanyPicker } from "../../components/CompanyPicker";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
@@ -36,9 +36,18 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  // Fill the form each time it opens, from the deal being edited or blank.
+  // Fill the form each time it opens, from the deal being edited or blank. Only on opening (or a different
+  // deal): the board behind the sheet reloads its stages and currency in the background, and refilling then
+  // wiped what the person had typed.
+  const filledFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      filledFor.current = null;
+      return;
+    }
+    const key = deal?.id ?? "new";
+    if (filledFor.current === key) return;
+    filledFor.current = key;
     setName(deal?.name ?? "");
     setCurrency(deal?.currency ?? defaultCurrency);
     setAmount(deal ? toInputValue(deal.amount, deal.currency) : "");
@@ -49,6 +58,10 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
     setContact(deal?.primaryContact ?? null);
     setError("");
   }, [open, deal, defaultCurrency, initialStageId, stages]);
+  // Stages that arrive after the sheet opened still give it a starting stage, without touching typed fields.
+  useEffect(() => {
+    if (open && !stageId && stages?.length) setStageId(initialStageId ?? stages[0].id);
+  }, [open, stageId, stages, initialStageId]);
 
   async function save(event: FormEvent) {
     event.preventDefault();
