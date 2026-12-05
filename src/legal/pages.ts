@@ -59,6 +59,12 @@ function sections(page: LegalPage, who: string): string {
 <p>This CRM runs Lite CRM, free and open-source software provided as is, without warranty, under its open-source license.</p>`;
 }
 
+/**
+ * When the default text below last changed, for the mock's "Last updated" line (M:649). Update it with any
+ * change to `sections()`. An Admin's own Markdown carries no date, since we can't know when they last edited it.
+ */
+export const DEFAULT_TEXT_UPDATED = "5 December 2026";
+
 export const LEGAL_TEXT_KEY: Record<LegalPage, string> = { privacy: "legal_privacy", terms: "legal_terms" };
 
 /**
@@ -92,5 +98,6 @@ export function renderLegalPage(page: LegalPage, companyName: string | null, cus
   const { who, whoAtSentenceStart } = operatorNames(companyName);
   const title = page === "privacy" ? "Privacy" : "Terms";
   const body = customMarkdown?.trim() ? renderMarkdown(customMarkdown) : sections(page, who);
-  return renderTextPage(title, `${whoAtSentenceStart} runs this CRM.`, body);
+  const updated = customMarkdown?.trim() ? "" : ` Last updated ${DEFAULT_TEXT_UPDATED}.`;
+  return renderTextPage(title, `${whoAtSentenceStart} runs this CRM.${updated}`, body);
 }
