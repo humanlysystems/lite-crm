@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { SaveStatus, useSaveState } from "../../components/SaveStatus";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { todayYmd } from "../../lib/deals";
@@ -39,6 +40,8 @@ export function InvoicePage({ me, id }: { me: Me; id: string }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [viewUrl, setViewUrl] = useState("");
+  // Side-panel changes on a draft save at once: Saving… / Saved in the toolbar, as every autosaving screen.
+  const saveState = useSaveState();
   const canWrite = canWriteInvoices(me.user);
   const invoice = loaded.data?.invoice ?? null;
 
@@ -93,7 +96,7 @@ export function InvoicePage({ me, id }: { me: Me; id: string }) {
   /** Side-panel changes: part of the edit while editing, saved at once otherwise (the mock applies them live). */
   function onDraft(next: InvoiceDraft) {
     if (editing) setEditBuffer(next);
-    else void act(() => saveDraft(next));
+    else void act(() => saveState.track(saveDraft(next)));
   }
 
   const startEditing = () => {
@@ -134,6 +137,7 @@ export function InvoicePage({ me, id }: { me: Me; id: string }) {
         <h2 className="hide-m">{invoiceHeading(current)}</h2>
         <span className={statusClass(current)}>{statusLabel(current)}</span>
         <div className="spacer" />
+        <SaveStatus state={saveState.state} />
         <span style={{ display: "flex", gap: 8 }}>
           <ToolbarActions
             invoice={current}
