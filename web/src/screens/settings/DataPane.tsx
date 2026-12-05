@@ -51,12 +51,18 @@ export function DataPane() {
       </div>
       <ImportSection />
       <p className="section-title">Export</p>
-      <p>A CSV of every live record you can see, newest first. Archived records are left out.</p>
-      <div className="row-actions">
+      {/* The mock's Settings list rows, each with its action at the end (M:338-343). */}
+      <div className="list" aria-label="Export">
         {KINDS.map((k) => (
-          <a key={k.kind} className="btn" href={`/api/export/${k.kind}.csv`} download>
-            Download {k.label.toLowerCase()}
-          </a>
+          <div className="item" key={k.kind}>
+            <span className="grow">
+              <b>{k.label}</b>
+              <span>A CSV of every live {ONE[k.kind]} you can see, newest first. Archived ones are left out.</span>
+            </span>
+            <a className="btn" href={`/api/export/${k.kind}.csv`} download aria-label={`Download ${k.label.toLowerCase()}`}>
+              Download
+            </a>
+          </div>
         ))}
       </div>
     </div>
@@ -137,10 +143,15 @@ function ImportSection() {
         Bring records in from a CSV, such as an export from HubSpot, Pipedrive or a spreadsheet. You'll see what will happen before anything is added.
         Duplicates are skipped, never merged.
       </p>
-      <div className="row-actions" style={{ alignItems: "center", marginBottom: 14 }}>
-        <label className="dlg-field" style={{ margin: 0 }}>
-          What's in the file
+      <div className="list gap">
+        <div className="item">
+          <span className="grow">
+            <b>What's in the file</b>
+            <span>One kind of record per file</span>
+          </span>
           <select
+            className="inline"
+            aria-label="What's in the file"
             value={kind}
             onChange={(e) => {
               const next = e.target.value as Kind;
@@ -154,12 +165,17 @@ function ImportSection() {
               </option>
             ))}
           </select>
-        </label>
-        <label className="btn" style={{ alignSelf: "flex-end" }}>
-          {file ? "Choose another file" : "Choose CSV file"}
-          <input type="file" accept=".csv,text/csv" onChange={(e) => void choose(e)} style={{ display: "none" }} aria-label="CSV file" />
-        </label>
-        {file && <span className="muted" style={{ alignSelf: "flex-end", fontSize: ".8125rem" }}>{file.name}</span>}
+        </div>
+        <div className="item">
+          <span className="grow">
+            <b>CSV file</b>
+            <span>{file ? file.name : "Up to 5 MB"}</span>
+          </span>
+          <label className="btn">
+            {file ? "Choose another file" : "Choose CSV file"}
+            <input type="file" accept=".csv,text/csv" onChange={(e) => void choose(e)} style={{ display: "none" }} aria-label="CSV file" />
+          </label>
+        </div>
       </div>
 
       {preview && mapping && file && (
