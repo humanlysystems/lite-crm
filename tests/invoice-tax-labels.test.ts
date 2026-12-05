@@ -177,8 +177,8 @@ describe("tax labels on the paper", () => {
       await env.DB.prepare("UPDATE invoices SET bill_to = json_set(bill_to, '$.email', '') WHERE id = ?").bind(invoice.id).run();
 
       const refused = await json<Err>(second.env, second.cookie, "POST", `/api/invoices/${invoice.id}/approve`, { note: "" });
-      expect(refused.status).toBe(400);
-      expect(refused.body.error.code).toBe("no_email");
+      expect(refused.status).toBe(409);
+      expect(refused.body.error.code).toBe("returned_to_draft");
       expect(refused.body.error.message).toMatch(/back in draft/);
       expect(await routeStatuses(env, invoice.id)).toEqual(["approved", "approved"]);
       const recovered = await loadInvoice(env.DB, invoice.id);

@@ -4,6 +4,7 @@ import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { todayYmd } from "../../lib/deals";
 import { errorMessage } from "../../lib/errors";
+import { approveAndRefresh } from "../../lib/invoice-approve";
 import {
   type BillingLists,
   type Invoice,
@@ -112,7 +113,7 @@ export function InvoicePage({ me, id }: { me: Me; id: string }) {
 
   const sideActions = {
     busy,
-    onApprove: () => void act(async () => replace((await api<{ invoice: Invoice }>("POST", `/api/invoices/${current.id}/approve`, { note: "" })).invoice)),
+    onApprove: () => void act(() => approveAndRefresh<Invoice>(current.id, replace, api)),
     onReturn: () => setDialog("return"),
     onCopyLink: () =>
       void act(async () => {

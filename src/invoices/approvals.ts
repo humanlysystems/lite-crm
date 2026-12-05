@@ -216,6 +216,9 @@ export async function approveInvoice(env: Env, invoiceId: string, actor: { id: s
   return afterSend(env, sendResult.invoice, sendResult.viewToken);
 }
 
+/** The error code of an approval whose Send was refused and which went back to draft (recoverRefusedSend). */
+export const RETURNED_TO_DRAFT = "returned_to_draft";
+
 /** True when the row sits in the highest step that still has someone to act: approving it may finish the route. */
 function isInLastStep(route: readonly RouteRow[], row: RouteRow): boolean {
   const waitingSteps = route.filter((r) => r.role !== "copy" && r.status === "waiting").map((r) => r.step);
@@ -252,7 +255,9 @@ async function recoverRefusedSend(env: Env, invoiceId: string, version: number, 
     await auditStatement(env.DB, { actorId, action: "invoice.send_refused", objectType: "invoice", objectId: invoiceId, detail: { code: reason.code } }).run();
     if (current.submitted_by) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "returned", userIds: [current.submitted_by], note: reason.message });
   }
-  throw new AppError(reason.status, reason.code, `Approved, but it could not be sent: ${reason.message} It is back in draft so it can be fixed and sent again.`);
+  // One code for every refusal (the reason's own code is in the audit row): the app reloads the invoice on it,
+  // since its status and version changed under the open page (web/src/screens/invoices/InvoicePage.tsx).
+  throw new AppError(409, RETURNED_TO_DRAFT, `Approved, but it could not be sent: ${reason.message} It is back in draft so it can be fixed and sent again.`);
 }
 
 /** Return with a comment: back to draft for the submitter to edit. Sending again starts the route over. */
