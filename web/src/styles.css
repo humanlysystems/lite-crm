@@ -683,7 +683,7 @@ textarea.doc-body { width: 100%; min-height: 320px; font: inherit; font-size: .8
 .paper input, .paper select { width: 100%; border: 1px solid var(--line-strong); border-radius: 6px; height: 30px; padding: 0 8px; background: var(--surface); }
 /* Invoice template cards (mocks/settings-regroup.html, "invoice template cards"). The paper inside each card is
    the server's sample page in a frame, laid out at 794 x 1123 and scaled by --tpl-scale (the mock's fitThumbs). */
-.tpl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; margin-bottom: 22px; }
+.tpl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; }
 .tpl-card { display: block; width: 100%; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--surface); overflow: hidden; cursor: pointer; text-align: left; padding: 0; font: inherit; color: inherit; transition: box-shadow 120ms, border-color 120ms; }
 .tpl-card:hover { border-color: var(--line-strong); box-shadow: 0 4px 14px rgba(14,23,38,.08); }
 .tpl-card.is-default { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
