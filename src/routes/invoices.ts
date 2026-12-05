@@ -440,8 +440,7 @@ export const invoiceRoutes = new Hono<AppEnv>()
       return c.json({ invoice: await fullJson(c, await submitForApproval(c.env, invoice.id, version, c.get("user").id)) });
     }
     const { invoice: sent, viewToken } = await sendInvoice(c.env, invoice.id, version, c.get("user").id);
-    await afterSend(c.env, sent, viewToken);
-    return c.json({ invoice: await fullJson(c, sent) });
+    return c.json({ invoice: await fullJson(c, await afterSend(c.env, sent, viewToken)) });
   })
 
   // Approvers act on their step whatever their role; the permission is checked against the route.

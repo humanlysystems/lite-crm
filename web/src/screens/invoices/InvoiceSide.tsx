@@ -407,8 +407,9 @@ function SentSide({ invoice, lists, canWrite, actions }: InvoiceSideProps) {
               Issue credit note
             </button>
           )}
-          {/* App-only: send the email again (after a failure, or on request). */}
-          {!isCredit && (
+          {/* App-only: send the email again (after a failure, or on request). A credit note offers it only after
+              a failed delivery, so one whose email could not go out is never left without a way to retry. */}
+          {(!isCredit || invoice.deliveryStatus === "failed") && (
             <button className="btn" type="button" disabled={actions.busy} onClick={actions.onEmailAgain}>
               Email again
             </button>

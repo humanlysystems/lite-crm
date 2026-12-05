@@ -185,6 +185,35 @@ describe("approval before delivery", () => {
     expect((await json<{ mine: { id: string }[] }>(approver.env, approver.cookie, "GET", "/api/approvals")).body.mine.map((i) => i.id)).not.toContain(inv.id);
   });
 
+  it("keeps an approved invoice sent and marks its email not delivered when the delivery job can't be queued", async () => {
+    const { env, cookie, user } = await sessionAs("sales", { name: "Sam Sales" });
+    const approver = await sessionAs("accounts", { name: "Nadia Saleh" });
+    await grant(env, approver.user.id, "can_approve_invoices");
+    await setting(env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [] }));
+    const { dealId } = await wonDeal(env, user.id);
+    const inv = await newInvoice(env, cookie, dealId);
+    expect((await send(env, cookie, inv)).body.invoice.status).toBe("awaiting_approval");
+
+    // Only the delivery job fails to queue; numbering has already succeeded by then.
+    const failingJobs = {
+      send: async (job: { type: string }) => {
+        if (job.type === "invoice.deliver") throw new Error("queue unavailable");
+      },
+      sendBatch: async () => undefined,
+    } as unknown as Queue;
+    const failingEnv: Env = { ...approver.env, JOBS: failingJobs };
+    const approved = await json<{ invoice: Full }>(failingEnv, approver.cookie, "POST", `/api/invoices/${inv.id}/approve`, {});
+    expect(approved.status).toBe(200);
+    expect(approved.body.invoice).toMatchObject({ status: "sent", deliveryStatus: "failed", deliveryError: "The email could not be queued" });
+    expect(approved.body.invoice.number).toMatch(/^INV-\d{4}$/);
+    const refused = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'invoice.send_refused' AND object_id = ?").bind(inv.id).first<{ n: number }>();
+    expect(refused!.n).toBe(0);
+
+    // Email again queues it afresh.
+    const again = await json<{ invoice: Full }>(env, cookie, "POST", `/api/invoices/${inv.id}/resend`);
+    expect(again.body.invoice.deliveryStatus).toBe("pending");
+  });
+
   it("lets only the sender withdraw a waiting invoice back to a draft", async () => {
     const { env, cookie, user } = await sessionAs("sales", { name: "Sam Sales" });
     const other = await sessionAs("sales");

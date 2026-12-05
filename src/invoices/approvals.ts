@@ -199,17 +199,19 @@ export async function approveInvoice(env: Env, invoiceId: string, actor: { id: s
   const [fresh, role] = await Promise.all([loadInvoice(env.DB, invoiceId), mainRoleLabel(env.DB, actor.id)]);
   // A concurrent last approver already delivered it: this approval is recorded and there is nothing left to do.
   if (fresh.status !== "awaiting_approval") return fresh;
+  let sendResult: Awaited<ReturnType<typeof sendInvoice>>;
   try {
-    const { invoice: sent, viewToken } = await sendInvoice(env, invoiceId, fresh.version, actor.id, {
+    sendResult = await sendInvoice(env, invoiceId, fresh.version, actor.id, {
       from: "awaiting_approval",
       approvedBy: { name: actor.name || actor.email, at: now.slice(0, 10), ...(role ? { role } : {}) },
       sealUserId: invoice.submitted_by ?? actor.id,
     });
-    await afterSend(env, sent, viewToken);
-    return sent;
   } catch (error) {
     return recoverRefusedSend(env, invoiceId, fresh.version, actor.id, error);
   }
+  // Outside the recovery on purpose: once numbered, a queue failure is a delivery problem on a sent invoice,
+  // which afterSend records as "Email not delivered" (with Email again), as on the ordinary Send path.
+  return afterSend(env, sendResult.invoice, sendResult.viewToken);
 }
 
 /** True when the row sits in the highest step that still has someone to act: approving it may finish the route. */

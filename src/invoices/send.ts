@@ -131,11 +131,30 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
   throw new AppError(409, "busy", "Another invoice was being sent at the same moment. Try again.");
 }
 
-/** Queues the email and the webhook event for a freshly sent invoice. */
-export async function afterSend(env: Env, invoice: InvoiceRow, viewToken: string): Promise<void> {
+/** Shown after "Email not delivered" when the delivery job itself could not be queued. */
+export const DELIVERY_NOT_QUEUED = "The email could not be queued";
+
+/**
+ * Queues the email and the webhook event for a freshly sent invoice, and returns the invoice as it now stands.
+ *
+ * The invoice is already numbered and sent when this runs, so a queue failure must not undo or hide that: it is
+ * recorded as a failed delivery, which the app shows as "Email not delivered" with Email again, the same state a
+ * failed delivery job leaves. Without it the invoice would say "Email queued" forever with no job behind it.
+ */
+export async function afterSend(env: Env, invoice: InvoiceRow, viewToken: string): Promise<InvoiceRow> {
   const job: InvoiceDeliverJob = { type: "invoice.deliver", invoiceId: invoice.id, viewToken };
-  await env.JOBS.send(job);
+  let current = invoice;
+  try {
+    await env.JOBS.send(job);
+  } catch (error) {
+    console.error(JSON.stringify({ level: "error", job: job.type, message: error instanceof Error ? error.message : String(error) }));
+    await env.DB.prepare("UPDATE invoices SET delivery_status = 'failed', delivery_error = ? WHERE id = ? AND delivery_status = 'pending'")
+      .bind(DELIVERY_NOT_QUEUED, invoice.id)
+      .run();
+    current = await loadInvoice(env.DB, invoice.id);
+  }
   if (invoice.kind === "invoice") await emitSafely(env, "invoice.sent", async () => ({ invoice: invoiceJson(invoice, await loadLines(env.DB, invoice.id)) }));
+  return current;
 }
 
 /** The deal owner who gets a copy of the invoice email: an active person, and not the customer address itself. */
