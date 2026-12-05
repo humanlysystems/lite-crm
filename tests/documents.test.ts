@@ -536,6 +536,29 @@ describe("a template's approval steps", () => {
     expect((await json<Err>(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).body.error.code).toBe("approval_required");
   });
 
+  it("accepts a route that meets every step, however the rows are paired", async () => {
+    const s = await sessionAs("sales");
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const ana = await person(s, "accounts", { approve: true }, "Ana Approver");
+    const t = await template(s, "Anyone first, Ana after.", {
+      defaultRoute: [
+        { role: "approve", step: 1, who: "any_approver" },
+        { role: "sign", step: 2, who: "primary_contact" },
+        { role: "approve", step: 3, who: `user:${ana.id}` },
+      ],
+    });
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    // Ana's first row can only be the early "any approver" step; her second meets the named one.
+    doc = await saveDraft(s, s.cookie, doc, {
+      route: [
+        { role: "approve", step: 1, userId: ana.id, email: "", name: "" },
+        { role: "sign", step: 2, userId: null, email: "hank@globex.example", name: "Hank Scorpio" },
+        { role: "approve", step: 3, userId: ana.id, email: "", name: "" },
+      ],
+    });
+    expect((await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).status).toBe(200);
+  });
+
   it("the record's owner must approve in person when the template says so", async () => {
     const s = await sessionAs("sales");
     await s.env.DB.prepare("UPDATE users SET can_approve_documents = 1 WHERE id = ?").bind(s.user.id).run();

@@ -247,6 +247,10 @@ describe("own records only: a rep's deal linked to another rep's company and con
     expect(saved.status).toBe(200);
     expect(saved.body.deal).toMatchObject(hiddenShape);
 
+    // Hidden: sending the linked company's id answers like any other hidden id, so it can't confirm a guess.
+    const guess = await json(env, rep.cookie, "PATCH", `/api/deals/${dealId}`, { companyId: theirCompany.id, version: saved.body.deal.version });
+    expect(guess.status).toBe(404);
+
     // Visible: named, and sending the same links back (as the form does when unchanged) is not a new choice.
     await json(env, admin.cookie, "PUT", "/api/settings/general", { relatedRecordsOfOthers: "visible" });
     const shown = await json<{ deal: DealOut }>(env, rep.cookie, "GET", `/api/deals/${dealId}`);

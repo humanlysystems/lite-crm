@@ -102,7 +102,7 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  * - a named approver (user:<id>) or the record's owner must be in the route as an approver themself. A named
  *   person who can no longer approve, or a record with no owner, drops out, as routeFromTemplate leaves them
  *   out of the draft. When the one named is the sender, any other approver stands in (no self-approval).
- * - any_approver is met by any approve row not already used for someone named.
+ * - any_approver is met by any approve row not already used for another step.
  * - an approval the template places before its first signer must sit before the route's first signer, so the
  *   signer never gets the document ahead of it.
  */
@@ -146,15 +146,35 @@ async function assertTemplateApprovals(db: D1Database, doc: DocumentRow, route: 
   if (required.length === 0) return;
 
   const routeFirstSign = firstSignStep(route);
-  const unused = route.filter((r) => r.role === "approve").sort((a, b) => a.step - b.step);
-  // Named people first, so an any-approver row never takes the row a named person needs; within each kind,
-  // the before-signing ones first, so a later requirement never takes the only early row.
-  const order = (r: RequiredApproval) => (r.userId === null ? 2 : 0) + (r.beforeSigning ? 0 : 1);
-  for (const need of [...required].sort((a, b) => order(a) - order(b))) {
-    const at = unused.findIndex((r) => (need.userId === null || r.userId === need.userId) && (!need.beforeSigning || r.step < routeFirstSign));
-    if (at === -1) throw new AppError(400, "approval_required", "This template needs its approval steps. Ask a Manager or Admin to change the template.");
-    unused.splice(at, 1);
+  const rows = route.filter((r) => r.role === "approve");
+  const fits = (need: RequiredApproval, row: RouteDraftRow) =>
+    (need.userId === null || row.userId === need.userId) && (!need.beforeSigning || row.step < routeFirstSign);
+  if (!everyNeedGetsItsOwnRow(required, rows, fits)) {
+    throw new AppError(400, "approval_required", "This template needs its approval steps. Ask a Manager or Admin to change the template.");
   }
+}
+
+/**
+ * Whether each requirement can be given a different row it fits (a bipartite matching, Kuhn's augmenting
+ * paths). Greedy picking is not enough: with "any approver, then sign, then Ana" and a route of "Ana, sign,
+ * Ana", taking the first Ana for the named step leaves nothing early for "any approver", though giving her
+ * second row to the named step meets both. Routes are a handful of rows, so the O(n·m²) search is nothing.
+ */
+function everyNeedGetsItsOwnRow<N, R>(needs: N[], rows: R[], fits: (need: N, row: R) => boolean): boolean {
+  const rowTakenBy: (number | null)[] = rows.map(() => null);
+  const place = (needIndex: number, seen: boolean[]): boolean => {
+    for (let r = 0; r < rows.length; r++) {
+      if (seen[r] || !fits(needs[needIndex]!, rows[r]!)) continue;
+      seen[r] = true;
+      const holder = rowTakenBy[r] ?? null;
+      if (holder === null || place(holder, seen)) {
+        rowTakenBy[r] = needIndex;
+        return true;
+      }
+    }
+    return false;
+  };
+  return needs.every((_, i) => place(i, rows.map(() => false)));
 }
 
 /**

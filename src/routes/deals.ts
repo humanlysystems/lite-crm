@@ -374,14 +374,18 @@ export const dealRoutes = new Hono<AppEnv>()
       await assertEnabledCurrency(db, body.currency);
       next.currency = body.currency;
     }
-    // Checked only when the link changes: an Admin may have linked another rep's company or contact, which the
-    // rep can't pick themselves but may leave in place when they save the deal's other fields.
-    if (body.companyId !== undefined && body.companyId !== current.company_id) {
+    // An Admin may have linked another rep's company or contact, which the rep can't pick themselves. With other
+    // reps' records visible, the form sends that link back unchanged on every save, so an unchanged link the
+    // reader is shown passes. Anything else is checked: with them hidden the form leaves the link out, and
+    // skipping the check for a matching id would let a rep test guesses of which hidden record is linked.
+    const related = await relatedScope(c);
+    const keepsShownLink = (id: string | null, currentId: string | null, currentOwner: string | null) => id !== null && id === currentId && canSee(related, currentOwner);
+    if (body.companyId !== undefined && !keepsShownLink(body.companyId, current.company_id, current.company_owner_id)) {
       await assertLiveRecord(db, "companies", body.companyId);
       await assertVisible(c, "companies", body.companyId);
       next.company_id = body.companyId;
     }
-    if (body.primaryContactId !== undefined && body.primaryContactId !== current.primary_contact_id) {
+    if (body.primaryContactId !== undefined && !keepsShownLink(body.primaryContactId, current.primary_contact_id, current.primary_owner_id)) {
       await assertLiveRecord(db, "contacts", body.primaryContactId);
       await assertVisible(c, "contacts", body.primaryContactId);
       next.primary_contact_id = body.primaryContactId;
