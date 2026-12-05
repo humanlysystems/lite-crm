@@ -37,6 +37,20 @@ export interface EmitOptions {
    * (invoice.sent, src/invoices/send.ts): a receiver that has seen the id can drop the repeat.
    */
   eventId?: string;
+  /**
+   * The event's createdAt, when it is not now: an event frozen when the change happened and emitted later
+   * (invoice.sent, retried by the reconciler) keeps the time of the change, so every copy carries the same payload.
+   * The delivery rows themselves are still stamped now.
+   */
+  createdAt?: string;
+}
+
+/** An event as it goes to a receiver: the exact JSON body of every webhook delivery. */
+export interface EventEnvelope<T = unknown> {
+  id: string;
+  type: EventType;
+  createdAt: string;
+  data: T;
 }
 
 /**
@@ -51,7 +65,8 @@ export async function emitEvent(env: Env, type: EventType, data: unknown, option
 
   const eventId = options.eventId ?? `evt_${newId()}`;
   const at = nowIso();
-  const payload = JSON.stringify({ id: eventId, type, createdAt: at, data });
+  const envelope: EventEnvelope = { id: eventId, type, createdAt: options.createdAt ?? at, data };
+  const payload = JSON.stringify(envelope);
   const deliveries = targets.map((w) => ({ id: newId(), webhookId: w.id }));
   await env.DB.batch(
     deliveries.map((d) =>

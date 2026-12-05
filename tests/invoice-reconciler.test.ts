@@ -10,6 +10,7 @@ import {
   deliverCommittedSend,
   sentEventId,
 } from "../src/invoices/send";
+import { type InvoiceRow, invoiceJson, loadLines } from "../src/invoices/repo";
 import { DELIVERY_BACKSTOP_AFTER_MS, DELIVERY_STALE_AFTER_MS, OWED_EVENT_AFTER_MS, STRANDED_APPROVAL_AFTER_MS, reconcileInvoices } from "../src/jobs/invoice-reconciler";
 import { DEAD_LETTER_QUEUE, type Job, handleJobs, handleSchedule } from "../src/jobs/queue";
 import { MINUTE } from "../src/lib/time";
@@ -683,6 +684,35 @@ describe("invoice.sent events", () => {
 
     await reconcileInvoices(env, later());
     expect((await sentEventDeliveries(env, inv.id)).results).toHaveLength(1);
+  });
+
+  it("carry what the invoice was at Send, with the same id and time, when retried after it was paid", async () => {
+    const { env, cookie, user } = await adminWithSentWebhook();
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const noWebhooks = failingDb(env, (sql) => sql.startsWith("SELECT id, events FROM webhooks"));
+    const sent = await send(noWebhooks, cookie, inv);
+    quiet.mockRestore();
+    expect(sent.status).toBe(200);
+    // The invoice as Send committed it, before anything else touched it.
+    const atSend = (await env.DB.prepare("SELECT * FROM invoices WHERE id = ?").bind(inv.id).first<InvoiceRow>())!;
+    const expectedData = { invoice: invoiceJson(atSend, await loadLines(env.DB, inv.id)) };
+    const frozen = await env.DB.prepare("SELECT sent_event_payload FROM invoices WHERE id = ?").bind(inv.id).first<{ sent_event_payload: string }>();
+    expect(JSON.parse(frozen!.sent_event_payload)).toEqual({ id: sentEventId(inv.id), type: "invoice.sent", createdAt: atSend.sent_at, data: expectedData });
+
+    // Paid before the reconciler gets to the owed event.
+    const paid = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${inv.id}/paid`, { paidOn: new Date().toISOString().slice(0, 10), note: "Wire received" });
+    expect(paid.body.invoice.status).toBe("paid");
+
+    await reconcileInvoices(env, later());
+    const deliveries = await env.DB.prepare("SELECT event_id, payload FROM webhook_deliveries WHERE event_id = ?").bind(sentEventId(inv.id)).all<{ event_id: string; payload: string }>();
+    expect(deliveries.results).toHaveLength(1);
+    expect(deliveries.results[0]!.payload).toBe(frozen!.sent_event_payload);
+    const delivered = JSON.parse(deliveries.results[0]!.payload) as { createdAt: string; data: { invoice: { status: string; paidAt: string | null; version: number } } };
+    expect(delivered.createdAt).toBe(atSend.sent_at);
+    expect(delivered.data.invoice).toMatchObject({ status: "sent", paidAt: null, version: atSend.version });
+    // Emitted: no longer owed, and the frozen copy is gone with the flag.
+    expect(await env.DB.prepare("SELECT sent_event_owed, sent_event_payload FROM invoices WHERE id = ?").bind(inv.id).first()).toEqual({ sent_event_owed: 0, sent_event_payload: null });
   });
 
   it("are owed by invoices only, never credit notes", async () => {

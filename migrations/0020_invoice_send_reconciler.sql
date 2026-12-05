@@ -45,6 +45,12 @@ ALTER TABLE invoices ADD COLUMN delivery_claimed_at TEXT;
 ALTER TABLE invoices ADD COLUMN sent_event_owed INTEGER NOT NULL DEFAULT 0 CHECK (sent_event_owed IN (0, 1));
 CREATE INDEX invoices_sent_event_owed ON invoices(sent_at) WHERE sent_event_owed = 1;
 
+-- The owed invoice.sent event itself (its JSON body: id, type, createdAt, data), frozen by the same numbering
+-- UPDATE from the values that UPDATE writes. Every emit of it, the sending request's or the reconciler's retry,
+-- sends exactly this, so an invoice paid before a retry never changes what the event under that id says. Cleared
+-- with sent_event_owed once emitted. NULL for credit notes and invoices sent before this column existed.
+ALTER TABLE invoices ADD COLUMN sent_event_payload TEXT;
+
 -- The invoice version an approval route was created for: submitForApproval inserts the rows in the batch that
 -- moves the invoice to that version. "Every step approved" (the last approval's send, and the reconciler) counts
 -- only rows of the invoice's current version, so approvals left over from an earlier route never send a later

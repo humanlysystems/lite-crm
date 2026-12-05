@@ -1,13 +1,13 @@
 import { auditStatement } from "../audit";
 import { sendMail } from "../email/send-mail";
-import { emitEvent } from "../events";
+import { type EventEnvelope, emitEvent } from "../events";
 import { randomToken, sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
 import { MINUTE, iso, nowIso } from "../lib/time";
 import { COUNTER_KEYS, formatNumber, getBusinessProfile, getCounter, getInvoiceSettings, getPrintApproverName, getSealMode, sealApplies } from "./billing-settings";
 import { renderInvoicePdf } from "./pdf";
 import { type ApprovedBy, formatAmount, formatDate } from "./render";
-import { type InvoiceRow, type InvoiceSnapshot, buildSnapshot, invoiceJson, loadInvoice, loadLines, todayIso } from "./repo";
+import { type InvoiceRow, type InvoiceSnapshot, type LineRow, buildSnapshot, invoiceJson, loadInvoice, loadLines, todayIso } from "./repo";
 
 export interface InvoiceDeliverJob {
   type: "invoice.deliver";
@@ -152,12 +152,15 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
     if (invoice.kind === "invoice" && !billTo.email.trim()) throw new AppError(400, "no_email", "Add the email the invoice goes to before sending.");
 
     const sealed = await sealCheck(env, invoice, options.sealUserId ?? actorId);
-    const [settings, counter, built, profile, printApprover] = await Promise.all([
+    const [settings, counter, built, profile, printApprover, lines] = await Promise.all([
       getInvoiceSettings(env.DB),
       getCounter(env.DB, invoice.kind),
       buildSnapshot(env, invoice, "send"),
       getBusinessProfile(env.DB),
       getPrintApproverName(env.DB),
+      // For the frozen invoice.sent event. Read after the invoice, so an edit of the lines since then has moved the
+      // version and the numbering UPDATE below (guarded on it) refuses: the event never describes other lines.
+      invoice.kind === "invoice" ? loadLines(env.DB, invoiceId) : Promise.resolve(null),
     ]);
     // The approver's name is frozen into the snapshot only while "Print approver name on invoice" is on, so
     // turning the switch later never changes an invoice already sent. The seal file in use now is recorded,
@@ -166,8 +169,25 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
     const number = formatNumber(invoice.kind === "credit_note" ? settings.creditPrefix : settings.prefix, counter);
     const counterKey = COUNTER_KEYS[invoice.kind];
     const viewToken = randomToken();
+    const viewTokenHash = await sha256Hex(viewToken);
     const now = nowIso();
     const today = todayIso();
+    const snapshotJson = JSON.stringify(snapshot);
+    // The invoice exactly as the UPDATE below leaves it (same values, bound below), for the frozen event.
+    const committed: InvoiceRow = {
+      ...invoice,
+      number,
+      status: "sent",
+      snapshot: snapshotJson,
+      issue_date: today,
+      sent_at: now,
+      view_token_hash: viewTokenHash,
+      delivery_status: "pending",
+      delivery_error: "",
+      version: version + 1,
+      updated_at: now,
+    };
+    const sentEvent = lines ? JSON.stringify(sentEventEnvelope(committed, lines)) : null;
 
     const statements = [
       env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES (?, '1', ?) ON CONFLICT(key) DO NOTHING").bind(counterKey, now),
@@ -176,11 +196,12 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
           `UPDATE invoices SET number = ?, status = 'sent', snapshot = ?, issue_date = ?, sent_at = ?, view_token_hash = ?,
                   delivery_status = 'pending', delivery_error = '', delivery_pending_since = ?, delivery_queued_at = NULL, delivery_claim_id = NULL, delivery_claimed_at = NULL,
                   sent_event_owed = CASE WHEN kind = 'invoice' THEN 1 ELSE 0 END,
+                  sent_event_payload = CASE WHEN kind = 'invoice' THEN ? ELSE NULL END,
                   version = version + 1, updated_at = ?, updated_by = ?
             WHERE id = ? AND status = ? AND version = ?
               AND (SELECT value FROM settings WHERE key = ?) = ?`,
         )
-        .bind(number, JSON.stringify(snapshot), today, now, await sha256Hex(viewToken), now, now, actorId, invoiceId, from, version, counterKey, String(counter)),
+        .bind(number, snapshotJson, today, now, viewTokenHash, now, sentEvent, now, actorId, invoiceId, from, version, counterKey, String(counter)),
       env.DB.prepare("UPDATE settings SET value = ?, updated_at = ? WHERE key = ? AND value = ? AND changes() = 1").bind(String(counter + 1), now, counterKey, String(counter)),
     ];
     // A credit note voids the invoice it credits when it is sent, in the same transaction.
@@ -305,19 +326,49 @@ export async function afterSend(env: Env, invoice: InvoiceRow, viewToken: string
 /** The fixed id of an invoice's invoice.sent event, so a receiver can drop a repeat sent after a partial failure. */
 export const sentEventId = (invoiceId: string) => `evt_invoice_sent_${invoiceId}`;
 
+type SentEventEnvelope = EventEnvelope<{ invoice: ReturnType<typeof invoiceJson> }>;
+
+/** The invoice.sent event for an invoice as its Send committed it, stamped with the moment of sending. */
+function sentEventEnvelope(committed: InvoiceRow, lines: LineRow[]): SentEventEnvelope {
+  return { id: sentEventId(committed.id), type: "invoice.sent", createdAt: committed.sent_at!, data: { invoice: invoiceJson(committed, lines) } };
+}
+
 /**
  * Emits the invoice.sent webhook event that Send recorded as owed (sent_event_owed), then marks it emitted.
  * Credit notes owe none. Throws on failure, leaving the event owed for the cron's reconciler.
+ *
+ * The event is the one Send froze in sent_event_payload, in the same batch as the numbering: the request's own emit
+ * and any later retry by the reconciler send the same id, createdAt and data, even if the invoice has since been
+ * paid or voided. Rebuilt from the current row instead, a retry would carry different facts under the same event id,
+ * and a receiver would see whichever copy arrived first. The frozen copy is cleared together with the owed flag:
+ * once emitted it is never needed again, and the webhook delivery rows keep their own copy of the payload.
  *
  * Emit first, mark after: a failure between the two emits it again later (at least once, under the same event
  * id) rather than never. The request that sent the invoice is the only emitter until the reconciler's window
  * has passed, so the normal path emits exactly once.
  */
-export async function emitOwedSentEvent(env: Env, invoice: InvoiceRow): Promise<void> {
-  if (invoice.kind === "invoice") {
-    await emitEvent(env, "invoice.sent", { invoice: invoiceJson(invoice, await loadLines(env.DB, invoice.id)) }, { eventId: sentEventId(invoice.id) });
+export async function emitOwedSentEvent(env: Env, invoice: Pick<InvoiceRow, "id">): Promise<void> {
+  const owed = await env.DB.prepare("SELECT kind, sent_event_payload FROM invoices WHERE id = ? AND sent_event_owed = 1")
+    .bind(invoice.id)
+    .first<{ kind: InvoiceRow["kind"]; sent_event_payload: string | null }>();
+  // Already emitted (by the reconciler, or an earlier try of this request), or a credit note: nothing is owed.
+  if (!owed) return;
+  if (owed.kind === "invoice") {
+    const frozen = await frozenSentEvent(env, invoice.id, owed.sent_event_payload);
+    await emitEvent(env, "invoice.sent", frozen.data, { eventId: frozen.id, createdAt: frozen.createdAt });
   }
-  await env.DB.prepare("UPDATE invoices SET sent_event_owed = 0 WHERE id = ? AND sent_event_owed = 1").bind(invoice.id).run();
+  await env.DB.prepare("UPDATE invoices SET sent_event_owed = 0, sent_event_payload = NULL WHERE id = ? AND sent_event_owed = 1").bind(invoice.id).run();
+}
+
+/**
+ * The event frozen at Send. Every invoice owing its event has one: both columns are written by the same numbering
+ * UPDATE, and invoices sent before migration 0020 owe nothing. The rebuild from the current row is a defensive
+ * fallback only, so an owed event is never stuck behind a missing copy.
+ */
+async function frozenSentEvent(env: Env, invoiceId: string, payload: string | null): Promise<SentEventEnvelope> {
+  if (payload !== null) return JSON.parse(payload) as SentEventEnvelope;
+  const current = await loadInvoice(env.DB, invoiceId);
+  return sentEventEnvelope(current, await loadLines(env.DB, invoiceId));
 }
 
 /**
