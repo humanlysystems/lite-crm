@@ -723,6 +723,10 @@ dialog.sheet.wide { width: min(900px, calc(100% - 32px)); }
   .logo-box { width: 140px; }
 }
 .paper .seal { position: absolute; width: 112px; height: 112px; transform: rotate(-12deg); opacity: .9; }
+/* A draft document's "Preview…" line (A:419, 1568): small and faint in the paper's top margin, not body text.
+   Invoices carry their own copy of this rule inside the rendered paper (src/invoices/paper-css.ts). */
+.paper > .watermark { position: absolute; top: 22px; left: 52px; font-size: .72rem; color: var(--ink-3); }
+@media (max-width: 760px) { .paper > .watermark { position: static; margin-bottom: 12px; } }
 .paper .doc-body h2 { font-size: 1.125rem; margin: 0 0 14px; font-weight: 700; }
 .paper .doc-body h3 { font-size: .875rem; margin: 18px 0 6px; font-weight: 700; }
 .paper .doc-body p { margin: 0 0 10px; line-height: 1.65; color: var(--ink); }
