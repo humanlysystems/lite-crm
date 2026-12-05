@@ -34,16 +34,23 @@ async function wonDealDraft(page: Page, name: string) {
   await page.getByRole("dialog", { name: "Mark as won" }).getByRole("button", { name: "Mark won" }).click();
   await expect(page.getByRole("status").getByText(/^Won on/)).toBeVisible();
   await page.getByRole("button", { name: "Create invoice" }).click();
-  await expect(page.getByRole("heading", { name: "Draft invoice", level: 1 })).toBeVisible();
-  const editor = page.getByRole("form", { name: "Edit draft" });
-  await editor.getByLabel("Company or person").fill("Initech");
-  await editor.getByLabel("Email it goes to").fill("ap@initech.example");
-  await editor.getByLabel("Line 1 description").fill("Support plan");
-  await editor.getByLabel("Line 1 unit price").fill("12000");
-  for (const box of await editor.getByRole("checkbox", { name: /^Line 1 / }).all()) await box.uncheck();
-  await editor.getByRole("button", { name: "Save draft" }).click();
-  await expect(page.getByText("USD 12,000").first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "New invoice", level: 2 })).toBeVisible();
+  // Edit puts the paper in edit mode; who it's billed to moves into the side panel while editing.
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const side = page.getByRole("complementary", { name: "Invoice details" });
+  await side.getByLabel("Company or person").fill("Initech");
+  await side.getByLabel("Email it goes to").fill("ap@initech.example");
+  const paper = page.getByRole("form", { name: "Edit draft" });
+  await paper.getByLabel("Line 1 description").fill("Support plan");
+  await paper.getByLabel("Line 1 unit price").fill("12000");
+  await paper.getByLabel("Line 1 tax").selectOption({ label: "No tax" });
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(paperFrame(page).getByText("USD 12,000.00").first()).toBeVisible();
 }
+
+/** The invoice paper as the server draws it (preview, public link and PDF share it). */
+const paperFrame = (page: Page) => page.frameLocator("iframe.paper-frame");
+const toolbarStatus = (page: Page) => page.locator(".toolbar .status");
 
 test("Accounts sets up a tax rate and payment link; the business profile stays read-only for them", async ({ page }) => {
   await signInAs(page, "accounts", "Avery Accounts");
@@ -94,33 +101,35 @@ test("a won deal becomes an invoice: edit the draft, send it, share the link, ma
   await expect(page.getByRole("status").getByText(/^Won on/)).toBeVisible();
 
   await page.getByRole("button", { name: "Create invoice" }).click();
-  await expect(page.getByRole("heading", { name: "Draft invoice", level: 1 })).toBeVisible();
-  const editor = page.getByRole("form", { name: "Edit draft" });
-  await editor.getByLabel("Company or person").fill("Globex Corporation");
-  await editor.getByLabel("Email it goes to").fill("ap@globex.example");
-  await editor.getByLabel("Line 1 description").fill("Annual licence");
-  await editor.getByLabel("Line 1 quantity").fill("2");
-  await editor.getByLabel("Line 1 unit price").fill("6000");
-  // Clear every tax box so the total is exactly the lines (other tests may have added default rates).
-  for (const box of await editor.getByRole("checkbox", { name: /^Line 1 / }).all()) await box.uncheck();
-  await expect(editor.getByLabel("Totals")).toContainText("USD 12,000");
-  await editor.getByRole("button", { name: "Save draft" }).click();
-  await expect(page.getByText("USD 12,000").first()).toBeVisible();
-
-  await page.getByRole("button", { name: "Preview" }).click();
-  await expect(page.frameLocator("iframe.invoice-frame").getByText("Globex Corporation")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "New invoice", level: 2 })).toBeVisible();
+  await expect(toolbarStatus(page)).toHaveText("Draft");
+  await expect(paperFrame(page).getByText("Draft. Not sent yet.")).toBeVisible();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const side = page.getByRole("complementary", { name: "Invoice details" });
+  await side.getByLabel("Company or person").fill("Globex Corporation");
+  await side.getByLabel("Email it goes to").fill("ap@globex.example");
+  const paper = page.getByRole("form", { name: "Edit draft" });
+  await paper.getByLabel("Line 1 description").fill("Annual licence");
+  await paper.getByLabel("Line 1 quantity").fill("2");
+  await paper.getByLabel("Line 1 unit price").fill("6000");
+  // No tax, so the total is exactly the lines (other tests may have added default rates).
+  await paper.getByLabel("Line 1 tax").selectOption({ label: "No tax" });
+  await expect(paper.getByLabel("Totals")).toContainText("USD 12,000.00");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(paperFrame(page).getByText("Globex Corporation")).toBeVisible();
 
   await page.getByRole("button", { name: "Send invoice" }).click();
   const send = page.getByRole("dialog", { name: "Send this invoice?" });
   await expect(send).toContainText("ap@globex.example");
+  await expect(send).toContainText("USD 12,000.00 to Globex Corporation.");
   await send.getByRole("button", { name: "Send" }).click();
-  const heading = page.getByRole("heading", { level: 1 });
+  const heading = page.getByRole("heading", { level: 2 });
   await expect(heading).toHaveText(/^INV-\d{4,}$/);
   const number = (await heading.textContent())!;
-  await expect(page.locator(".invoice-head .status")).toHaveText("Sent");
+  await expect(toolbarStatus(page)).toHaveText("Sent");
   await expect(page.getByRole("button", { name: "Delete draft" })).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Copy link" }).click();
+  await page.getByRole("button", { name: "Copy invoice link" }).click();
   const linkSheet = page.getByRole("dialog", { name: "Link to this invoice" });
   const url = await linkSheet.getByLabel("Link").inputValue();
   expect(url).toMatch(/\/i\/[A-Za-z0-9_-]{43}$/);
@@ -136,11 +145,12 @@ test("a won deal becomes an invoice: edit the draft, send it, share the link, ma
   await visitor.close();
 
   await page.getByRole("button", { name: "Mark paid" }).click();
-  const paid = page.getByRole("dialog", { name: `Mark ${number} paid` });
+  const paid = page.getByRole("dialog", { name: "Mark as paid" });
+  await expect(paid).toContainText(`${number}, USD 12,000.00.`);
   await paid.getByLabel("Note").fill("Wire ref 4471");
   await paid.getByRole("button", { name: "Mark paid" }).click();
-  await expect(page.locator(".invoice-head .status")).toHaveText("Paid");
-  await expect(page.getByText(/Paid .*Wire ref 4471/)).toBeVisible();
+  await expect(toolbarStatus(page)).toHaveText("Paid");
+  await expect(page.getByLabel("History").getByText(/Marked paid by .*Wire ref 4471/)).toBeVisible();
 
   await page.goto("/invoices");
   await page.getByRole("button", { name: "Paid" }).click();
@@ -164,10 +174,11 @@ test("an invoice waits for approval, and gets its number when the approver appro
   const draftUrl = page.url();
   await page.getByRole("button", { name: "Send for approval" }).click();
   await page.getByRole("dialog", { name: "Send for approval?" }).getByRole("button", { name: "Send for approval" }).click();
-  await expect(page.locator(".invoice-head .status")).toHaveText("Waiting for approval");
-  // No number while it waits, and the sender can't approve their own.
-  await expect(page.getByRole("heading", { level: 1 })).not.toHaveText(/^INV-/);
-  await expect(page.getByRole("button", { name: "Approve" })).toHaveCount(0);
+  await expect(toolbarStatus(page)).toHaveText("Waiting for approval");
+  // No number while it waits, and the sender can't approve their own; they can only withdraw it.
+  await expect(page.getByRole("heading", { level: 2 })).not.toHaveText(/^INV-/);
+  await expect(page.getByRole("button", { name: "Approve and send" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Withdraw" })).toBeVisible();
 
   // Sign the same approver back in (signInAs would seed a new person).
   await page.setExtraHTTPHeaders(freshIpHeader());
@@ -177,13 +188,13 @@ test("an invoice waits for approval, and gets its number when the approver appro
   await page.setExtraHTTPHeaders({});
 
   await page.goto("/approvals");
-  const mine = page.getByLabel("Waiting for you");
-  await expect(mine).toContainText("Initech");
-  await mine.getByRole("link").filter({ hasText: "Initech" }).first().click();
+  const mine = page.getByRole("table", { name: "Approvals" });
+  await expect(mine).toContainText("Invoice: Initech");
+  await mine.getByText("Invoice: Initech").first().click();
   await expect(page).toHaveURL(draftUrl);
-  await page.getByRole("button", { name: "Approve" }).click();
-  await page.getByRole("dialog", { name: "Approve this invoice?" }).getByRole("button", { name: "Approve" }).click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText(/^INV-\d{4,}$/);
-  await expect(page.locator(".invoice-head .status")).toHaveText("Sent");
-  await expect(page.getByLabel("Approval", { exact: true }).getByText("Ada Approver")).toBeVisible();
+  // Approve acts at once, as in the mock: no dialog.
+  await page.getByRole("button", { name: "Approve and send" }).click();
+  await expect(page.getByRole("heading", { level: 2 })).toHaveText(/^INV-\d{4,}$/);
+  await expect(toolbarStatus(page)).toHaveText("Sent");
+  await expect(page.locator(".route").getByText("Ada Approver")).toBeVisible();
 });

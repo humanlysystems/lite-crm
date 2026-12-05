@@ -497,46 +497,109 @@ button.link:hover { text-decoration: underline; }
 .report-table .num { text-align: right; }
 @media (max-width: 760px) { .report-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
-/* invoices (Plan 9) */
-.status.inv-draft, .status.inv-awaiting_approval { --c: var(--warn); }
+/* invoices (Plan 9). Statuses as the mock's: draft grey (--idle), waiting amber, sent accent, paid green. */
+.status.inv-draft { --c: var(--idle); }
+.status.inv-awaiting_approval { --c: var(--warn); }
 .status.inv-sent { --c: var(--accent); }
 .status.inv-overdue { --c: var(--bad); }
 .status.inv-paid { --c: var(--ok); }
 .status.inv-void { --c: var(--ink-3); }
 .status.inv-void::before { border-radius: 1px; }
+/* Still used by the document page (another screen); the invoice page moved to .docview below. */
 .invoice-page { max-width: 980px; margin: 0 auto; padding: 18px 20px 40px; }
 .invoice-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .invoice-head h1 { margin: 0; font-size: 1.375rem; letter-spacing: -.018em; font-weight: 600; }
 .invoice-frame { width: 100%; height: 1100px; border: 1px solid var(--line); border-radius: var(--r, 10px); background: #fff; }
-.line-editor { width: 100%; border-collapse: collapse; font-size: .8125rem; }
-.line-editor th { text-align: left; color: var(--ink-2); font-weight: 550; padding: 6px 6px 6px 0; border-bottom: 1px solid var(--line); }
-.line-editor td { padding: 6px 6px 6px 0; vertical-align: top; border-bottom: 1px solid var(--line); }
-.line-editor input, .line-editor textarea { width: 100%; min-height: 30px; border: 1px solid var(--line-strong); border-radius: 6px; padding: 4px 8px; font: inherit; }
-.line-editor .num input { text-align: right; }
-.line-editor .taxes { display: grid; gap: 4px; }
-.editor-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; }
-
-.totals-box { margin-left: auto; width: min(100%, 300px); margin-top: 12px; font-size: .875rem; }
-.totals-box div { display: flex; justify-content: space-between; padding: 3px 0; }
-.totals-box .grand { border-top: 1px solid var(--ink); margin-top: 6px; padding-top: 8px; font-weight: 600; }
-@media (max-width: 760px) { .editor-grid { grid-template-columns: 1fr; } .invoice-frame { height: 900px; } }
+@media (max-width: 760px) { .invoice-frame { height: 900px; } }
 .check-row { display: flex; align-items: center; gap: 8px; font-size: .8125rem; padding: 3px 0; }
 .check-row input { width: 15px; height: 15px; accent-color: var(--accent); }
 .invoice-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
 .copy-field { display: flex; gap: 8px; }
 .copy-field input { flex: 1; min-width: 0; height: 34px; border: 1px solid var(--line-strong); border-radius: 8px; padding: 0 10px; font-size: .8125rem; }
 .inline-input { height: 30px; border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 10px; }
-/* On a phone each invoice line is a small card: description across, then qty, price and amount, then taxes. */
+
+/* ================= INVOICE (mock: .docview, .desk, .side, .paper, .route) ================= */
+.docview { display: grid; grid-template-columns: minmax(0, 1fr) 340px; height: 100%; }
+.desk { overflow: auto; background: var(--canvas); padding: 28px 24px 120px; }
+.side { border-left: 1px solid var(--line); background: var(--surface-2); overflow: auto; padding: 20px; }
+/* The preview needs ~760px; below that the side panel moves under the paper. */
+@media (max-width: 1240px) {
+  .docview { grid-template-columns: 1fr; height: auto; }
+  .side { border-left: 0; border-top: 1px solid var(--line); padding-bottom: 120px; }
+  .desk { padding-bottom: 28px; }
+}
+.side h3 { margin: 0 0 4px; font-size: 1rem; letter-spacing: -.01em; }
+.side .sub { margin: 0 0 16px; color: var(--ink-2); font-size: .8125rem; }
+.side .box { margin-bottom: 18px; }
+.side .dlg-field select.inline { height: 32px; }
+/* The server's paper in a frame: the frame is the mock's .paper box; the page inside draws its padding. */
+.paper-frame { display: block; width: min(720px, 100%); margin: 0 auto; border: 0; background: #fff; border-radius: 4px; box-shadow: 0 1px 2px rgba(14,23,38,.06), 0 8px 28px rgba(14,23,38,.08); }
+.paper { width: min(720px, 100%); margin: 0 auto; background: #fff; border-radius: 4px; padding: 48px 52px 40px; box-shadow: 0 1px 2px rgba(14,23,38,.06), 0 8px 28px rgba(14,23,38,.08); font-size: .8125rem; position: relative; }
+.paper .ph { display: flex; justify-content: space-between; gap: 24px; margin-bottom: 36px; }
+.paper .mark { width: 40px; height: 40px; border-radius: 8px; background: var(--ink); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 1.1rem; margin-bottom: 10px; }
+.paper h1 { margin: 0; font-size: 1.5rem; letter-spacing: -.02em; font-weight: 650; text-align: right; }
+.paper .meta { text-align: right; color: var(--ink-2); line-height: 1.6; }
+.paper .meta b { color: var(--ink); font-weight: 550; }
+.paper .parties { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 28px; line-height: 1.55; }
+.paper .lbl { font-size: .72rem; color: var(--ink-3); margin-bottom: 4px; }
+.paper table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+.paper th { text-align: left; font-weight: 500; font-size: .72rem; color: var(--ink-3); padding: 8px 6px; border-bottom: 1px solid var(--line-strong); }
+.paper td { padding: 10px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.paper .r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.paper .sums { margin-left: auto; width: 280px; display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; font-variant-numeric: tabular-nums; }
+.paper .sums .tot { font-weight: 650; font-size: 1rem; border-top: 1px solid var(--line-strong); padding-top: 8px; }
+.paper .pay { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--line); display: grid; grid-template-columns: 1fr 1fr; gap: 24px; line-height: 1.6; }
+.paper .notes { margin-top: 24px; line-height: 1.6; }
+.paper .foot { margin-top: 28px; color: var(--ink-3); font-size: .72rem; line-height: 1.6; }
+.paper .approved { display: flex; align-items: center; gap: 14px; margin-top: 24px; color: var(--ink-2); }
+.paper input, .paper select { width: 100%; border: 1px solid var(--line-strong); border-radius: 6px; height: 30px; padding: 0 8px; background: var(--surface); font: inherit; }
+.paper input.r { text-align: right; }
+.paper .logo-full { display: block; max-width: 200px; max-height: 64px; }
+.paper .icon { width: 34px; height: 34px; border-radius: 8px; object-fit: contain; flex: none; }
+.paper .upload { display: flex; align-items: center; gap: 14px; }
+.paper .upload .thumb { width: 64px; height: 64px; border-radius: var(--r-m); border: 1px dashed var(--line-strong); display: grid; place-items: center; background: var(--surface); flex: none; }
+.paper .line-remove { border: 0; background: transparent; color: var(--ink-3); padding: 0 0 0 6px; vertical-align: middle; cursor: pointer; }
+.paper .line-remove:hover { color: var(--ink); }
+.paper .line-remove svg.i { width: 12px; height: 12px; }
+.paper.tpl-modern .ph { background: var(--ink); color: #fff; margin: -48px -52px 32px; padding: 34px 52px 28px; border-radius: 4px 4px 0 0; }
+.paper.tpl-modern .ph .muted, .paper.tpl-modern .meta, .paper.tpl-modern .meta .faint { color: rgba(255,255,255,.72); }
+.paper.tpl-modern .meta b, .paper.tpl-modern h1 { color: #fff; }
+.paper.tpl-modern .watermark { color: rgba(255,255,255,.6); }
+.paper.tpl-modern .ph .logo-full { filter: brightness(0) invert(1); }
+.paper.tpl-modern th { color: var(--accent); border-bottom-color: var(--accent); }
+.paper.tpl-modern .sums .tot { color: var(--accent); }
+.paper.tpl-compact { padding: 30px 36px 28px; font-size: .75rem; }
+.paper.tpl-compact .ph { margin-bottom: 18px; align-items: center; }
+.paper.tpl-compact h1 { font-size: 1.125rem; }
+.paper.tpl-compact td { padding: 6px; }
+.paper.tpl-compact .parties { grid-template-columns: 1fr 1fr; margin-bottom: 16px; }
+.paper.tpl-compact .mark { margin: 0; width: 34px; height: 34px; }
+.paper.editing { outline: 2px dashed color-mix(in srgb, var(--accent) 40%, transparent); outline-offset: 6px; }
+.watermark { position: absolute; top: 22px; left: 52px; font-size: .72rem; color: var(--ink-3); }
+.route { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 6px; }
+.route li { display: grid; grid-template-columns: 26px 1fr auto; gap: 10px; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-m); padding: 8px 10px; font-size: .8125rem; }
+.route .step { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: .72rem; font-weight: 600; background: var(--hover); border: 1px solid var(--line-strong); font-variant-numeric: tabular-nums; }
+.route li.now .step { background: var(--accent); color: #fff; border-color: transparent; }
+.route li.ok .step { background: var(--ok); color: #fff; border-color: transparent; }
+.route .who2 { min-width: 0; overflow-wrap: anywhere; }
+.route .who2 b { font-weight: 550; display: block; }
+.route .who2 span { color: var(--ink-2); font-size: .75rem; }
+.check { display: flex; gap: 8px; align-items: flex-start; font-size: .8125rem; margin: 0 0 8px; }
+.check input { margin-top: 3px; accent-color: var(--accent); }
 @media (max-width: 760px) {
-  .line-editor thead { display: none; }
-  .line-editor tr { display: grid; grid-template-columns: 1fr 1.4fr auto; grid-template-areas: "desc desc desc" "qty price amount" "taxes taxes remove"; gap: 6px 8px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
-  .line-editor td { border: 0; padding: 0 !important; }
-  .line-editor .line-desc { grid-area: desc; }
-  .line-editor .line-qty { grid-area: qty; }
-  .line-editor .line-price { grid-area: price; }
-  .line-editor .line-amount { grid-area: amount; }
-  .line-editor .line-taxes { grid-area: taxes; }
-  .line-editor .line-remove { grid-area: remove; }
+  .docview { grid-template-columns: 1fr; }
+  .side { border-left: 0; border-top: 1px solid var(--line); padding-bottom: 140px; }
+  .desk { padding: 16px 10px 24px; }
+  .paper { padding: 28px 20px; }
+  .paper .parties, .paper .pay { grid-template-columns: 1fr; }
+  .paper table th:nth-child(4), .paper table td:nth-child(4) { display: none; }
+  .paper th, .paper td { padding: 8px 3px; }
+  .paper .sums { width: 100%; }
+  .paper .ph { flex-direction: column; gap: 14px; }
+  .paper h1, .paper .meta { text-align: left; }
+  .watermark { position: static; margin-bottom: 12px; }
+  .toolbar .btn { white-space: nowrap; }
+  .paper.tpl-modern .ph { margin: -28px -20px 24px; padding: 24px 20px; }
 }
 .approval-track { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 4px; font-size: .8125rem; }
 .approval-track li { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }

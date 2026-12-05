@@ -3,6 +3,7 @@ import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
 import { currentStep } from "../routing/engine";
+import type { Role } from "../types";
 import { getInvoiceApproval, needsApproval } from "./billing-settings";
 import { type InvoiceRow, loadInvoice } from "./repo";
 import { afterSend, sealCheck, sendInvoice } from "./send";
@@ -41,6 +42,14 @@ export async function loadRoute(db: D1Database, invoiceId: string): Promise<Rout
 
 // Plan 10: the step rules live in the shared routing engine; re-exported for existing callers.
 export { currentStep };
+
+/** Role names as the app shows them; the paper prints the approver's main role ("Approved by Nadia, Accounts, …"). */
+export const ROLE_LABEL: Record<Role, string> = { admin: "Admin", manager: "Manager", sales: "Sales", accounts: "Accounts", viewer: "Viewer" };
+
+export async function mainRoleLabel(db: D1Database, userId: string): Promise<string | undefined> {
+  const row = await db.prepare("SELECT role FROM users WHERE id = ?").bind(userId).first<{ role: Role }>();
+  return row ? ROLE_LABEL[row.role] : undefined;
+}
 
 async function canApprove(db: D1Database, userId: string): Promise<boolean> {
   const row = await db.prepare("SELECT can_approve_invoices FROM users WHERE id = ? AND active = 1").bind(userId).first<{ can_approve_invoices: number }>();
@@ -158,10 +167,10 @@ export async function approveInvoice(env: Env, invoiceId: string, actor: { id: s
     if (next > row.step) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "requested", userIds: await stepRecipients(env.DB, after, next, invoice.submitted_by) });
     return loadInvoice(env.DB, invoiceId);
   }
-  const fresh = await loadInvoice(env.DB, invoiceId);
+  const [fresh, role] = await Promise.all([loadInvoice(env.DB, invoiceId), mainRoleLabel(env.DB, actor.id)]);
   const { invoice: sent, viewToken } = await sendInvoice(env, invoiceId, fresh.version, actor.id, {
     from: "awaiting_approval",
-    approvedBy: { name: actor.name || actor.email, at: now.slice(0, 10) },
+    approvedBy: { name: actor.name || actor.email, at: now.slice(0, 10), ...(role ? { role } : {}) },
     sealUserId: invoice.submitted_by ?? actor.id,
   });
   await afterSend(env, sent, viewToken);
@@ -183,5 +192,30 @@ export async function returnInvoice(env: Env, invoiceId: string, actorId: string
   if (update!.meta.changes !== 1) throw new AppError(409, "not_waiting", "This invoice isn't waiting for approval.");
   await auditStatement(env.DB, { actorId, action: "invoice.returned", objectType: "invoice", objectId: invoiceId, detail: { step: row.step } }).run();
   if (invoice.submitted_by) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "returned", userIds: [invoice.submitted_by], note });
+  return loadInvoice(env.DB, invoiceId);
+}
+
+/**
+ * Withdraw (the mock's toolbar button while waiting): the person who sent it for approval takes it back to a
+ * draft before anyone has finished approving it. The open route rows are cancelled, so approvers no longer see
+ * it; sending again starts a fresh route. Nobody else may withdraw someone's invoice.
+ */
+export async function withdrawInvoice(env: Env, invoiceId: string, actorId: string): Promise<InvoiceRow> {
+  const invoice = await loadInvoice(env.DB, invoiceId);
+  if (invoice.status !== "awaiting_approval") throw new AppError(409, "not_waiting", "This invoice isn't waiting for approval.");
+  if (invoice.submitted_by !== actorId) throw new AppError(403, "not_sender", "Only the person who sent it for approval can withdraw it.");
+  const now = nowIso();
+  // The route rows change only if the invoice update did: it stamped this exact updated_at and updated_by.
+  const guard = "EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'draft' AND updated_at = ? AND updated_by = ?)";
+  const [update] = await env.DB.batch([
+    env.DB
+      .prepare("UPDATE invoices SET status = 'draft', version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'awaiting_approval' AND submitted_by = ?")
+      .bind(now, actorId, invoiceId, actorId),
+    env.DB
+      .prepare(`UPDATE route_recipients SET status = 'cancelled' WHERE subject_type = 'invoice' AND subject_id = ? AND status = 'waiting' AND ${guard}`)
+      .bind(invoiceId, invoiceId, now, actorId),
+  ]);
+  if (update!.meta.changes !== 1) throw new AppError(409, "not_waiting", "This invoice isn't waiting for approval.");
+  await auditStatement(env.DB, { actorId, action: "invoice.withdrawn", objectType: "invoice", objectId: invoiceId }).run();
   return loadInvoice(env.DB, invoiceId);
 }

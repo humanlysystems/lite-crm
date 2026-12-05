@@ -1,0 +1,73 @@
+import { type BillTo, type Invoice, parseQuantity } from "../../lib/invoices";
+import { parseMoney, toInputValue } from "../../lib/money";
+
+// A draft's editable state, shared by the in-paper editor (lines) and the side panel (template, what the paper
+// shows, and while editing: bill to, due date, notes). Everything saves through one PUT, which replaces the
+// whole draft, so the body is always built from a complete state.
+
+/** A line as typed: quantity and price stay text until Save so "1." or "12,5" don't fight the cursor. */
+export interface LineDraft {
+  key: number;
+  description: string;
+  quantity: string;
+  price: string;
+  taxRateIds: string[];
+}
+
+export interface InvoiceDraft {
+  templateId: string;
+  dueDate: string;
+  billTo: BillTo;
+  notes: string;
+  applySeal: boolean;
+  bankAccountIds: string[];
+  paymentLinkIds: string[];
+  lines: LineDraft[];
+}
+
+let nextLineKey = 1;
+export const newLineKey = () => nextLineKey++;
+
+export function draftFromInvoice(invoice: Invoice): InvoiceDraft {
+  return {
+    templateId: invoice.templateId,
+    dueDate: invoice.dueDate,
+    billTo: invoice.billTo,
+    notes: invoice.notes,
+    applySeal: invoice.applySeal,
+    bankAccountIds: invoice.paymentMethods.bankAccountIds,
+    paymentLinkIds: invoice.paymentMethods.paymentLinkIds,
+    lines: (invoice.lines ?? []).map((l) => ({
+      key: newLineKey(),
+      description: l.description,
+      quantity: String(l.quantityMilli / 1000),
+      price: toInputValue(l.unitPriceMinor, invoice.currency),
+      taxRateIds: l.taxRateIds,
+    })),
+  };
+}
+
+/** Each line's typed quantity and price as numbers; null where it isn't one. */
+export function parsedLines(draft: InvoiceDraft, currency: string) {
+  return draft.lines.map((l) => ({ quantityMilli: parseQuantity(l.quantity), unitPriceMinor: parseMoney(l.price, currency), taxRateIds: l.taxRateIds }));
+}
+
+/** The PUT body for a draft, or the first thing a person has to fix. */
+export function draftRequestBody(draft: InvoiceDraft, invoice: Pick<Invoice, "version" | "currency">): { body: Record<string, unknown> } | { error: string } {
+  const parsed = parsedLines(draft, invoice.currency);
+  const bad = parsed.findIndex((p) => p.quantityMilli === null || p.unitPriceMinor === null);
+  if (bad >= 0) return { error: `Line ${bad + 1}: quantity and price must be numbers, like 2 or 1250.50.` };
+  return {
+    body: {
+      version: invoice.version,
+      templateId: draft.templateId,
+      dueDate: draft.dueDate,
+      // Half-filled tax ID rows are dropped rather than refused.
+      billTo: { ...draft.billTo, taxIds: draft.billTo.taxIds.filter((t) => t.label.trim() && t.value.trim()) },
+      paymentMethods: { bankAccountIds: draft.bankAccountIds, paymentLinkIds: draft.paymentLinkIds },
+      notes: draft.notes,
+      applySeal: draft.applySeal,
+      lines: draft.lines.map((l, i) => ({ description: l.description, quantityMilli: parsed[i]!.quantityMilli!, unitPriceMinor: parsed[i]!.unitPriceMinor!, taxRateIds: l.taxRateIds })),
+    },
+  };
+}

@@ -100,7 +100,7 @@ test("an NDA goes from a deal through approval and two signatures to a verified 
   // The approver approves in the app, from Approvals.
   await signInAs(page, approver.id);
   await page.goto("/approvals");
-  await page.getByLabel("Documents waiting for you").getByText(title).click();
+  await page.getByRole("table", { name: "Approvals" }).getByText(`Document: ${title}`).click();
   await page.getByRole("button", { name: "Approve" }).click();
   await page.getByRole("dialog", { name: "Approve this document?" }).getByRole("button", { name: "Approve" }).click();
   await expect(page.getByLabel("Route").getByText("Approved")).toBeVisible();
