@@ -35,6 +35,13 @@ jobs:
           # All tags, to tell whether this one is the newest version.
           fetch-depth: 0
 
+      # Git allows shell syntax in tag names (v1.0.0-$(...) is a valid ref and matches v*.*.*), and the tag is
+      # written into install.sh inside double quotes, where bash would run it on every machine that installs.
+      # Only the shape the installers accept may be released.
+      - name: Tag is a version
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || { echo "::error::$GITHUB_REF_NAME is not a version tag"; exit 1; }
+
       # A release must come from the main line, so a tag pushed on a side branch can't become "latest".
       - name: Tag is on master
         run: |
