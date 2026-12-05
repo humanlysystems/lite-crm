@@ -221,7 +221,7 @@ export interface SignViewInput {
   declineMessage: string;
 }
 
-function signPanel({ doc, row, token, facts, message }: SignViewInput): string {
+function signPanel({ doc, row, token, message }: SignViewInput): string {
   const fingerprint = shortHash(doc.original_sha256 ?? "");
   return `<aside class="signpanel"><h3>Sign as ${e(row.name || row.email)}</h3>
 <p class="muted" style="font-size:.8125rem;margin:4px 0 16px">Read the whole document before you sign.</p>${message}

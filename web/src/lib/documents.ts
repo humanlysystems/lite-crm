@@ -1,6 +1,8 @@
 // Documents and e-sign (design §8): the shapes the Worker returns and small helpers the screens share.
 
 export type DocumentStatus = "draft" | "sent" | "partially_signed" | "completed" | "declined" | "voided" | "expired";
+/** Where a live document is: an approve step is open, or a sign step. Null when not out for signing. */
+export type DocumentPhase = "approval" | "signing" | null;
 export type RouteRole = "approve" | "sign" | "copy";
 export type SubjectType = "lead" | "contact" | "deal";
 
@@ -24,6 +26,7 @@ export interface DocumentItem {
   title: string;
   typeLabel: string;
   status: DocumentStatus;
+  phase: DocumentPhase;
   subject: { type: SubjectType; id: string; name: string | null };
   body: string;
   route: RouteDraftRow[];
@@ -51,14 +54,33 @@ export interface TrackerRow {
   status: "waiting" | "approved" | "returned" | "signed" | "declined" | "cancelled";
   note: string;
   actedAt: string | null;
+  /** The name they typed when signing, shown in the paper's signature block. */
+  typedName: string;
   notifiedAt: string | null;
   viewedAt: string | null;
 }
+
+/** One line of "What happened next" on a completed document. */
+export type AfterCompletionItem =
+  | { kind: "emailed"; names: string[]; at: string }
+  | { kind: "stage"; from: string | null; to: string; at: string }
+  | { kind: "task"; owner: string | null; subject: string; at: string };
 
 export interface DocumentDetail {
   document: DocumentItem;
   tracker: TrackerRow[];
   canApprove: boolean;
+  /** The template this copy was made from, for the draft's Template picker. */
+  templateId: string | null;
+  /** The paper's body, server-rendered and escaped: title, then the text; a draft's fields as <mark class="f">. */
+  bodyHtml: string;
+  /** A draft an approver sent back: who and why. */
+  returned: { by: string; note: string } | null;
+  /** The task "Create a task" would make, for the draft's checkbox label (deals only). */
+  completionTask: { owner: string; subject: string } | null;
+  /** The seal completion applied, as a data URL, for the paper's supplier signature. */
+  sealImage: string | null;
+  afterCompletion: AfterCompletionItem[];
 }
 
 /** Who fills a default-route row: the record's client contact, its owner, any approver, or a named person. */
@@ -76,21 +98,39 @@ export interface DocTemplate {
   updatedAt: string;
 }
 
+/**
+ * The mock's document statuses: Draft, Waiting for approval, Signing, Completed; plus the app's Declined,
+ * Voided and Expired. A live document's label depends on its phase; without one it reads "Signing".
+ */
 export const DOCUMENT_STATUS_LABEL: Record<DocumentStatus, string> = {
   draft: "Draft",
-  sent: "Out for signing",
-  partially_signed: "Partly signed",
-  completed: "Signed",
+  sent: "Signing",
+  partially_signed: "Signing",
+  completed: "Completed",
   declined: "Declined",
   voided: "Voided",
   expired: "Expired",
 };
 
-/** Reuses the invoice status dots: waiting looks like sent, signed like paid, the rest like void. */
-export const documentStatusClass = (status: DocumentStatus) =>
-  `status inv-${status === "completed" ? "paid" : status === "draft" ? "draft" : status === "sent" || status === "partially_signed" ? "sent" : "void"}`;
+export const documentStatusLabel = (status: DocumentStatus, phase: DocumentPhase = null) => (phase === "approval" ? "Waiting for approval" : DOCUMENT_STATUS_LABEL[status]);
+
+/** The mock's status dots (.status.draft grey, .wait amber, .done green, .declined red); voided and expired grey. */
+const STATUS_DOT: Record<DocumentStatus, string> = {
+  draft: "draft",
+  sent: "wait",
+  partially_signed: "wait",
+  completed: "done",
+  declined: "declined",
+  voided: "void",
+  expired: "void",
+};
+
+export const documentStatusClass = (status: DocumentStatus) => `status ${STATUS_DOT[status]}`;
 
 export const ROLE_LABEL: Record<RouteRole, string> = { approve: "Approves", sign: "Signs", copy: "Gets a copy" };
+
+/** The mock's role words on the Send document page: the route card's role picker and pills. */
+export const ROUTE_ROLE_WORD: Record<RouteRole, string> = { approve: "Approve", sign: "Sign", copy: "Copy" };
 
 export const MERGE_FIELDS = [
   "company.legal_name",
@@ -112,6 +152,25 @@ export function arrangeSteps<T extends { role: RouteRole; step: number }>(rows: 
   const acting = rows.map((r) => (r.role === "copy" ? r : { ...r, step: mode === "all_at_once" ? 1 : ++step }));
   const last = Math.max(1, ...acting.filter((r) => r.role !== "copy").map((r) => r.step));
   return acting.map((r) => (r.role === "copy" ? { ...r, step: last } : r));
+}
+
+/** The record a document is about, as a path and as the word the mock uses ("Deal" on the back button). */
+export const subjectPath = (d: DocumentItem) => `/${d.subject.type === "deal" ? "deals" : d.subject.type === "contact" ? "contacts" : "leads"}/${d.subject.id}`;
+export const SUBJECT_WORD: Record<SubjectType, string> = { deal: "deal", contact: "contact", lead: "lead" };
+
+/** A route row's display name: "Any approver" for an approve row with nobody named. */
+export const routeRowName = (r: { role: RouteRole; userId: string | null; name: string; email: string }) =>
+  r.role === "approve" && !r.userId ? "Any approver" : r.name || r.email || "Someone outside";
+
+/** "A and B", "A, B and C". */
+export const joinNames = (names: string[]) => (names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+
+export type OrderMode = "in_order" | "all_at_once" | "custom";
+
+/** After a step is typed in by hand (Custom), Copy rows move to the last step: they get the PDF at the end. */
+export function copiesAtLastStep<T extends { role: RouteRole; step: number }>(rows: T[]): T[] {
+  const last = Math.max(1, ...rows.filter((r) => r.role !== "copy").map((r) => r.step));
+  return rows.map((r) => (r.role === "copy" ? { ...r, step: last } : r));
 }
 
 /** Which shortcut the current steps match, if any, so the toggle shows it. */
