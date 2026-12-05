@@ -7,7 +7,8 @@ import { MINUTE, iso, nowIso } from "../lib/time";
 import { COUNTER_KEYS, formatNumber, getBusinessProfile, getCounter, getInvoiceSettings, getPrintApproverName, getSealMode, sealApplies } from "./billing-settings";
 import { renderInvoicePdf } from "./pdf";
 import { type ApprovedBy, formatAmount, formatDate } from "./render";
-import { type InvoiceRow, type InvoiceSnapshot, type LineRow, buildSnapshot, invoiceJson, loadInvoice, loadLines, todayIso } from "./repo";
+import { type InvoiceRow, type InvoiceSnapshot, type LineRow, buildSnapshot, invoiceJson, loadInvoice, loadLines, todayInZone } from "./repo";
+import { getTimeZone } from "../settings-repo";
 
 export interface InvoiceDeliverJob {
   type: "invoice.deliver";
@@ -152,7 +153,7 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
     if (invoice.kind === "invoice" && !billTo.email.trim()) throw new AppError(400, "no_email", "Add the email the invoice goes to before sending.");
 
     const sealed = await sealCheck(env, invoice, options.sealUserId ?? actorId);
-    const [settings, counter, built, profile, printApprover, lines] = await Promise.all([
+    const [settings, counter, built, profile, printApprover, lines, timeZone] = await Promise.all([
       getInvoiceSettings(env.DB),
       getCounter(env.DB, invoice.kind),
       buildSnapshot(env, invoice, "send"),
@@ -161,6 +162,7 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
       // For the frozen invoice.sent event. Read after the invoice, so an edit of the lines since then has moved the
       // version and the numbering UPDATE below (guarded on it) refuses: the event never describes other lines.
       invoice.kind === "invoice" ? loadLines(env.DB, invoiceId) : Promise.resolve(null),
+      getTimeZone(env.DB),
     ]);
     // The approver's name is frozen into the snapshot only while "Print approver name on invoice" is on, so
     // turning the switch later never changes an invoice already sent. The seal file in use now is recorded,
@@ -171,7 +173,9 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
     const viewToken = randomToken();
     const viewTokenHash = await sha256Hex(viewToken);
     const now = nowIso();
-    const today = todayIso();
+    // v3 differs: the issue date is today in the workspace's time zone (Settings › General › Regional), not UTC's,
+    // so an invoice sent just after midnight ahead of UTC carries the day it was sent there.
+    const today = todayInZone(timeZone);
     const snapshotJson = JSON.stringify(snapshot);
     // The invoice exactly as the UPDATE below leaves it (same values, bound below), for the frozen event.
     const committed: InvoiceRow = {

@@ -296,18 +296,35 @@ function NameField({ me, onError, onMeChanged }: RowProps) {
 /**
  * The "Email me about my work" writes, shared by every mount of the switch: leaving Profile for another tab and
  * coming back mounts it afresh, and the writes must still go one after another, newest last, so the server and the
- * shared `me` end on the person's last choice. `saved` is what the server holds after the last write that landed.
+ * shared `me` end on the person's last choice. Only the newest queued choice is sent. `saved` is what the server
+ * holds (the persisted preference before the first write, then the last write that landed); `choice` is the newest
+ * choice still on its way; every mounted switch listens, so a remounted one follows writes it didn't start.
  */
-const notifyWrites: { chain: Promise<void>; newest: number; saved: boolean | null } = { chain: Promise.resolve(), newest: 0, saved: null };
+const notifyWrites = {
+  chain: Promise.resolve() as Promise<void>,
+  newest: 0,
+  settled: 0,
+  saved: null as boolean | null,
+  choice: false,
+  listeners: new Set<(on: boolean) => void>(),
+};
+const showNotify = (on: boolean) => notifyWrites.listeners.forEach((listener) => listener(on));
 
 /** "New lead" and "Due now" emails. Saves at once, like the other switches. */
 function NotifyEmail({ me, onError, onMeChanged }: RowProps) {
-  const [on, setOn] = useState(me.notifyEmail);
+  // A choice still being saved (made before this mount) shows as made; otherwise the persisted preference.
+  const [on, setOn] = useState(() => (notifyWrites.newest > notifyWrites.settled ? notifyWrites.choice : me.notifyEmail));
   const { track } = useSaveTracker();
+  useEffect(() => {
+    notifyWrites.listeners.add(setOn);
+    return () => void notifyWrites.listeners.delete(setOn);
+  }, []);
 
   function toggle(next: boolean) {
     onError("");
-    setOn(next);
+    if (notifyWrites.saved === null) notifyWrites.saved = me.notifyEmail;
+    notifyWrites.choice = next;
+    showNotify(next);
     const ticket = ++notifyWrites.newest;
     notifyWrites.chain = notifyWrites.chain.then(async () => {
       // A newer choice is already queued behind this one: only the newest needs sending.
@@ -318,7 +335,12 @@ function NotifyEmail({ me, onError, onMeChanged }: RowProps) {
         onMeChanged((current) => ({ ...current, notifyEmail: next }));
       } catch (e) {
         onError(errorMessage(e));
-        if (ticket === notifyWrites.newest) setOn(notifyWrites.saved ?? !next);
+        // Back to what the server holds, unless a newer choice is now on its way (it decides).
+        if (ticket === notifyWrites.newest) showNotify(notifyWrites.saved ?? !next);
+      } finally {
+        notifyWrites.settled = Math.max(notifyWrites.settled, ticket);
+        // Nothing left on its way: the next toggle reads the baseline afresh from `me`, which now holds it.
+        if (notifyWrites.settled === notifyWrites.newest) notifyWrites.saved = null;
       }
     });
   }

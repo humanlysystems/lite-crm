@@ -105,6 +105,14 @@ export const notFound = () => new AppError(404, "not_found", "Not found.");
 
 /** "Today" for issue and due dates, in UTC. Plan 9b may use the workspace time zone; UTC is unambiguous. */
 export const todayIso = (now = new Date()) => now.toISOString().slice(0, 10);
+/** Today's date (YYYY-MM-DD) in an IANA time zone, such as the workspace's. */
+export const todayInZone = (timeZone: string, now = new Date()) =>
+  new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+/**
+ * The latest date it is anywhere on Earth right now (UTC+14). A date after this is in the future for everyone, so
+ * a person ahead of UTC can still pick their own today (their browser's) without it reading as a future date.
+ */
+export const latestTodayIso = (now = new Date()) => todayInZone("Pacific/Kiritimati", now);
 export function addDays(isoDay: string, days: number): string {
   const d = new Date(`${isoDay}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);
