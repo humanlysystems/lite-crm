@@ -212,7 +212,7 @@ async function dealDetail(db: D1Database, row: DealRow, access: { scope: string 
   for (const cost of costs.results) costTotals[cost.currency] = (costTotals[cost.currency] ?? 0) + cost.amount;
 
   return {
-    deal: dealJson(row),
+    deal: dealJson(row, access.related),
     contacts: contacts.results.map((p) => ({
       id: p.id,
       name: `${p.first_name} ${p.last_name}`.trim() || (p.email ?? ""),
@@ -289,7 +289,8 @@ export const dealRoutes = new Hono<AppEnv>()
       .bind(...(mine ? [c.get("user").id] : []), ...scope.binds, params.cursor ?? null, params.cursor ?? null)
       .all<DealRow>();
     const page = pageOf(results);
-    return c.json({ deals: page.items.map(dealJson), nextCursor: page.nextCursor });
+    const related = await relatedScope(c);
+    return c.json({ deals: page.items.map((row) => dealJson(row, related)), nextCursor: page.nextCursor });
   })
 
   /**
@@ -307,7 +308,8 @@ export const dealRoutes = new Hono<AppEnv>()
           ORDER BY d.stage_entered_at LIMIT 1000`,
       ).bind(...(mine ? [c.get("user").id] : []), ...scope.binds),
     ]);
-    return c.json({ stages: stages!.results, deals: (deals!.results as unknown as DealRow[]).map(dealJson) });
+    const related = await relatedScope(c);
+    return c.json({ stages: stages!.results, deals: (deals!.results as unknown as DealRow[]).map((row) => dealJson(row, related)) });
   })
 
   .post("/", requireWriter, async (c) => {
@@ -350,7 +352,7 @@ export const dealRoutes = new Hono<AppEnv>()
       ),
     );
     await emitSafely(c.env, "deal.created", () => dealEventData(db, id));
-    return c.json({ deal: dealJson(await loadDeal(db, id)) }, 201);
+    return c.json({ deal: dealJson(await loadDeal(db, id), await relatedScope(c)) }, 201);
   })
 
   .get("/:id", async (c) => c.json(await dealDetail(c.env.DB, await loadDeal(c.env.DB, c.req.param("id")), { scope: await ownerScope(c), related: await relatedScope(c) })))
@@ -372,12 +374,14 @@ export const dealRoutes = new Hono<AppEnv>()
       await assertEnabledCurrency(db, body.currency);
       next.currency = body.currency;
     }
-    if (body.companyId !== undefined) {
+    // Checked only when the link changes: an Admin may have linked another rep's company or contact, which the
+    // rep can't pick themselves but may leave in place when they save the deal's other fields.
+    if (body.companyId !== undefined && body.companyId !== current.company_id) {
       await assertLiveRecord(db, "companies", body.companyId);
       await assertVisible(c, "companies", body.companyId);
       next.company_id = body.companyId;
     }
-    if (body.primaryContactId !== undefined) {
+    if (body.primaryContactId !== undefined && body.primaryContactId !== current.primary_contact_id) {
       await assertLiveRecord(db, "contacts", body.primaryContactId);
       await assertVisible(c, "contacts", body.primaryContactId);
       next.primary_contact_id = body.primaryContactId;
@@ -388,7 +392,7 @@ export const dealRoutes = new Hono<AppEnv>()
       next.owner_id = body.ownerId;
     }
     const changed = changedFields(current as unknown as ColumnValues, next);
-    if (Object.keys(changed).length === 0) return c.json({ deal: dealJson(current) });
+    if (Object.keys(changed).length === 0) return c.json({ deal: dealJson(current, await relatedScope(c)) });
 
     const newPrimary = typeof changed.primary_contact_id === "string" ? changed.primary_contact_id : null;
     await versionedUpdate(db, {
@@ -410,7 +414,7 @@ export const dealRoutes = new Hono<AppEnv>()
         ];
       },
     });
-    return c.json({ deal: dealJson(await loadDeal(db, id)) });
+    return c.json({ deal: dealJson(await loadDeal(db, id), await relatedScope(c)) });
   })
 
   /** Moves an open deal to another stage and records the move in stage history, in one guarded batch. */
@@ -421,7 +425,7 @@ export const dealRoutes = new Hono<AppEnv>()
     const current = await loadDeal(db, id);
     assertOpenAndLive(current);
     const stageId = await resolveStage(db, body.stageId);
-    if (stageId === current.stage_id) return c.json({ deal: dealJson(current) });
+    if (stageId === current.stage_id) return c.json({ deal: dealJson(current, await relatedScope(c)) });
     const target = await db.prepare("SELECT name FROM stages WHERE id = ?").bind(stageId).first<{ name: string }>();
     const actorId = c.get("user").id;
     await versionedUpdate(db, {
@@ -453,23 +457,23 @@ export const dealRoutes = new Hono<AppEnv>()
       from: { id: current.stage_id, name: current.stage_name },
       to: { id: stageId, name: target?.name ?? "" },
     }));
-    return c.json({ deal: dealJson(moved) });
+    return c.json({ deal: dealJson(moved, await relatedScope(c)) });
   })
 
   .post("/:id/won", requireWriter, async (c) => {
     const body = await parseJson(c, WonBody);
     if (body.reasonId) await assertCloseReason(c.env.DB, body.reasonId, "won");
     const closed = await closeDeal(c.env.DB, c.req.param("id"), c.get("user").id, { outcome: "won", ...body, lostTo: "" });
-    await emitSafely(c.env, "deal.won", () => closed);
-    return c.json(closed);
+    await emitSafely(c.env, "deal.won", () => ({ deal: dealJson(closed) }));
+    return c.json({ deal: dealJson(closed, await relatedScope(c)) });
   })
 
   .post("/:id/lost", requireWriter, async (c) => {
     const body = await parseJson(c, LostBody);
     await assertCloseReason(c.env.DB, body.reasonId, "lost");
     const closed = await closeDeal(c.env.DB, c.req.param("id"), c.get("user").id, { outcome: "lost", ...body, amount: undefined });
-    await emitSafely(c.env, "deal.lost", () => closed);
-    return c.json(closed);
+    await emitSafely(c.env, "deal.lost", () => ({ deal: dealJson(closed) }));
+    return c.json({ deal: dealJson(closed, await relatedScope(c)) });
   })
 
   /** Reopening keeps the closure on record (stamped as reopened, with the reason why) and clears the close. */
@@ -501,7 +505,7 @@ export const dealRoutes = new Hono<AppEnv>()
         ];
       },
     });
-    return c.json({ deal: dealJson(await loadDeal(db, id)) });
+    return c.json({ deal: dealJson(await loadDeal(db, id), await relatedScope(c)) });
   })
 
   // ---------- people on the deal ----------
@@ -677,5 +681,5 @@ async function closeDeal(db: D1Database, id: string, actorId: string, input: Clo
       ];
     },
   });
-  return { deal: dealJson(await loadDeal(db, id)) };
+  return loadDeal(db, id);
 }

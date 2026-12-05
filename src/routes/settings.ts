@@ -5,6 +5,8 @@ import {
   REQUIRE_PASSKEY_ADMINS_KEY,
   REQUIRE_PASSKEY_EVERYONE_KEY,
   getPasskeyPolicy,
+  type PasskeyPolicy,
+  passkeyRequiredFor,
 } from "../auth/passkey-policy";
 import { requireRecentSignIn } from "../auth/recent-sign-in";
 import { requireRole, requireUser } from "../auth/require-user";
@@ -16,7 +18,7 @@ import { jsonCapForText, parseJson } from "../lib/validate";
 import { OWN_RECORDS_KEY, RELATED_RECORDS_KEY, getRelatedRecords } from "../crm/visibility";
 import { LEGAL_TEXT_KEY } from "../legal/pages";
 import { COMPANY_NAME_KEY, TIME_ZONE_KEY, getSetting, getTimeZone, isTimeZone, putSettingStatement } from "../settings-repo";
-import type { AppEnv } from "../types";
+import type { AppEnv, Role } from "../types";
 
 const CompanyBody = z.object({ name: z.string().trim().min(1).max(120) });
 
@@ -70,6 +72,29 @@ async function generalSettings(db: D1Database) {
   return { timeZone, ownRecordsOnly: ownRecords === "1", relatedRecordsOfOthers };
 }
 
+const ROLES: Role[] = ["admin", "manager", "sales", "accounts", "viewer"];
+
+/**
+ * When the requirement is turned on, people it newly covers who already have a passkey may still hold a session
+ * made by emailed link, which would otherwise last up to 24 hours. Their sessions end, so they sign in again
+ * with the passkey. Sessions don't record how they were made, so passkey sessions of those people end too: a
+ * rare setting change, one extra sign-in. The Admin making the change keeps the session they are using.
+ * (People with no passkey yet keep theirs: the enrolment gate already limits them to adding one.)
+ */
+async function endSessionsOfNewlyCovered(db: D1Database, before: PasskeyPolicy, after: PasskeyPolicy, keepSessionHash: string): Promise<void> {
+  const roles = ROLES.filter((role) => passkeyRequiredFor(after, role) && !passkeyRequiredFor(before, role));
+  if (roles.length === 0) return;
+  await db
+    .prepare(
+      `UPDATE sessions SET revoked_at = ?1
+        WHERE revoked_at IS NULL AND id_hash <> ?2
+          AND user_id IN (SELECT u.id FROM users u WHERE u.role IN (SELECT value FROM json_each(?3))
+                                AND EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = u.id))`,
+    )
+    .bind(new Date().toISOString(), keepSessionHash, JSON.stringify(roles))
+    .run();
+}
+
 export const settingsRoutes = new Hono<AppEnv>()
   .use("*", requireUser)
 
@@ -116,8 +141,10 @@ export const settingsRoutes = new Hono<AppEnv>()
     if (body.requirePasskeyAdmins !== undefined) statements.push(putSettingStatement(db, REQUIRE_PASSKEY_ADMINS_KEY, body.requirePasskeyAdmins ? "1" : "0", actor.id));
     if (body.requirePasskeyEveryone !== undefined) statements.push(putSettingStatement(db, REQUIRE_PASSKEY_EVERYONE_KEY, body.requirePasskeyEveryone ? "1" : "0", actor.id));
     if (statements.length) {
+      const before = await getPasskeyPolicy(db);
       statements.push(auditStatement(db, { actorId: actor.id, action: "settings.updated", objectType: "setting", objectId: "sign_in", detail: body }));
       await db.batch(statements);
+      await endSessionsOfNewlyCovered(db, before, await getPasskeyPolicy(db), c.get("sessionHash"));
     }
     return c.json(await signInSettings(db));
   })

@@ -16,7 +16,10 @@ export interface Deal {
   id: string;
   name: string;
   company: { id: string; name: string } | null;
+  /** Linked to another rep's company the reader can't see: company is null, but the link is there. */
+  companyHidden: boolean;
   primaryContact: { id: string; name: string } | null;
+  primaryContactHidden: boolean;
   owner: Owner | null;
   stage: { id: string; name: string; probability: number };
   stageEnteredAt: string;

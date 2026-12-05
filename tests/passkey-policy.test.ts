@@ -100,6 +100,23 @@ describe("passkey requirement: settings", () => {
     expect((await json(admin.env, cookie, "GET", "/api/leads")).status).toBe(403);
   });
 
+  it("turning it on signs out the people it newly covers who have a passkey, not the Admin making the change", async () => {
+    // Signed in by link while not covered: Sales, with a passkey, and Sales without one.
+    const withKey = await seedUser(admin.env, { role: "sales" });
+    await givePasskey(admin.env, withKey.id);
+    const withKeyCookie = await signIn(admin.env, admin.sent, withKey.email);
+    const without = await seedUser(admin.env, { role: "sales" });
+    const withoutCookie = await signIn(admin.env, admin.sent, without.email);
+
+    expect((await json(admin.env, admin.cookie, "PUT", "/api/settings/sign-in", { requirePasskeyEveryone: true })).status).toBe(200);
+    expect((await json(admin.env, withKeyCookie, "GET", "/api/me")).status).toBe(401);
+    // No passkey yet: still signed in, and the enrolment gate limits them to adding one.
+    expect((await json(admin.env, withoutCookie, "GET", "/api/me")).status).toBe(200);
+    expect((await json(admin.env, withoutCookie, "GET", "/api/leads")).status).toBe(403);
+    // The Admin making the change keeps the session they are using.
+    expect((await json(admin.env, admin.cookie, "GET", "/api/me")).status).toBe(200);
+  });
+
   it("can be changed only by an Admin with a fresh sign-in", async () => {
     const manager = await seedUser(admin.env, { role: "manager" });
     const managerCookie = await signIn(admin.env, admin.sent, manager.email);

@@ -217,3 +217,48 @@ describe("own records only: a rep's deal", () => {
     expect((await json(env, rep.cookie, "PATCH", `/api/activities/${taskId}`, { done: true })).status).toBe(404);
   });
 });
+
+describe("own records only: a rep's deal linked to another rep's company and contact", () => {
+  it("doesn't name them while hidden, and saving the deal keeps the links in either mode", async () => {
+    const { env, admin, otherRep, rep } = await twoRepsWithOwnRecordsOnly();
+    const theirCompany = (await json<{ company: { id: string } }>(env, admin.cookie, "POST", "/api/companies", { name: "Their Secret Co", ownerId: otherRep.id })).body.company;
+    const theirContact = (await json<{ contact: { id: string } }>(env, admin.cookie, "POST", "/api/contacts", { firstName: "Secret", companyId: theirCompany.id, ownerId: otherRep.id })).body
+      .contact;
+    const created = await json<{ deal: { id: string } }>(env, admin.cookie, "POST", "/api/deals", {
+      name: "Linked across",
+      ownerId: rep.id,
+      companyId: theirCompany.id,
+      primaryContactId: theirContact.id,
+    });
+    expect(created.status).toBe(201);
+    const dealId = created.body.deal.id;
+
+    type DealOut = { id: string; company: { name: string } | null; companyHidden: boolean; primaryContact: { name: string } | null; primaryContactHidden: boolean; version: number };
+    const hiddenShape = { company: null, companyHidden: true, primaryContact: null, primaryContactHidden: true };
+    const detail = await json<{ deal: DealOut }>(env, rep.cookie, "GET", `/api/deals/${dealId}`);
+    expect(detail.body.deal).toMatchObject(hiddenShape);
+    const list = await json<{ deals: DealOut[] }>(env, rep.cookie, "GET", "/api/deals");
+    expect(list.body.deals.find((d) => d.id === dealId)).toMatchObject(hiddenShape);
+    const board = await json<{ deals: DealOut[] }>(env, rep.cookie, "GET", "/api/deals/board");
+    expect(board.body.deals.find((d) => d.id === dealId)).toMatchObject(hiddenShape);
+
+    // The form leaves hidden links out; the edit goes through and the links stay.
+    const saved = await json<{ deal: DealOut }>(env, rep.cookie, "PATCH", `/api/deals/${dealId}`, { nextStep: "Call", version: detail.body.deal.version });
+    expect(saved.status).toBe(200);
+    expect(saved.body.deal).toMatchObject(hiddenShape);
+
+    // Visible: named, and sending the same links back (as the form does when unchanged) is not a new choice.
+    await json(env, admin.cookie, "PUT", "/api/settings/general", { relatedRecordsOfOthers: "visible" });
+    const shown = await json<{ deal: DealOut }>(env, rep.cookie, "GET", `/api/deals/${dealId}`);
+    expect(shown.body.deal).toMatchObject({ company: { name: "Their Secret Co" }, primaryContact: { name: "Secret" } });
+    const resent = await json(env, rep.cookie, "PATCH", `/api/deals/${dealId}`, {
+      nextStep: "Call again",
+      companyId: theirCompany.id,
+      primaryContactId: theirContact.id,
+      version: shown.body.deal.version,
+    });
+    expect(resent.status).toBe(200);
+    const row = await env.DB.prepare("SELECT company_id, primary_contact_id FROM deals WHERE id = ?").bind(dealId).first<{ company_id: string; primary_contact_id: string }>();
+    expect(row).toEqual({ company_id: theirCompany.id, primary_contact_id: theirContact.id });
+  });
+});
