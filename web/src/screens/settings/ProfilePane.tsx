@@ -326,23 +326,27 @@ function NotifyEmail({ me, onError, onMeChanged }: RowProps) {
     notifyWrites.choice = next;
     showNotify(next);
     const ticket = ++notifyWrites.newest;
-    notifyWrites.chain = notifyWrites.chain.then(async () => {
+    const write = notifyWrites.chain.then(async () => {
       // A newer choice is already queued behind this one: only the newest needs sending.
       if (ticket !== notifyWrites.newest) return;
-      try {
-        await track(api("PUT", "/api/me/notify-email", { on: next }));
-        notifyWrites.saved = next;
-        onMeChanged((current) => ({ ...current, notifyEmail: next }));
-      } catch (e) {
+      await api("PUT", "/api/me/notify-email", { on: next });
+      notifyWrites.saved = next;
+      onMeChanged((current) => ({ ...current, notifyEmail: next }));
+    });
+    notifyWrites.chain = write.catch(() => undefined);
+    // Tracked from the moment it is queued, not when it starts: the page's Saving… covers the wait too, so a save
+    // that fails meanwhile (a name, say) stays in the same group and can't be followed by a "Saved" for this one.
+    track(write)
+      .catch((e: unknown) => {
         onError(errorMessage(e));
         // Back to what the server holds, unless a newer choice is now on its way (it decides).
         if (ticket === notifyWrites.newest) showNotify(notifyWrites.saved ?? !next);
-      } finally {
+      })
+      .finally(() => {
         notifyWrites.settled = Math.max(notifyWrites.settled, ticket);
         // Nothing left on its way: the next toggle reads the baseline afresh from `me`, which now holds it.
         if (notifyWrites.settled === notifyWrites.newest) notifyWrites.saved = null;
-      }
-    });
+      });
   }
 
   return (
