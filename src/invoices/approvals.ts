@@ -214,11 +214,18 @@ export async function approveInvoice(env: Env, invoiceId: string, actor: { id: s
   // approval is stored, while the step can still be approved later or returned.
   if (isInLastStep(route, row)) await assertReadyToSend(env, invoice, invoice.submitted_by ?? actor.id);
   const now = nowIso();
-  const update = await env.DB.prepare("UPDATE route_recipients SET status = 'approved', acted_by = ?, note = ?, acted_at = ? WHERE id = ? AND status = 'waiting'")
-    .bind(actor.id, note, now, row.id)
+  // Guarded on the invoice generation this request read, in the same statement as the write: the row must belong to
+  // the route created for that version, and the invoice must still be awaiting approval at it. Without this, a
+  // withdraw, edit and resubmit landing between the invoice read above and the route read lets this approval land on
+  // the replacement route's row, approving a revision the approver never saw (and the reconciler would later send it).
+  const update = await env.DB.prepare(
+    `UPDATE route_recipients SET status = 'approved', acted_by = ?, note = ?, acted_at = ?
+      WHERE id = ? AND status = 'waiting' AND route_version = ?
+        AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'awaiting_approval' AND version = ?)`,
+  )
+    .bind(actor.id, note, now, row.id, invoice.version, invoiceId, invoice.version)
     .run();
-  // Someone else took the same "any approver" row a moment earlier: their approval stands.
-  if (update.meta.changes !== 1) throw new AppError(409, "already_done", "Someone approved this step a moment ago.");
+  if (update.meta.changes !== 1) throw await approvalNotRecorded(env.DB, invoiceId, invoice.version);
   await auditStatement(env.DB, { actorId: actor.id, action: "invoice.approved", objectType: "invoice", objectId: invoiceId, detail: { step: row.step } }).run();
 
   const after = await loadRoute(env.DB, invoiceId);
@@ -230,6 +237,19 @@ export async function approveInvoice(env: Env, invoiceId: string, actor: { id: s
   // The version this approver acted on. Approving changes no invoice version, so a different one at send time
   // means the submitter withdrew (and perhaps resubmitted) it meanwhile, and this route decides nothing any more.
   return sendApprovedInvoice(env, invoiceId, invoice.version, actor, now);
+}
+
+/**
+ * Why an approval write changed nothing: the invoice moved on from the version the approver read (withdrawn,
+ * returned, resubmitted or sent meanwhile) answers "stale", the same as any edit made on an outdated page;
+ * otherwise someone else took the same "any approver" row a moment earlier, and their approval stands.
+ */
+async function approvalNotRecorded(db: D1Database, invoiceId: string, readVersion: number): Promise<AppError> {
+  const current = await db.prepare("SELECT status, version FROM invoices WHERE id = ?").bind(invoiceId).first<{ status: string; version: number }>();
+  if (!current || current.status !== "awaiting_approval" || current.version !== readVersion) {
+    return new AppError(409, "stale", "This invoice changed since you opened it. Reload and try again.");
+  }
+  return new AppError(409, "already_done", "Someone approved this step a moment ago.");
 }
 
 /** The person whose approval completed the route, as printed on the invoice ("Approved by …"). */

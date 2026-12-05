@@ -82,6 +82,38 @@ function afterSelection(env: Env, race: () => Promise<void>): Env {
   return { ...env, DB };
 }
 
+/**
+ * An Env whose first read of an invoice's approval route (loadRoute) runs `race` before it executes: the window in
+ * approveInvoice between reading the invoice and reading its route.
+ */
+function beforeRouteRead(env: Env, race: () => Promise<void>): Env {
+  let raced = false;
+  const DB = new Proxy(env.DB, {
+    get(target, key) {
+      if (key === "prepare") {
+        return (sql: string) => {
+          const statement = target.prepare(sql);
+          if (!sql.includes("FROM route_recipients WHERE subject_type = 'invoice' AND subject_id = ? ORDER BY step")) return statement;
+          return {
+            bind: (...values: unknown[]) => ({
+              all: async () => {
+                if (!raced) {
+                  raced = true;
+                  await race();
+                }
+                return statement.bind(...values).all();
+              },
+            }),
+          };
+        };
+      }
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { ...env, DB };
+}
+
 /** An Env whose first D1 batch runs `race` before it executes: a concurrent request committing first. */
 function beforeBatch(env: Env, race: () => Promise<void>): Env {
   let raced = false;
@@ -393,6 +425,48 @@ describe("stranded final approvals", () => {
     expect(result.approvalsSent).toBe(0);
     expect(await invoiceRow(env, inv.id)).toMatchObject({ status: "awaiting_approval", number: null, delivery_status: null });
     expect(jobs.some((j) => j.type === "invoice.deliver")).toBe(false);
+  });
+
+  it("refuses an approval whose invoice was withdrawn, edited and resubmitted after the approver read it", async () => {
+    const submitter = await sessionAs("sales", { name: "Sam Sales" });
+    const approver = await sessionAs("accounts", { name: "Nadia Saleh" });
+    await submitter.env.DB.prepare("UPDATE users SET can_approve_invoices = 1 WHERE id = ?").bind(approver.user.id).run();
+    await setting(submitter.env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [] }));
+    const inv = await newInvoice(submitter.env, submitter.cookie, (await wonDeal(submitter.env, submitter.user.id)).dealId);
+    expect((await send(submitter.env, submitter.cookie, inv)).body.invoice.status).toBe("awaiting_approval");
+    const { env, cookie, jobs } = submitter;
+
+    // The approval request has read the invoice; before it reads the route, the submitter takes it back, changes it
+    // and sends it for approval again. The route it then reads is the replacement's, waiting for "any approver".
+    const resubmitted = { version: 0 };
+    const racing = beforeRouteRead(approver.env, async () => {
+      const withdrawn = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${inv.id}/withdraw`);
+      expect(withdrawn.status).toBe(200);
+      const edited = await json<{ invoice: Invoice }>(env, cookie, "PUT", `/api/invoices/${inv.id}`, draftBody(withdrawn.body.invoice, { notes: "Changed after it was read." }));
+      const again = await send(env, cookie, edited.body.invoice);
+      expect(again.body.invoice.status).toBe("awaiting_approval");
+      resubmitted.version = again.body.invoice.version;
+    });
+    const approval = await json<Err>(racing, approver.cookie, "POST", `/api/invoices/${inv.id}/approve`, {});
+    expect(resubmitted.version).toBeGreaterThan(0);
+    expect(approval.status).toBe(409);
+    expect(approval.body.error.code).toBe("stale");
+
+    // The replacement route is untouched, and nothing about the invoice moved.
+    const route = await env.DB.prepare("SELECT status, acted_by FROM route_recipients WHERE subject_type = 'invoice' AND subject_id = ? AND route_version = ?")
+      .bind(inv.id, resubmitted.version)
+      .all<{ status: string; acted_by: string | null }>();
+    expect(route.results).toEqual([{ status: "waiting", acted_by: null }]);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ status: "awaiting_approval", number: null, delivery_status: null });
+    const approvedAudit = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'invoice.approved' AND object_id = ?").bind(inv.id).first<{ n: number }>();
+    expect(approvedAudit!.n).toBe(0);
+
+    // Long after, the reconciler finds no completed route to send (other tests' invoices share the database, so
+    // only this invoice is checked).
+    jobs.length = 0;
+    await reconcileInvoices(env, new Date(Date.now() + STRANDED_APPROVAL_AFTER_MS * 4));
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ status: "awaiting_approval", number: null, delivery_status: null });
+    expect(jobs.some((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)).toBe(false);
   });
 
   it("leaves a just-approved invoice to the request still sending it, and an invoice with a step still waiting", async () => {
