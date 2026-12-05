@@ -186,7 +186,8 @@ export function codeGate(doc: DocumentRow, maskedEmail: string, token: string, f
       `<input name="d${i}" inputmode="numeric" pattern="[0-9]*" maxlength="6" aria-label="Digit ${i + 1}" required${i === 0 ? ' autocomplete="one-time-code"' : ' autocomplete="off"'}>`,
   ).join("");
   // Opening the link asks for the first code (the mock sends it straight away). A script posts the same form
-  // as "Send a new code", so mail scanners that only fetch the page send nothing and log no "viewed".
+  // as "Send a new code", so scanners that only fetch the page send nothing. Scanners that run scripts do send
+  // one, which is why "viewed" is recorded on the first right code, not here (signer.ts verifyCode).
   const auto = autoSend ? `<form id="auto-code" method="post" action="/s/${token}/code" hidden></form>` : "";
   return gate(
     doc.title,

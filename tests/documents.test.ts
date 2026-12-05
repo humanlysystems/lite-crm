@@ -378,7 +378,8 @@ describe("the route and the signer", () => {
     const kinds = results.map((r) => r.kind);
     for (const k of ["sent", "approved", "viewed", "code_sent", "code_verified", "signed", "completed"]) expect(kinds).toContain(k);
     const hank = results.filter((r) => r.email === "hank@globex.example" && r.kind !== "sent");
-    expect(hank.map((r) => r.kind)).toEqual(["viewed", "code_sent", "code_verified", "signed"]);
+    // "viewed" comes with the first right code, not the code request a script-running scanner could make.
+    expect(hank.map((r) => r.kind)).toEqual(["code_sent", "viewed", "code_verified", "signed"]);
     expect(hank.every((r) => r.ip === "local" && r.document_sha256.length === 64)).toBe(true);
     expect(hank.at(-1)!.typed_name).toBe("Hank Scorpio");
   });
@@ -399,6 +400,11 @@ describe("the route and the signer", () => {
     expect(await page(s.env, `/s/${link}`)).toContain('id="auto-code"');
     expect(mailTo(s, "e@globex.example").filter((m) => m.subject?.startsWith("Your code"))).toHaveLength(0);
     expect((await form(s.env, `/s/${link}/code`, {})).location).toBe(`/s/${link}?m=sent`);
+    // A scanner that runs the page's script gets this far too, so nothing counts as opened yet.
+    const kinds = async () =>
+      (await s.env.DB.prepare("SELECT kind FROM doc_events WHERE recipient_id = ? ORDER BY at, id").bind(recipient.id).all<{ kind: string }>()).results.map((r) => r.kind);
+    expect(await kinds()).toEqual(["sent", "code_sent"]);
+    expect((await json<DocResponse>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`)).body.tracker[0]!.viewedAt).toBeNull();
     // Live code: a reload doesn't send another, and neither does any page reached by a redirect.
     expect(await page(s.env, `/s/${link}`)).not.toContain('id="auto-code"');
     expect(await page(s.env, `/s/${link}?m=sent`)).not.toContain('id="auto-code"');
@@ -408,6 +414,14 @@ describe("the route and the signer", () => {
     // "Send a new code" says so; the resend gap still applies to it.
     expect((await form(s.env, `/s/${link}/code`, { resend: "1" })).location).toBe(`/s/${link}?m=resent`);
     expect((await form(s.env, `/s/${link}/code`, { resend: "1" })).location).toBe(`/s/${link}?m=code_recently_sent`);
+    // The first right code is what counts as opened, and only once.
+    const verifyLatest = async () => (await form(s.env, `/s/${link}/verify`, { code: codeIn(mailTo(s, "e@globex.example").at(-1)) })).location;
+    expect(await verifyLatest()).toBe(`/s/${link}`);
+    expect(await kinds()).toEqual(["sent", "code_sent", "code_sent", "viewed", "code_verified"]);
+    await s.env.DB.prepare("UPDATE signer_codes SET created_at = '2000-01-01T00:00:00.000Z' WHERE recipient_id = ?").bind(recipient.id).run();
+    expect((await form(s.env, `/s/${link}/code`, { resend: "1" })).location).toBe(`/s/${link}?m=resent`);
+    expect(await verifyLatest()).toBe(`/s/${link}`);
+    expect((await kinds()).filter((k) => k === "viewed")).toHaveLength(1);
     await s.env.DB.prepare("UPDATE signer_codes SET failed_total = 15, expires_at = '2000-01-01T00:00:00.000Z' WHERE recipient_id = ?").bind(recipient.id).run();
     expect(await page(s.env, `/s/${link}`)).not.toContain('id="auto-code"');
   });

@@ -91,7 +91,11 @@ export async function codeDueOnOpen(env: Env, ctx: SignerContext, now = new Date
   return now.getTime() - Date.parse(existing.created_at) >= CODE_RESEND_GAP;
 }
 
-/** Emails a fresh code. Records `viewed` on the first request and `code_sent` every time. */
+/**
+ * Emails a fresh code and records `code_sent`. Not `viewed`: the code page asks for its first code by itself,
+ * and link scanners that run scripts trigger that too, so a code request proves nothing about a person. The
+ * first right code records `viewed` (verifyCode).
+ */
 export async function requestCode(env: Env, ctx: SignerContext, facts: RequestFacts, now = new Date()): Promise<void> {
   assertOpen(ctx);
   await assertNotLockedOut(env.DB, ctx.row.id);
@@ -107,11 +111,6 @@ export async function requestCode(env: Env, ctx: SignerContext, facts: RequestFa
       `INSERT INTO signer_codes (recipient_id, code_hash, expires_at, attempts, session_hash, session_expires_at, created_at) VALUES (?, ?, ?, 0, NULL, NULL, ?)
        ON CONFLICT (recipient_id) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0, created_at = excluded.created_at`,
     ).bind(ctx.row.id, await codeHash(ctx.row.id, code), new Date(now.getTime() + CODE_LIFETIME).toISOString(), at),
-    // The first code request is the first proof the signer opened their link.
-    env.DB.prepare(
-      `INSERT INTO doc_events (id, document_id, recipient_id, kind, email, ip, user_agent, document_sha256, at)
-       SELECT ?, ?, ?, 'viewed', ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM doc_events WHERE recipient_id = ? AND kind = 'viewed')`,
-    ).bind(newId(), ctx.doc.id, ctx.row.id, ctx.row.email, facts.ip, facts.userAgent.slice(0, 300), ctx.doc.original_sha256, at, ctx.row.id),
     docEventStatement(env.DB, { ...event, kind: "code_sent" }),
   ]);
   await emailSignerCode(env, ctx.row.email, code, ctx.doc.title);
@@ -153,6 +152,12 @@ export async function verifyCode(env: Env, ctx: SignerContext, code: string, fac
       new Date(now.getTime() + SESSION_LIFETIME).toISOString(),
       ctx.row.id,
     ),
+    // The first right code is the first proof a person opened the link (a scanner can ask for a code, but it
+    // can't read the email): that is when the document counts as viewed, once per recipient.
+    env.DB.prepare(
+      `INSERT INTO doc_events (id, document_id, recipient_id, kind, email, ip, user_agent, document_sha256, at)
+       SELECT ?, ?, ?, 'viewed', ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM doc_events WHERE recipient_id = ? AND kind = 'viewed')`,
+    ).bind(newId(), ctx.doc.id, ctx.row.id, ctx.row.email, facts.ip, facts.userAgent.slice(0, 300), ctx.doc.original_sha256 ?? "", at, ctx.row.id),
     docEventStatement(env.DB, { documentId: ctx.doc.id, recipientId: ctx.row.id, kind: "code_verified", email: ctx.row.email, ip: facts.ip, userAgent: facts.userAgent, documentSha256: ctx.doc.original_sha256, at }),
   ]);
   return session;
