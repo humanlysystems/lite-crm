@@ -205,3 +205,64 @@ describe("the Approvals list", () => {
     expect(doneIds).not.toContain("hidden-doc-0");
   });
 });
+
+/** Copies of a waiting item that wait at step 1 for `firstApprover` and only then at step 2 for `laterApprover`. */
+async function cloneWaitingOnLaterStep(env: Env, table: "invoices" | "documents", templateId: string, count: number, firstApprover: string, laterApprover: string, at: string) {
+  const { results: columns } = await env.DB.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>();
+  const copied = columns.map((col) => col.name).filter((name) => !["id", "updated_at", "sent_at"].includes(name));
+  const timeColumns = table === "invoices" ? ["updated_at"] : ["updated_at", "sent_at"];
+  const subjectType = table === "invoices" ? "invoice" : "document";
+  const statements: D1PreparedStatement[] = [];
+  for (let n = 0; n < count; n++) {
+    const id = `${subjectType}-old-${crypto.randomUUID()}`;
+    statements.push(
+      env.DB.prepare(`INSERT INTO ${table} (id, ${timeColumns.join(", ")}, ${copied.join(", ")}) SELECT ?, ${timeColumns.map(() => "?").join(", ")}, ${copied.join(", ")} FROM ${table} WHERE id = ?`).bind(
+        id,
+        ...timeColumns.map(() => at),
+        templateId,
+      ),
+      env.DB.prepare("INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, created_at) VALUES (?, ?, ?, 1, 'approve', ?, ?)").bind(crypto.randomUUID(), subjectType, id, firstApprover, at),
+      env.DB.prepare("INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, created_at) VALUES (?, ?, ?, 2, 'approve', ?, ?)").bind(crypto.randomUUID(), subjectType, id, laterApprover, at),
+    );
+  }
+  await env.DB.batch(statements);
+}
+
+describe("the Approvals list with more items than it lists", () => {
+  // Storage is shared across this file: the bulk copies would crowd the next test's list, so they go after each.
+  afterEach(async () => {
+    const { env } = await sessionAs("viewer");
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM route_recipients WHERE subject_id LIKE 'invoice-old-%' OR subject_id LIKE 'document-old-%'"),
+      env.DB.prepare("DELETE FROM invoices WHERE id LIKE 'invoice-old-%'"),
+      env.DB.prepare("DELETE FROM documents WHERE id LIKE 'document-old-%'"),
+    ]);
+  });
+
+  it("a limited rep still sees a newer item waiting for them behind 200+ older ones where they're on a later step", async () => {
+    const rep = await sessionAs("sales", { name: "Lara Later" });
+    await approverOfBoth(rep.env, rep.user.id);
+    const otherRep = await seedUser(rep.env, { role: "sales", name: "Olga Other" });
+    const manager = await seedUser(rep.env, { role: "manager", name: "Max Manager" });
+    await approverOfBoth(rep.env, manager.id);
+    const older = "2001-01-01T00:00:00.000Z";
+
+    // Old items on the other rep's records: step 1 waits for the manager, the rep only comes at step 2.
+    const invoiceTemplate = await waitingInvoice(rep, otherRep.id, manager.id);
+    const documentTemplate = await waitingDocument(rep.env, otherRep.id, manager.id, manager.id);
+    await cloneWaitingOnLaterStep(rep.env, "invoices", invoiceTemplate, 201, manager.id, rep.user.id, older);
+    await cloneWaitingOnLaterStep(rep.env, "documents", documentTemplate, 201, manager.id, rep.user.id, older);
+    // The newer items, also on the other rep's records, wait for the rep right now.
+    const newerInvoice = await waitingInvoice(rep, otherRep.id, rep.user.id);
+    const newerDocument = await waitingDocument(rep.env, otherRep.id, rep.user.id, manager.id);
+
+    await ownRecordsOnly(rep.env, true);
+    const list = (await json<ApprovalList>(rep.env, rep.cookie, "GET", "/api/approvals")).body;
+    expect(list.mine.map((i) => i.id)).toContain(newerInvoice);
+    expect(list.documents.mine.map((i) => i.id)).toContain(newerDocument);
+    // The old ones aren't the rep's yet and their records are hidden: neither list shows them.
+    expect([...list.mine, ...list.others].some((i) => i.id.startsWith("invoice-old-"))).toBe(false);
+    expect([...list.documents.mine, ...list.documents.others].some((i) => i.id.startsWith("document-old-"))).toBe(false);
+  });
+
+});

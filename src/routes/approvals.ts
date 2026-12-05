@@ -138,7 +138,7 @@ async function waitingInvoices(db: D1Database, approver: Approver) {
   for (const row of results) {
     const fullRoute = routes.get(row.id) ?? [];
     const isMine = actionableRowIn(row, fullRoute, approver.id, approver.canApproveInvoices) !== null;
-    // The SQL let through anything with a waiting row I might act on; only the current step's is actually mine.
+    // The SQL let through my current-step rows; code adds the checks it leaves out (not my own submission).
     if (!isMine && !canSee(approver.scope, row.deal_owner_id)) continue;
     const route = fullRoute.filter((r: RouteRow) => r.status !== "cancelled");
     const latestRound = route.reduce((max, r) => (r.created_at > max ? r.created_at : max), "");
@@ -168,8 +168,7 @@ async function waitingDocuments(db: D1Database, approver: Approver) {
     .prepare(
       `SELECT d.*, u.name AS sender_name, u.email AS sender_email, ${SUBJECT_NAME_SQL} AS subject_name, ${SUBJECT_OWNER_SQL} AS subject_owner_id
          FROM documents d LEFT JOIN users u ON u.id = d.sender_id
-        WHERE d.status IN ('sent', 'partially_signed') AND EXISTS (
-              SELECT 1 FROM route_recipients r WHERE r.subject_type = 'document' AND r.subject_id = d.id AND r.role = 'approve' AND r.status = 'waiting')${scoped.sql}
+        WHERE d.status IN ('sent', 'partially_signed') AND ${approvalIsOpen("document", "d.id")}${scoped.sql}
         ORDER BY d.sent_at LIMIT ${LIST_LIMIT}`,
     )
     .bind(...scoped.binds)
@@ -179,7 +178,8 @@ async function waitingDocuments(db: D1Database, approver: Approver) {
   for (const row of results) {
     const route = routes.get(row.id) ?? [];
     const open = openRows(route);
-    if (!open.some((r) => r.role === "approve")) continue; // an approve row in a later step: not waiting yet
+    // The SQL already kept only documents whose open step is an approval; this guards a route changed in between.
+    if (!open.some((r) => r.role === "approve")) continue;
     const isMine = actionableApprovalIn(row, route, approver.id, approver.canApproveDocuments) !== null;
     if (!isMine && !canSee(approver.scope, row.subject_owner_id)) continue;
     const acting = route.filter((r: DocRouteSummaryRow) => r.role !== "copy");
@@ -194,13 +194,34 @@ async function waitingDocuments(db: D1Database, approver: Approver) {
 }
 
 /**
- * SQL: the item has a waiting approve row naming the approver (`?1`) or anyone. A superset of "mine"
- * (actionableRowIn / actionableApprovalIn also need it to be the current step), so the Team list's owner scope
- * can be applied in SQL without dropping anything waiting for me; the code then decides what is mine.
+ * SQL: the item's current step (see currentStepSql) has a waiting approve row naming the approver (`?1`) or
+ * anyone. This is actionableRowIn / actionableApprovalIn's step-and-person test (the sender and approver-flag
+ * checks stay in code), applied before LIMIT: a looser "any waiting approve row" also matched items where the
+ * approver sits on a later step, and enough of those, older than everything else, filled the LIMIT and were then
+ * dropped in code, hiding newer items that really were waiting for this person.
  */
 function waitingApproveRowFor(subjectType: "invoice" | "document", idColumn: string): string {
   return `EXISTS (SELECT 1 FROM route_recipients mine WHERE mine.subject_type = '${subjectType}' AND mine.subject_id = ${idColumn}
-      AND mine.role = 'approve' AND mine.status = 'waiting' AND (mine.user_id = ?1 OR mine.user_id IS NULL))`;
+      AND mine.role = 'approve' AND mine.status = 'waiting' AND (mine.user_id = ?1 OR mine.user_id IS NULL)
+      AND mine.step = ${currentStepSql(subjectType, idColumn)})`;
+}
+
+/**
+ * SQL: the item has a waiting approve row in its current step, so its open step is an approval rather than a
+ * signature. Applied before LIMIT for the same reason as waitingApproveRowFor.
+ */
+function approvalIsOpen(subjectType: "invoice" | "document", idColumn: string): string {
+  return `EXISTS (SELECT 1 FROM route_recipients open_approve WHERE open_approve.subject_type = '${subjectType}' AND open_approve.subject_id = ${idColumn}
+      AND open_approve.role = 'approve' AND open_approve.status = 'waiting' AND open_approve.step = ${currentStepSql(subjectType, idColumn)})`;
+}
+
+/**
+ * SQL: the item's current step, as routing/engine.ts currentStep works it out: the lowest step with a waiting
+ * approve or sign row (copy rows never act). NULL when nobody is left, which matches no step.
+ */
+function currentStepSql(subjectType: "invoice" | "document", idColumn: string): string {
+  return `(SELECT MIN(cur.step) FROM route_recipients cur WHERE cur.subject_type = '${subjectType}' AND cur.subject_id = ${idColumn}
+      AND cur.role != 'copy' AND cur.status = 'waiting')`;
 }
 
 /** The owner of the record a document is about (documents.subject_type: lead, contact or deal). */
