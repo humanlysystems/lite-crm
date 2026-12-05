@@ -2,7 +2,7 @@ import { notFound } from "../crm/common";
 import { getBusinessProfile } from "../invoices/billing-settings";
 import { formatAmount } from "../invoices/render";
 import { getTimeZone } from "../settings-repo";
-import type { RouteRole, RouteStatus } from "../routing/engine";
+import { type RouteRole, type RouteStatus, openRows } from "../routing/engine";
 import type { MergeValues } from "./merge";
 import { remainingPlaceholders } from "./merge";
 
@@ -217,18 +217,33 @@ export function parseRouteDraft(raw: string): RouteDraftRow[] {
   return JSON.parse(raw || "[]") as RouteDraftRow[];
 }
 
-/** The document as the app API shows it. */
-export function documentJson(row: DocumentRow, extra: { subjectName?: string; senderName?: string | null } = {}) {
+/**
+ * Where a live document is: an approve row is open ("Waiting for approval") or a sign row is ("Signing").
+ * Null for anything not out for signing. The status column alone can't tell the two apart.
+ */
+export type DocumentPhase = "approval" | "signing" | null;
+
+export function documentPhase(status: DocumentStatus, route: readonly DocRouteRow[]): DocumentPhase {
+  if (status !== "sent" && status !== "partially_signed") return null;
+  return openRows(route).some((r) => r.role === "approve") ? "approval" : "signing";
+}
+
+/**
+ * The document as the app API shows it. `missing` defaults to every {{…}} in the text; the detail endpoint
+ * passes the narrower list the record can't fill (a draft keeps its fields until Send fills them).
+ */
+export function documentJson(row: DocumentRow, extra: { subjectName?: string; senderName?: string | null; phase?: DocumentPhase; missing?: string[] } = {}) {
   return {
     id: row.id,
     title: row.title,
     typeLabel: row.type_label,
     status: row.status,
+    phase: extra.phase ?? null,
     subject: { type: row.subject_type, id: row.subject_id, name: extra.subjectName ?? null },
     body: row.body_markdown,
     route: parseRouteDraft(row.route_draft),
     options: parseOptions(row.options),
-    missing: row.status === "draft" ? remainingPlaceholders(row.body_markdown) : [],
+    missing: row.status === "draft" ? (extra.missing ?? remainingPlaceholders(row.body_markdown)) : [],
     originalSha256: row.original_sha256,
     finalSha256: row.final_sha256,
     hasPdf: row.final_key !== null || row.original_key !== null,

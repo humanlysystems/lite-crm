@@ -1,19 +1,37 @@
 import { type Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { documentView } from "../documents/flow";
-import { DOCUMENT_CSS, MAX_SIGNATURE_IMAGE_LENGTH } from "../documents/render";
-import { renderMarkdown } from "../legal/markdown";
-import { decline, hasSession, requestCode, sign, type SignerContext, signerForToken, verifyCode } from "../documents/signer";
+import { DOCUMENT_CSS, MAX_SIGNATURE_IMAGE_LENGTH, paperBodyHtml } from "../documents/render";
+import { loadDocRoute } from "../documents/repo";
+import { codeDueOnOpen, decline, hasSession, requestCode, sign, type SignerContext, signerForToken, verifyCode } from "../documents/signer";
+import { getBusinessProfile } from "../invoices/billing-settings";
+import { dataUrl } from "../invoices/images";
 import { escapeHtml as e } from "../invoices/render";
 import { readFormCapped } from "../lib/body";
 import { randomToken } from "../lib/crypto";
 import { AppError } from "../lib/errors";
 import { clientIp } from "../lib/rate-limit";
+import { openRows } from "../routing/engine";
+import { getTimeZone } from "../settings-repo";
 import type { AppEnv } from "../types";
+import {
+  CODE_SCRIPT,
+  SIGN_PAGE_CSS,
+  SIGN_SCRIPT,
+  type SignerFacts,
+  codeGate,
+  declinedPanel,
+  gate,
+  messageHtml,
+  signShell,
+  signView,
+  signedPanel,
+  stepLabel,
+} from "./signing-pages";
 
 // The signer's pages at /s/:token and the public /verify page (design §8). Worker-rendered HTML and plain
-// forms (POST, then 303 back), no app bundle and no session of ours. The only script is the optional signature
-// pad and the /verify file hasher, both allowed by a per-response nonce.
+// forms (POST, then 303 back), no app bundle and no session of ours. Scripts (digit boxes, the signature pad,
+// the /verify file hasher) are allowed by a per-response nonce. The signer pages' markup is in signing-pages.ts.
 
 /** The token is a hex HMAC (src/documents/emails.ts). Anything else is a 404 before D1 is touched. */
 const TOKEN = "/:token{[a-f0-9]{64}}";
@@ -23,6 +41,7 @@ const SESSION_COOKIE = "sign_session";
 /** Fixed messages the pages show after a redirect. Only the key travels in the URL. */
 const MESSAGES: Record<string, string> = {
   sent: "We emailed you a code. It works for 10 minutes.",
+  resent: "We sent a new code. It works for 10 minutes.",
   code_recently_sent: "We sent a code less than a minute ago. Check your inbox, or ask again in a minute.",
   wrong_code: "That code isn't right. Check the latest email and try again.",
   code_expired: "That code has expired or been tried too many times. Ask for a new one.",
@@ -34,6 +53,10 @@ const MESSAGES: Record<string, string> = {
   reason_needed: "Say why you're declining, so the sender knows what to change.",
   limited: "Too many tries. Wait a minute and try again.",
 };
+
+/** Keys that confirm rather than warn. "sent" shows nothing: the gate's own text says a code was sent. */
+const STATUS_KEYS = new Set(["resent"]);
+const SILENT_KEYS = new Set(["sent"]);
 
 function headers(nonce: string) {
   return {
@@ -48,17 +71,15 @@ function headers(nonce: string) {
   };
 }
 
+/** The /verify page keeps its own plain look; only the signer's pages follow the app mock. */
 const PAGE_CSS = `.panel{max-width:760px;margin:0 auto;padding:24px 52px 48px;font:14px/1.55 "IBM Plex Sans",system-ui,sans-serif;color:#0E1726}
 .panel h2{font-size:16px;font-weight:600;margin:0 0 8px}.panel p{margin:0 0 12px}
 .box{border:1px solid #E3E6EB;border-radius:10px;padding:18px 20px;margin:16px 0;background:#FAFBFC}
 label{display:block;font-weight:500;margin:12px 0 4px}input[type=text],input[inputmode],textarea{width:100%;font:inherit;padding:8px 10px;border:1px solid #CDD2DA;border-radius:8px;background:#fff}
-.check{display:flex;gap:8px;align-items:flex-start;font-weight:400}.check input{margin-top:4px}
 button{font:inherit;font-weight:500;height:36px;padding:0 16px;border-radius:8px;border:1px solid #CDD2DA;background:#fff;color:#0E1726;cursor:pointer}
 button.primary{background:#2F86FF;border-color:#2F86FF;color:#fff}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}
 .msg{padding:10px 12px;border-radius:8px;background:#EEF5FF;color:#123}.msg.err{background:#FDECEC;color:#7A1C1C}
-canvas{display:block;width:100%;max-width:420px;height:140px;border:1px dashed #CDD2DA;border-radius:8px;background:#fff;touch-action:none}
-details summary{cursor:pointer;color:#5B6577}.hash{font-family:ui-monospace,Menlo,monospace;font-size:12px;word-break:break-all}
-@media (max-width:600px){.panel,.doc{padding-left:20px;padding-right:20px}}`;
+@media (max-width:600px){.panel{padding-left:20px;padding-right:20px}}`;
 
 function page(title: string, nonce: string, inner: string, script = ""): Response {
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${e(title)}</title>
@@ -66,55 +87,79 @@ function page(title: string, nonce: string, inner: string, script = ""): Respons
   return new Response(html, { headers: headers(nonce) });
 }
 
-/** "j***@example.com": enough to recognise your own address, not enough to harvest one. */
-const maskEmail = (email: string) => email.replace(/^(.)[^@]*(@.*)$/, "$1***$2");
-
-const messageBlock = (key: string | undefined, kind: "ok" | "err") => (key && MESSAGES[key] ? `<p class="msg${kind === "err" ? " err" : ""}" role="${kind === "err" ? "alert" : "status"}">${e(MESSAGES[key]!)}</p>` : "");
-
-/** The signature pad: draws with pointer events and writes a PNG data URL into the hidden field on submit. */
-const PAD_SCRIPT = `(()=>{const c=document.getElementById("pad"),f=document.getElementById("sig"),x=c.getContext("2d");let drawn=false,down=false;
-const fit=()=>{const r=c.getBoundingClientRect();c.width=r.width*2;c.height=r.height*2;x.scale(2,2);x.lineWidth=2;x.lineCap="round";x.strokeStyle="#0E1726"};fit();
-const at=v=>{const r=c.getBoundingClientRect();return[v.clientX-r.left,v.clientY-r.top]};
-c.addEventListener("pointerdown",v=>{down=true;c.setPointerCapture(v.pointerId);x.beginPath();x.moveTo(...at(v))});
-c.addEventListener("pointermove",v=>{if(!down)return;x.lineTo(...at(v));x.stroke();drawn=true});
-c.addEventListener("pointerup",()=>{down=false});
-document.getElementById("clear").addEventListener("click",()=>{x.clearRect(0,0,c.width,c.height);drawn=false});
-document.getElementById("sign-form").addEventListener("submit",()=>{f.value=drawn?c.toDataURL("image/png"):""});})();`;
-
-function codePage(ctx: SignerContext, token: string, nonce: string, msg: string | undefined): Response {
-  const err = msg && msg !== "sent";
-  return page(
-    ctx.doc.title,
-    nonce,
-    `<main class="panel"><h2>${e(ctx.doc.title)}</h2>
-<p>To read and sign this document, enter the code we email to ${e(maskEmail(ctx.row.email))}. A forwarded link alone can't open it.</p>
-${messageBlock(msg, err ? "err" : "ok")}
-<form method="post" action="/s/${token}/code" class="row"><button type="submit"${msg === "sent" ? "" : ' class="primary"'}>Email me a code</button></form>
-<form method="post" action="/s/${token}/verify" class="box"><label for="code">Code</label><input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required>
-<div class="row"><button class="primary" type="submit">Open the document</button></div></form></main>`,
-  );
+/** A signer page: the app's look (fonts, tokens, mock pieces), no app bundle. */
+function signerPage(title: string, nonce: string, inner: string, script = ""): Response {
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${e(title)}</title>
+<style>${SIGN_PAGE_CSS}</style></head><body>${inner}${script ? `<script nonce="${nonce}">${script}</script>` : ""}</body></html>`;
+  return new Response(html, { headers: headers(nonce) });
 }
 
-async function signPage(c: Context<AppEnv>, ctx: SignerContext, token: string, nonce: string, msg: string | undefined): Promise<Response> {
-  const view = await documentView(c.env, ctx.doc);
-  return page(
-    ctx.doc.title,
-    nonce,
-    `<main class="doc"><header class="doc-head"><h1>${e(view.title)}</h1><div class="from">${e(view.companyName)}${view.typeLabel ? `<br>${e(view.typeLabel)}` : ""}</div></header>
-<article class="body">${renderMarkdown(view.bodyMarkdown)}</article></main>
-<section class="panel"><p class="muted">Document SHA-256: <span class="hash">${e(ctx.doc.original_sha256 ?? "")}</span></p>
-${messageBlock(msg, "err")}
-<form id="sign-form" method="post" action="/s/${token}/sign" class="box"><h2>Sign</h2>
-<label for="name">Your full name</label><input type="text" id="name" name="typedName" autocomplete="name" maxlength="120" required value="${e(ctx.row.name)}">
-<label>Draw your signature (optional)</label><canvas id="pad" aria-label="Signature pad"></canvas><input type="hidden" id="sig" name="signatureImage">
-<div class="row"><button type="button" id="clear">Clear drawing</button></div>
-<label class="check"><input type="checkbox" name="consent" value="1" required> I agree to sign this document electronically, and that my typed name is my signature.</label>
-<div class="row"><button class="primary" type="submit">Sign</button></div></form>
-<details><summary>Decline to sign</summary><form method="post" action="/s/${token}/decline" class="box"><label for="reason">Why are you declining?</label>
-<textarea id="reason" name="reason" rows="3" maxlength="1000" required></textarea><div class="row"><button type="submit">Decline</button></div></form></details>
-<p class="muted">This is a simple electronic signature. Each step is recorded with the time, your IP address and browser, and the document's hash.</p></section>`,
-    PAD_SCRIPT,
-  );
+/**
+ * "j***@example.com": enough to recognise your own address, not enough to harvest one.
+ * Mock departure: the mock prints the full address; the owner chose to keep it masked, since anyone holding a
+ * forwarded link would otherwise learn it.
+ */
+const maskEmail = (email: string) => email.replace(/^(.)[^@]*(@.*)$/, "$1***$2");
+
+function messageFor(key: string | undefined): string {
+  if (!key || !MESSAGES[key] || SILENT_KEYS.has(key)) return "";
+  return messageHtml(MESSAGES[key], STATUS_KEYS.has(key) ? "ok" : "err");
+}
+
+/** Only image types the upload accepts become a data URL; anything else is left out. */
+const ICON_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+
+async function businessIcon(env: Env, iconKey: string | null): Promise<string | null> {
+  const object = iconKey ? await env.FILES.get(iconKey) : null;
+  const type = object?.httpMetadata?.contentType ?? "image/png";
+  return object && ICON_TYPES.has(type) ? dataUrl(type, await object.arrayBuffer()) : null;
+}
+
+/** Who is asking and where the route stands, for the bar and the copy on every signer page. */
+async function signerFacts(env: Env, ctx: SignerContext): Promise<SignerFacts> {
+  const [view, profile, sender, route, timeZone] = await Promise.all([
+    documentView(env, ctx.doc),
+    getBusinessProfile(env.DB),
+    ctx.doc.sender_id ? env.DB.prepare("SELECT name, email FROM users WHERE id = ?").bind(ctx.doc.sender_id).first<{ name: string; email: string }>() : null,
+    loadDocRoute(env.DB, ctx.doc.id),
+    getTimeZone(env.DB),
+  ]);
+  return {
+    companyName: view.companyName,
+    senderName: sender ? sender.name || sender.email : null,
+    iconDataUrl: await businessIcon(env, profile.iconKey),
+    route,
+    timeZone,
+  };
+}
+
+/** Signed, declined, or a link that can't be used now: a short page in the gate's column. */
+function finishedPage(ctx: SignerContext, facts: SignerFacts, nonce: string): Response {
+  const step = stepLabel(facts.route, ctx.row);
+  if (ctx.row.status === "signed") return signerPage(ctx.doc.title, nonce, signShell(facts, step, signedPanel(ctx.doc, ctx.row, facts, openRows(facts.route))));
+  if (ctx.row.status === "declined") return signerPage(ctx.doc.title, nonce, signShell(facts, step, declinedPanel(facts)));
+  return signerPage(ctx.doc.title, nonce, signShell(facts, step, gate(ctx.doc.title, `<p>${e(ctx.blocked ?? "")}</p>`)));
+}
+
+async function codePage(c: Context<AppEnv>, ctx: SignerContext, facts: SignerFacts, nonce: string, msg: string | undefined): Promise<Response> {
+  // Only a fresh open sends a code by itself: after any redirect (sent, an error) the URL carries ?m=, so a
+  // failed or refused send can never loop, and a reload while a code is live sends nothing.
+  const autoSend = msg === undefined && (await codeDueOnOpen(c.env, ctx));
+  const inner = codeGate(ctx.doc, maskEmail(ctx.row.email), c.req.param("token")!, facts, messageFor(msg), autoSend);
+  return signerPage(ctx.doc.title, nonce, signShell(facts, stepLabel(facts.route, ctx.row), inner), CODE_SCRIPT);
+}
+
+function signPage(c: Context<AppEnv>, ctx: SignerContext, facts: SignerFacts, nonce: string, msg: string | undefined): Response {
+  const inner = signView({
+    doc: ctx.doc,
+    row: ctx.row,
+    token: c.req.param("token")!,
+    bodyHtml: paperBodyHtml(ctx.doc.title, ctx.doc.body_markdown, null),
+    facts,
+    message: msg === "reason_needed" ? "" : messageFor(msg),
+    declineMessage: msg === "reason_needed" ? messageFor(msg) : "",
+  });
+  return signerPage(ctx.doc.title, nonce, signShell(facts, stepLabel(facts.route, ctx.row), inner), SIGN_SCRIPT);
 }
 
 async function withSigner(c: Context<AppEnv>): Promise<SignerContext | Response> {
@@ -130,8 +175,11 @@ function sameOrigin(c: Context<AppEnv>): boolean {
   return !origin || origin === new URL(c.env.APP_ORIGIN).origin || origin === new URL(c.req.url).origin;
 }
 
-const facts = (c: Context<AppEnv>) => ({ ip: clientIp(c), userAgent: c.req.header("User-Agent") ?? "" });
-const back = (c: Context<AppEnv>, token: string, msg?: string) => c.redirect(`/s/${token}${msg ? `?m=${encodeURIComponent(msg)}` : ""}`, 303);
+const requestFacts = (c: Context<AppEnv>) => ({ ip: clientIp(c), userAgent: c.req.header("User-Agent") ?? "" });
+
+/** Back to the page with a message key. A failed decline reopens its sheet (#decline) so the reason can be fixed. */
+const back = (c: Context<AppEnv>, token: string, msg?: string) =>
+  c.redirect(`/s/${token}${msg ? `?m=${encodeURIComponent(msg)}` : ""}${msg === "reason_needed" ? "#decline" : ""}`, 303);
 
 /** Code, verify, decline and /verify forms carry a few short fields. */
 const SMALL_FORM_BYTES = 16 * 1024;
@@ -160,26 +208,29 @@ async function act(
   }
 }
 
+/** The six digit boxes post d0…d5; a single `code` field (older pages, scripts) still works. */
+const codeFromForm = (form: Record<string, string>) => form.code ?? Array.from({ length: 6 }, (_, i) => form[`d${i}`] ?? "").join("");
+
 export const signingRoutes = new Hono<AppEnv>()
   .get(TOKEN, async (c) => {
     const ctx = await withSigner(c);
     if (ctx instanceof Response) return ctx;
-    const token = c.req.param("token");
     const nonce = randomToken(16);
-    if (ctx.blocked) return page(ctx.doc.title, nonce, `<main class="panel"><h2>${e(ctx.doc.title)}</h2><p>${e(ctx.blocked)}</p></main>`);
+    const facts = await signerFacts(c.env, ctx);
+    if (ctx.blocked) return finishedPage(ctx, facts, nonce);
     const msg = c.req.query("m");
-    if (!(await hasSession(c.env, ctx, getCookie(c, SESSION_COOKIE)))) return codePage(ctx, token, nonce, msg);
-    return signPage(c, ctx, token, nonce, msg);
+    if (!(await hasSession(c.env, ctx, getCookie(c, SESSION_COOKIE)))) return codePage(c, ctx, facts, nonce, msg);
+    return signPage(c, ctx, facts, nonce, msg);
   })
   .post(`${TOKEN}/code`, (c) =>
-    act(c, async (ctx) => {
-      await requestCode(c.env, ctx, facts(c));
-      return "sent";
+    act(c, async (ctx, form) => {
+      await requestCode(c.env, ctx, requestFacts(c));
+      return form.resend === "1" ? "resent" : "sent";
     }),
   )
   .post(`${TOKEN}/verify`, (c) =>
     act(c, async (ctx, form) => {
-      const session = await verifyCode(c.env, ctx, form.code ?? "", facts(c));
+      const session = await verifyCode(c.env, ctx, codeFromForm(form), requestFacts(c));
       const secure = new URL(c.env.APP_ORIGIN).protocol === "https:";
       setCookie(c, SESSION_COOKIE, session, { path: `/s/${c.req.param("token")}`, httpOnly: true, secure, sameSite: "Strict", maxAge: 3600 });
       return undefined;
@@ -187,13 +238,13 @@ export const signingRoutes = new Hono<AppEnv>()
   )
   .post(`${TOKEN}/sign`, (c) =>
     act(c, async (ctx, form) => {
-      await sign(c.env, ctx, getCookie(c, SESSION_COOKIE), { typedName: form.typedName ?? "", consent: form.consent === "1", signatureImage: form.signatureImage ?? "" }, facts(c));
+      await sign(c.env, ctx, getCookie(c, SESSION_COOKIE), { typedName: form.typedName ?? "", consent: form.consent === "1", signatureImage: form.signatureImage ?? "" }, requestFacts(c));
       return undefined;
     }, SIGN_FORM_BYTES),
   )
   .post(`${TOKEN}/decline`, (c) =>
     act(c, async (ctx, form) => {
-      await decline(c.env, ctx, getCookie(c, SESSION_COOKIE), form.reason ?? "", facts(c));
+      await decline(c.env, ctx, getCookie(c, SESSION_COOKIE), form.reason ?? "", requestFacts(c));
       return undefined;
     }),
   );

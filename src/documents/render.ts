@@ -1,6 +1,6 @@
 import { escapeHtml } from "../invoices/render";
 import { renderMarkdown } from "../legal/markdown";
-import { markPlaceholders } from "./merge";
+import { type MergeValues, PLACEHOLDER, isMergeField, markPlaceholders } from "./merge";
 
 // One HTML document per document copy (design §9): the in-app preview, the signer's page and both PDFs use it,
 // so they always match. The body is our Markdown subset (everything escaped first); the only raw values are
@@ -50,9 +50,45 @@ export const isSignatureImage = (value: string) => value.length <= MAX_SIGNATURE
 
 const e = escapeHtml;
 
-const FONT_FACES = [400, 600]
-  .map((w) => `@font-face{font-family:"IBM Plex Sans";font-weight:${w};src:url("/fonts/ibm-plex-sans-latin-${w}-normal.woff2") format("woff2")}`)
-  .join("");
+const plexFaces = (weights: number[]) =>
+  weights.map((w) => `@font-face{font-family:"IBM Plex Sans";font-style:normal;font-weight:${w};font-display:swap;src:url("/fonts/ibm-plex-sans-latin-${w}-normal.woff2") format("woff2")}`).join("");
+
+const FONT_FACES = plexFaces([400, 600]);
+
+/** Every weight the app's own pages load (web/src/fonts.css), for Worker-rendered pages styled like the app. */
+export const APP_FONT_FACES = plexFaces([400, 500, 600, 700]);
+
+// --- The paper: the document as the app and the signer's page show it (mock .paper .doc-body) -----------
+
+/** Private-use characters stand in for fields while the Markdown renders: it passes them through as text. */
+const FIELD_OPEN = "";
+const FIELD_CLOSE = "";
+const FIELD_MARKER = /(\d+)/g;
+
+/**
+ * The renderer starts headings at h2, and the paper's own title is that h2 (the mock's "# Title"), so the
+ * body's headings step down one level: "## Scope" reads as the mock's section heading (h3).
+ */
+const stepHeadingsDown = (html: string) => html.replace(/<(\/?)h([23])>/g, (_, slash: string, level: string) => `<${slash}h${Number(level) + 1}>`);
+
+function fieldMark(name: string, values: MergeValues): string {
+  const value = isMergeField(name) ? values[name]?.replace(/\r?\n/g, " ").trim() : "";
+  return value ? `<mark class="f">${e(value)}</mark>` : `<mark class="f missing">{{${e(name)}}}</mark>`;
+}
+
+/**
+ * The body as HTML for the paper, title first. With `fieldValues` (a draft's preview) every {{field}} shows
+ * what Send will put there, highlighted, and the ones nothing fills show in red. Without it (a sent copy) the
+ * frozen text renders as it is. Everything is escaped as in renderMarkdown; only <mark> wrappers are added.
+ */
+export function paperBodyHtml(title: string, bodyMarkdown: string, fieldValues: MergeValues | null): string {
+  const text = bodyMarkdown.replace(/[]/g, "");
+  const fieldNames: string[] = [];
+  const shielded = fieldValues ? text.replace(PLACEHOLDER, (_, name: string) => `${FIELD_OPEN}${fieldNames.push(name) - 1}${FIELD_CLOSE}`) : text;
+  let html = stepHeadingsDown(renderMarkdown(shielded));
+  if (fieldValues) html = html.replace(FIELD_MARKER, (_, index: string) => fieldMark(fieldNames[Number(index)] ?? "", fieldValues));
+  return `<h2>${e(title)}</h2>${html}`;
+}
 
 export const DOCUMENT_CSS = `:root{color-scheme:light only}
 *{box-sizing:border-box}
