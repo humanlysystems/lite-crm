@@ -51,6 +51,8 @@ h1{font-weight:300;font-size:2.125rem;letter-spacing:.02em;text-align:center}
   // In print the column's tint is a fixed box instead, which the browser repeats on every printed page, so a long
   // invoice's second page has the column too; it fills each page between the PDF's top and bottom margins.
   // (Class names avoid the app's own .side panel, since the draft editor draws this markup inside the app.)
+  // The main column's head stacks: the title, then the dates under it, 8px apart (R:779, 603). The mock's .meta
+  // keeps its justify-content:end there, so the dates stay at the column's right edge, as the mock renders.
   sidebar: `.page{padding:0;display:flex;align-items:stretch;min-height:1018px}
 .sidecol{width:220px;flex:none;background:#F3F5F8;padding:48px 24px 40px;line-height:1.55}
 .sidecol .logo-full{max-width:100%}
@@ -58,7 +60,7 @@ h1{font-weight:300;font-size:2.125rem;letter-spacing:.02em;text-align:center}
 .sidecol .pay{grid-template-columns:1fr;gap:16px;margin-top:22px;padding-top:0;border-top:0}
 .maincol{flex:1;min-width:0;position:relative;padding:48px 36px 40px}
 .maincol .watermark{left:36px}
-.ph{align-items:flex-start}
+.ph{flex-direction:column;align-items:stretch;gap:8px}
 .ph h1{text-align:left}
 @media print{.page{min-height:0}.sidecol{background:none;position:relative}.page::before{content:"";position:fixed;top:0;bottom:0;left:0;width:220px;background:#F3F5F8}}`,
   // The accent on the top edge, the title and the table head.

@@ -91,6 +91,9 @@ describe("the ten paper layouts", () => {
     expect(main).toContain('<div class="watermark">Draft. Not sent yet.</div>');
     expect(main).toContain("<table>");
     expect(main).toContain('<span class="seal-slot">Seal</span>');
+    // R:779: the dates sit under the title in the main column, not beside it.
+    expect(main).toMatch(/<div class="ph"><h1>Invoice<\/h1><div class="meta">/);
+    expect(html).toContain(".ph{flex-direction:column;align-items:stretch;gap:8px}");
     // The customer's own page stacks the column on a phone; the PDF never does.
     expect(html).toMatch(/@media \(max-width:760px\)\{[^}]*\.page\{padding:28px 20px\}[\s\S]*\.page\{flex-direction:column;padding:0;min-height:0\}/);
     expect(renderInvoiceHtml(view("sidebar"), { phoneRules: "never" })).not.toContain("flex-direction:column;padding:0");
