@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, api, msSinceServerContact } from "./lib/api";
+import { ApiError, api, msSinceServerContact, probeSession } from "./lib/api";
 import { errorMessage } from "./lib/errors";
 import { navigate, usePath } from "./lib/router";
 import { listenForPasskeyRequired, listenForSignedOut } from "./lib/session-events";
@@ -38,11 +38,12 @@ export function App() {
   useEffect(() => listenForPasskeyRequired(() => void refresh()), [refresh]);
 
   // The server ends a session after 15 minutes without a request. Without this, an unattended screen would keep
-  // showing CRM data until someone clicks. Once that long has passed, ask the server: a 401 drops to sign-in.
+  // showing CRM data until someone clicks. Once this tab has been idle that long, ask the server with the probe,
+  // which doesn't count as use: GET /api/me would renew the session, and two idle tabs would keep it alive.
   useEffect(() => {
     if (session.state !== "signed_in") return;
     const timer = window.setInterval(() => {
-      if (msSinceServerContact() > SESSION_IDLE_MS) void refresh();
+      if (msSinceServerContact() > SESSION_IDLE_MS) void probeSession();
     }, 30_000);
     return () => window.clearInterval(timer);
   }, [session.state, refresh]);

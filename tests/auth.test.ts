@@ -120,6 +120,21 @@ describe("sessions", () => {
     expect((await call(env, "GET", "/api/me", { cookie })).status).toBe(401);
   });
 
+  it("the idle probe says whether a session is live without renewing it", async () => {
+    const { env, sent } = testEnv();
+    const { id, email } = await seedUser(env);
+    const cookie = await signIn(env, sent, email);
+    const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+    const seen = minutesAgo(10);
+    await env.DB.prepare("UPDATE sessions SET last_seen_at = ? WHERE user_id = ?").bind(seen, id).run();
+    expect((await call(env, "GET", "/api/auth/session", { cookie })).status).toBe(204);
+    const row = await env.DB.prepare("SELECT last_seen_at FROM sessions WHERE user_id = ?").bind(id).first<{ last_seen_at: string }>();
+    expect(row!.last_seen_at).toBe(seen);
+    await env.DB.prepare("UPDATE sessions SET last_seen_at = ? WHERE user_id = ?").bind(minutesAgo(16), id).run();
+    expect((await call(env, "GET", "/api/auth/session", { cookie })).status).toBe(401);
+    expect((await call(env, "GET", "/api/auth/session")).status).toBe(401);
+  });
+
   it("logout ends this session only", async () => {
     const { env, sent } = testEnv();
     const { email } = await seedUser(env);

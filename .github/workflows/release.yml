@@ -11,9 +11,12 @@ on:
 permissions:
   contents: read
 
-# Two tags pushed together must not race over which release is "latest".
+# One run per tag: a re-push of the same tag waits for the first. Not one group for all releases: GitHub keeps
+# only the newest pending run in a group and cancels the others, so a third tag pushed during a release would
+# never publish. Runs of different tags can't race over "latest" either, because each decides it from the tags
+# on master, not from which releases exist yet.
 concurrency:
-  group: release
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -50,14 +53,18 @@ jobs:
           grep -qxF "\$PinnedVersion = '$GITHUB_REF_NAME'" dist-installers/install.ps1
 
       # A prerelease (v1.3.0-rc.1) is published as one and never becomes "latest". A stable tag becomes latest
-      # only if it is the highest stable version, so tagging an old commit (a backport) can't roll installs back.
+      # only if it is the highest stable version on master, so tagging an old commit (a backport) can't roll
+      # installs back, and a stray tag off master (refused above, never released) can't hold latest back.
+      # `|| true`: with no stable tag yet, grep matches nothing, and under pipefail that would end the step.
       - name: Publish the release with the installers attached
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           flags=(--verify-tag --generate-notes --title "Lite CRM $GITHUB_REF_NAME")
-          highest="$(git tag -l 'v*.*.*' --sort=-v:refname | grep -v -- '-' | head -n 1)"
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease --latest=false)
-          elif [[ "$GITHUB_REF_NAME" != "$highest" ]]; then flags+=(--latest=false)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            flags+=(--prerelease --latest=false)
+          else
+            highest="$(git tag -l 'v*.*.*' --merged origin/master --sort=-v:refname | { grep -v -- '-' || true; } | head -n 1)"
+            if [[ "$GITHUB_REF_NAME" == "$highest" ]]; then flags+=(--latest); else flags+=(--latest=false); fi
           fi
           gh release create "$GITHUB_REF_NAME" dist-installers/install.sh dist-installers/install.ps1 "${flags[@]}"

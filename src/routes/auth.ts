@@ -7,6 +7,7 @@ import { requireUser } from "../auth/require-user";
 import {
   clearSessionCookie,
   createSession,
+  readSession,
   readSessionCookie,
   revokeAllSessionsStatement,
   revokeSessionStatement,
@@ -83,6 +84,15 @@ export const authRoutes = new Hono<AppEnv>()
     const raw = readSessionCookie(c);
     if (raw) await revokeSessionStatement(c.env.DB, await sha256Hex(raw)).run();
     clearSessionCookie(c);
+    return c.body(null, 204);
+  })
+
+  // The idle-screen probe (web/src/App.tsx): says whether the session is still live without renewing it, so an
+  // open tab nobody touches can't keep the session past its 15 idle minutes. 204 live, 401 not.
+  .get("/session", async (c) => {
+    const raw = readSessionCookie(c);
+    const live = raw ? await readSession(c.env.DB, raw, { touch: false }) : null;
+    if (!live) throw new AppError(401, "signed_out", "Sign in to continue.");
     return c.body(null, 204);
   })
 

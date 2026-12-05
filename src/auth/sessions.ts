@@ -32,8 +32,12 @@ export interface LiveSession {
   mustAddPasskey: boolean;
 }
 
-/** Returns the user for a live session, or null. A session dies when revoked, idle, past its absolute limit, or its user is inactive. */
-export async function readSession(db: D1Database, raw: string): Promise<LiveSession | null> {
+/**
+ * Returns the user for a live session, or null. A session dies when revoked, idle, past its absolute limit, or
+ * its user is inactive. Reading counts as use (renews the idle clock) unless touch is false: the idle-screen
+ * probe must not keep a session alive, or two idle tabs would renew it for each other forever.
+ */
+export async function readSession(db: D1Database, raw: string, opts: { touch?: boolean } = {}): Promise<LiveSession | null> {
   const hash = await sha256Hex(raw);
   const now = new Date();
   const row = await db
@@ -51,7 +55,7 @@ export async function readSession(db: D1Database, raw: string): Promise<LiveSess
     .bind(REQUIRE_PASSKEY_ADMINS_KEY, REQUIRE_PASSKEY_EVERYONE_KEY, hash, iso(now), iso(addMs(now, -ABSOLUTE_LIMIT_MS)), iso(addMs(now, -IDLE_LIMIT_MS)))
     .first<SessionUser & { session_created_at: string; passkey_count: number; require_admins: string | null; require_everyone: string | null }>();
   if (!row) return null;
-  await db.prepare("UPDATE sessions SET last_seen_at = ? WHERE id_hash = ?").bind(iso(now), hash).run();
+  if (opts.touch !== false) await db.prepare("UPDATE sessions SET last_seen_at = ? WHERE id_hash = ?").bind(iso(now), hash).run();
   const { session_created_at: createdAt, passkey_count, require_admins, require_everyone, ...user } = row;
   const mustAddPasskey = passkey_count === 0 && passkeyRequiredFor(passkeyPolicyFrom(require_admins, require_everyone), user.role);
   return { user, hash, createdAt, mustAddPasskey };
