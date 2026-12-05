@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../../components/Icon";
-import { SaveStatus, type SaveTracker, useSaveState } from "../../components/SaveStatus";
+import { SaveStatus, type SaveTracker, type useSaveState } from "../../components/SaveStatus";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { type Stage, loadStages } from "../../lib/deals";
@@ -130,9 +130,14 @@ interface DraftDocumentProps {
   me: Me;
   detail: DocumentDetail;
   onChange: (next: DocumentDetail) => void;
+  /**
+   * The page's Saving…/Saved. Owned by DocumentPage, not this editor: a template switch remounts the editor, and
+   * the switch's own Saved must still show once the new draft is on screen.
+   */
+  saveState: ReturnType<typeof useSaveState>;
 }
 
-export function DraftDocument({ me, detail, onChange }: DraftDocumentProps) {
+export function DraftDocument({ me, detail, onChange, saveState }: DraftDocumentProps) {
   const doc = detail.document;
   const subjectWord = SUBJECT_WORD[doc.subject.type];
   const people = usePeople();
@@ -146,7 +151,6 @@ export function DraftDocument({ me, detail, onChange }: DraftDocumentProps) {
   const [stages, setStages] = useState<Stage[]>([]);
   // The stage shown in "Move the deal to" while the box is unticked, so ticking it uses what's shown.
   const [stagePick, setStagePick] = useState<string>("");
-  const saveState = useSaveState();
   const autosave = useDraftAutosave(detail, fields, onChange, setError, saveState.track);
   const editsTemplates = hasAnyRole(me.user, "admin", "manager");
 
@@ -178,7 +182,8 @@ export function DraftDocument({ me, detail, onChange }: DraftDocumentProps) {
   const switchTemplate = (templateId: string) =>
     run(async () => {
       await autosave.flush();
-      onChange(await api<DocumentDetail>("POST", `/api/documents/${doc.id}/template`, { version: autosave.version.current, templateId }));
+      // A saved change like any other draft edit: Saving… then Saved in the toolbar.
+      onChange(await saveState.track(api<DocumentDetail>("POST", `/api/documents/${doc.id}/template`, { version: autosave.version.current, templateId })));
     });
   const send = () =>
     run(async () => {
