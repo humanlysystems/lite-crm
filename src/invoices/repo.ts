@@ -4,7 +4,7 @@ import { type BusinessProfile, getBusinessProfile, sellerName } from "./billing-
 import { dataUrl } from "./images";
 import type { BankAccountBlock, InvoiceView, PartyBlock } from "./render";
 import { type TemplateLayout, type TemplateOptions, parseTemplateOptions } from "./templates";
-import { type LineAmounts, type TaxAmount, type TaxRateRef, invoiceTotals, lineAmounts } from "./totals";
+import { type LineAmounts, type TaxAmount, type TaxPart, type TaxRateRef, invoiceTotals, lineAmounts } from "./totals";
 
 export type InvoiceStatus = "draft" | "awaiting_approval" | "sent" | "paid" | "void";
 
@@ -107,15 +107,20 @@ export async function loadLines(db: D1Database, invoiceId: string): Promise<Line
   return results;
 }
 
+/** The stored `tax_rates.parts` JSON; null when the rate has no parts of its own (see taxPartsOf). */
+export function parseTaxParts(raw: string | null): TaxPart[] | null {
+  return raw === null ? null : (JSON.parse(raw) as TaxPart[]);
+}
+
 /** Live tax rates by id, archived ones included: a draft may still carry a rate archived since. */
 export async function taxRatesById(db: D1Database, ids: string[]): Promise<Map<string, TaxRateRef>> {
   if (ids.length === 0) return new Map();
   const unique = [...new Set(ids)];
   const { results } = await db
-    .prepare(`SELECT id, name, rate_bp FROM tax_rates WHERE id IN (${unique.map(() => "?").join(", ")})`)
+    .prepare(`SELECT id, name, rate_bp, parts FROM tax_rates WHERE id IN (${unique.map(() => "?").join(", ")})`)
     .bind(...unique)
-    .all<{ id: string; name: string; rate_bp: number }>();
-  return new Map(results.map((r) => [r.id, { id: r.id, name: r.name, rateBp: r.rate_bp }]));
+    .all<{ id: string; name: string; rate_bp: number; parts: string | null }>();
+  return new Map(results.map((r) => [r.id, { id: r.id, name: r.name, rateBp: r.rate_bp, parts: parseTaxParts(r.parts) }]));
 }
 
 export interface LineInput {

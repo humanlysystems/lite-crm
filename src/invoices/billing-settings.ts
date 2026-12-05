@@ -74,6 +74,10 @@ export function sellerName(profile: BusinessProfile, companyName: string | null)
 
 export const INVOICE_APPROVAL_KEY = "invoice_approval";
 export const INVOICE_SEAL_KEY = "invoice_seal";
+/** "Print approver name on invoice" (Settings › Invoices › Approval). "1" or "0"; on until turned off. */
+export const PRINT_APPROVER_KEY = "invoice_print_approver";
+/** Whether sent invoices offer Stripe card payment, when the deployer set the Stripe secrets. "1" or "0"; on until turned off. */
+export const STRIPE_ON_KEY = "stripe_on";
 
 export interface InvoiceApproval {
   /** off: never; all: every invoice and credit note; above: when the total is over the currency's threshold. */
@@ -110,3 +114,13 @@ export function needsApproval(rule: InvoiceApproval, invoice: { currency: string
 
 /** Whether the PDF carries the seal: the workspace setting, and the draft's own choice when it's "choose". */
 export const sealApplies = (mode: SealMode, applySeal: number) => mode === "always" || (mode === "choose" && applySeal === 1);
+
+/** Whether a sent invoice prints "Approved by …" (its template must show the approver too). */
+export async function getPrintApproverName(db: D1Database): Promise<boolean> {
+  return (await getSetting(db, PRINT_APPROVER_KEY)) !== "0";
+}
+
+/** The on/off switch for Stripe. Only matters when the Stripe secrets are set (stripeEnabled). */
+export async function getStripeSwitch(db: D1Database): Promise<boolean> {
+  return (await getSetting(db, STRIPE_ON_KEY)) !== "0";
+}

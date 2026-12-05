@@ -16,10 +16,13 @@ export async function createSession(db: D1Database, userId: string): Promise<str
   const raw = randomToken(32);
   const now = new Date();
   const { maxHours } = await getSessionLimits(db);
-  await db
-    .prepare("INSERT INTO sessions (id_hash, user_id, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?)")
-    .bind(await sha256Hex(raw), userId, iso(now), iso(now), iso(addMs(now, maxHours * HOUR)))
-    .run();
+  await db.batch([
+    db
+      .prepare("INSERT INTO sessions (id_hash, user_id, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?)")
+      .bind(await sha256Hex(raw), userId, iso(now), iso(now), iso(addMs(now, maxHours * HOUR))),
+    // Settings › People says "Invited, not signed in yet" until this is set; it is never cleared.
+    db.prepare("UPDATE users SET first_signed_in_at = ? WHERE id = ? AND first_signed_in_at IS NULL").bind(iso(now), userId),
+  ]);
   return raw;
 }
 

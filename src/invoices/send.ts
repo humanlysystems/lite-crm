@@ -4,7 +4,7 @@ import { emitSafely } from "../events";
 import { randomToken, sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
 import { nowIso } from "../lib/time";
-import { COUNTER_KEYS, formatNumber, getBusinessProfile, getCounter, getInvoiceSettings, getSealMode, sealApplies } from "./billing-settings";
+import { COUNTER_KEYS, formatNumber, getBusinessProfile, getCounter, getInvoiceSettings, getPrintApproverName, getSealMode, sealApplies } from "./billing-settings";
 import { renderInvoicePdf } from "./pdf";
 import { formatAmount, formatDate } from "./render";
 import { type InvoiceRow, type InvoiceSnapshot, buildSnapshot, invoiceJson, loadInvoice, loadLines, todayIso } from "./repo";
@@ -66,7 +66,10 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
 
     const sealed = await sealCheck(env, invoice, options.sealUserId ?? actorId);
     const [settings, counter, built] = await Promise.all([getInvoiceSettings(env.DB), getCounter(env.DB, invoice.kind), buildSnapshot(env, invoice)]);
-    const snapshot = { ...built, approvedBy: options.approvedBy ?? null, sealed };
+    // The approver's name is frozen into the snapshot only while "Print approver name on invoice" is on, so
+    // turning the switch later never changes an invoice already sent.
+    const printApprover = await getPrintApproverName(env.DB);
+    const snapshot = { ...built, approvedBy: printApprover ? (options.approvedBy ?? null) : null, sealed };
     const number = formatNumber(invoice.kind === "credit_note" ? settings.creditPrefix : settings.prefix, counter);
     const counterKey = COUNTER_KEYS[invoice.kind];
     const viewToken = randomToken();

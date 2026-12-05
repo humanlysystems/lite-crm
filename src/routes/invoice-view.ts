@@ -2,6 +2,7 @@ import { type Context, Hono } from "hono";
 import { storedPdfResponse } from "../invoices/pdf";
 import { renderInvoiceHtml } from "../invoices/render";
 import { type InvoiceRow, invoiceView, loadLines } from "../invoices/repo";
+import { getStripeSwitch } from "../invoices/billing-settings";
 import { canPayOnline, createCheckoutSession, handleCheckoutCompleted, stripeEnabled, verifyStripeSignature } from "../invoices/stripe";
 import { readTextCapped } from "../lib/body";
 import { sha256Hex } from "../lib/crypto";
@@ -43,7 +44,7 @@ export const invoiceViewRoutes = new Hono<AppEnv>()
     if (invoice === "limited") return c.text("Too many requests. Try again in a minute.", 429);
     if (!invoice) return c.text(GONE, 404, { "X-Robots-Tag": "noindex" });
     const token = c.req.param("token");
-    const payable = canPayOnline(c.env, invoice);
+    const payable = canPayOnline(c.env, invoice, await getStripeSwitch(c.env.DB));
     let html = renderInvoiceHtml(await invoiceView(c.env, invoice, await loadLines(c.env.DB, invoice.id)));
     const bar = actionsBar(token, invoice, payable, c.req.query("paid") === "1");
     if (bar) html = html.replace("</style>", `${ACTIONS_CSS}</style>`).replace("<body>", `<body>${bar}`);
@@ -64,7 +65,7 @@ export const invoiceViewRoutes = new Hono<AppEnv>()
     if (invoice === "limited") return c.text("Too many requests. Try again in a minute.", 429);
     if (!invoice) return c.text(GONE, 404);
     const back = `${c.env.APP_ORIGIN}/i/${c.req.param("token")}`;
-    if (!canPayOnline(c.env, invoice)) return c.redirect(back, 303);
+    if (!canPayOnline(c.env, invoice, await getStripeSwitch(c.env.DB))) return c.redirect(back, 303);
     try {
       return c.redirect(await createCheckoutSession(c.env, invoice, back), 303);
     } catch (error) {
