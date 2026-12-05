@@ -37,6 +37,14 @@ describe("merge fields", () => {
     expect(renderMarkdown(fillMergeFields("{{deal.name}}", { "deal.name": "<script>x</script>" }))).toBe("<p>&lt;script&gt;x&lt;/script&gt;</p>");
   });
 
+  it("a value that looks like a field is text: it doesn't block Send and isn't marked as missing", () => {
+    const filled = fillMergeFields("Client: {{client.company}}.", { "client.company": "{{deal.name}} {x}" });
+    expect(remainingPlaceholders(filled)).toEqual([]);
+    const html = renderMarkdown(filled);
+    expect(markPlaceholders(html)).toBe(html);
+    expect(html).toBe("<p>Client: &#123;&#123;deal.name&#125;&#125; &#123;x&#125;.</p>");
+  });
+
   it("escapeMarkdownValue flattens newlines", () => {
     expect(escapeMarkdownValue("a\nb")).toBe("a b");
   });

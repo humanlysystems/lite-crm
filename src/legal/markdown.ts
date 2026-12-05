@@ -8,7 +8,12 @@ function escapeHtml(value: string): string {
 }
 
 /** Characters a backslash makes literal. Merge values (src/documents/merge.ts) are escaped with these. */
-const ESCAPABLE = /\\([\\*[\]#_`-])/g;
+const ESCAPABLE = /\\([\\*[\]#_`{}-])/g;
+/**
+ * An escaped brace comes back as an HTML entity, not "{": the document preview marks every "{{field}}" left in the
+ * rendered HTML (merge.ts markPlaceholders), and a filled-in value that only looks like one must not be marked.
+ */
+const LITERAL_HTML: Record<string, string> = { "{": "&#123;", "}": "&#125;" };
 const LITERAL = (n: number) => `\u0000${n}\u0000`;
 
 function inline(escaped: string): string {
@@ -19,7 +24,10 @@ function inline(escaped: string): string {
     .replace(/\[([^\]]+)\]\(((?:https:\/\/|mailto:)[^\s)]+)\)/g, '<a href="$2" rel="noopener">$1</a>')
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
-    .replace(/\u0000(\d+)\u0000/g, (_, i: string) => literals[Number(i)]!);
+    .replace(/\u0000(\d+)\u0000/g, (_, i: string) => {
+      const ch = literals[Number(i)]!;
+      return LITERAL_HTML[ch] ?? ch;
+    });
 }
 
 export function renderMarkdown(source: string): string {
