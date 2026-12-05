@@ -79,7 +79,7 @@ button,input,textarea{font:inherit;color:inherit}
 .sheet{width:min(440px,100%);background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--r-l);box-shadow:var(--shadow-sheet);padding:20px 22px 18px}
 .sheet h2{margin:0 0 4px;font-size:1.125rem;letter-spacing:-.015em;font-weight:700}
 .sheet p.sub{margin:0 0 16px;color:var(--ink-2);font-size:.8125rem}
-@media (max-width:760px){.signwrap{grid-template-columns:1fr}.paper{padding:28px 20px}.paper .parties{grid-template-columns:1fr}}`;
+@media (max-width:760px){.signwrap{grid-template-columns:1fr}.signpanel{position:static}.paper{padding:28px 20px}.paper .parties{grid-template-columns:1fr}}`;
 
 /** Everything a signer page needs to say who is asking, read once per request. */
 export interface SignerFacts {
