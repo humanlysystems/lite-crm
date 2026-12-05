@@ -142,11 +142,23 @@ export async function adoptRolloutDeliveries(db: D1Database, now: Date): Promise
     .prepare(
       `UPDATE invoices SET delivery_pending_since = ?, delivery_queued_at = ?, delivery_pending_for = view_token_hash,
               delivery_claim_id = NULL, delivery_claimed_at = NULL
-        WHERE delivery_status = 'pending' AND view_token_hash IS NOT NULL AND delivery_pending_for IS NOT view_token_hash`,
+        WHERE delivery_status = 'pending' AND view_token_hash IS NOT NULL AND delivery_pending_for IS NOT view_token_hash
+          AND ${DELIVERY_NOT_IN_PROGRESS}`,
     )
-    .bind(at, at)
+    // A live claim is a current job mailing this very link right now (claims are taken only for the current link):
+    // it is left to finish and record its outcome, never cut off here.
+    .bind(at, at, claimStaleCutoff(now))
     .run();
-  return result.meta.changes;
+  // A rollout delivery whose link was then turned off has no window at all (the previous Worker never wrote one),
+  // and no job can deliver it: its window starts now, unqueued, so the 30-minute repair fails it and Email again shows.
+  const revoked = await db
+    .prepare(
+      `UPDATE invoices SET delivery_pending_since = ?, delivery_queued_at = NULL
+        WHERE delivery_status = 'pending' AND view_token_hash IS NULL AND delivery_pending_since IS NULL`,
+    )
+    .bind(at)
+    .run();
+  return result.meta.changes + revoked.meta.changes;
 }
 
 /**

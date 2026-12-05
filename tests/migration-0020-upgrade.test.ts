@@ -190,6 +190,30 @@ describe("0020 while the previous Worker is still serving", () => {
     expect(await deliveryState(db, "inv-mine")).toMatchObject({ delivery_pending_since: earlier, delivery_queued_at: earlier, delivery_pending_for: "hash-inv-mine" });
   });
 
+  it("leaves a rollout delivery a job is mailing right now, and gives a revoked rollout delivery a window", async () => {
+    const db = proofDb();
+    await applyD1Migrations(db, migrationsThrough0020());
+    await db.batch([sentInvoice(db, "inv-roll-claimed", "INV-0201", "failed"), sentInvoice(db, "inv-roll-revoked", "INV-0202", "failed")]);
+    // The previous Worker's Email again on both (no window written), then: a current job claims the first for its
+    // link; the second's link is turned off before any cron run.
+    for (const id of ["inv-roll-claimed", "inv-roll-revoked"]) {
+      await db.prepare("UPDATE invoices SET view_token_hash = ?, delivery_status = 'pending', delivery_error = '' WHERE id = ?").bind(`roll-${id}`, id).run();
+    }
+    const claimedAt = new Date().toISOString();
+    await db.prepare("UPDATE invoices SET delivery_claim_id = 'live', delivery_claimed_at = ? WHERE id = 'inv-roll-claimed'").bind(claimedAt).run();
+    await db.prepare("UPDATE invoices SET view_token_hash = NULL WHERE id = 'inv-roll-revoked'").run();
+
+    const repairedAt = new Date();
+    // The proof database is shared with the tests above, so the rows are checked one by one rather than counted.
+    await adoptRolloutDeliveries(db, repairedAt);
+    // The live claim is untouched: that job finishes and records its outcome.
+    expect(await deliveryState(db, "inv-roll-claimed")).toMatchObject({ delivery_claim_id: "live", delivery_claimed_at: claimedAt, delivery_pending_since: null });
+    // The revoked one now has an unqueued window, so the 30-minute repair fails it and Email again shows.
+    expect(await deliveryState(db, "inv-roll-revoked")).toMatchObject({ delivery_pending_since: repairedAt.toISOString(), delivery_queued_at: null });
+    await failStaleDeliveries(db, new Date(repairedAt.getTime() + DELIVERY_STALE_AFTER_MS + 60_000));
+    expect(await deliveryState(db, "inv-roll-revoked")).toMatchObject({ delivery_status: "failed" });
+  });
+
   it("lets the previous Worker insert a route with exactly one row changed, then adopts only the invoice's newest route", async () => {
     const db = proofDb();
     await applyD1Migrations(db, migrationsThrough0020());

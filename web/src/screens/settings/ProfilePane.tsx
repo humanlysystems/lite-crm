@@ -311,7 +311,8 @@ const notifyWrites = {
   settled: 0,
   saved: null as boolean | null,
   choice: false,
-  pending: null as Promise<void> | null,
+  // Every write queued since nothing was last on its way, failed or not: a remount tracks them as one group.
+  outstanding: [] as Promise<void>[],
   listeners: new Set<(on: boolean) => void>(),
   errorHandlers: new Set<(message: string) => void>(),
 };
@@ -333,7 +334,7 @@ function queueNotifyWrite(next: boolean, onMeChanged: MeChange): Promise<void> {
     onMeChanged((current) => ({ ...current, notifyEmail: next }));
   });
   notifyWrites.chain = write.catch(() => undefined);
-  notifyWrites.pending = write;
+  notifyWrites.outstanding.push(write);
   write
     .catch((e: unknown) => {
       const message = errorMessage(e);
@@ -346,7 +347,7 @@ function queueNotifyWrite(next: boolean, onMeChanged: MeChange): Promise<void> {
       // Nothing left on its way: the next toggle reads the baseline afresh from `me`, which now holds it.
       if (!notifyWritePending()) {
         notifyWrites.saved = null;
-        notifyWrites.pending = null;
+        notifyWrites.outstanding = [];
       }
     });
   return write;
@@ -369,7 +370,14 @@ function NotifyEmail({ me, onError, onMeChanged }: RowProps) {
     // Remounted while a write started by an earlier mount is still on its way: this page's Saving… covers it, so
     // a save made here meanwhile (a name, say) can't show Saved while the switch may still fail and revert. Its
     // failure is reported through errorHandlers above; the tracked copy's rejection is only the indicator's.
-    if (notifyWritePending() && notifyWrites.pending) void track(notifyWrites.pending).catch(() => undefined);
+    // The whole outstanding group, so an earlier write that fails is not hidden by a later one that lands.
+    if (notifyWritePending() && notifyWrites.outstanding.length > 0) {
+      const group = Promise.allSettled([...notifyWrites.outstanding]).then((results) => {
+        const failed = results.find((result) => result.status === "rejected");
+        if (failed) throw failed.reason;
+      });
+      void track(group).catch(() => undefined);
+    }
   }, [track]);
 
   function toggle(next: boolean) {
