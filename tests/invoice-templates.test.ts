@@ -164,10 +164,11 @@ describe("the paper rules the draft editor uses", () => {
 });
 
 describe("light title and full-height side column", () => {
-  it("Executive's title is the self-hosted light 300", () => {
+  it("Executive's title renders at 400, as the mock does (it loads no 300 face)", () => {
     const html = renderInvoiceHtml(view("executive"));
-    expect(html).toContain("h1{font-weight:300;");
-    expect(html).toContain('font-weight:300;src:url("/fonts/ibm-plex-sans-latin-300-normal.woff2")');
+    expect(html).toContain("h1{font-weight:400;font-size:2.125rem;");
+    expect(html).not.toContain("font-weight:300");
+    expect(html).not.toContain("ibm-plex-sans-latin-300-normal.woff2");
   });
 
   it("Sidebar's column runs the sheet's full height on screen and every printed page", () => {

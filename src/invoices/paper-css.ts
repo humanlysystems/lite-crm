@@ -14,7 +14,7 @@ export type PhoneRules = "viewport" | "always" | "never";
 
 // IBM Plex Mono is only drawn by the Ledger layout's figures; a face that no rule uses is never downloaded.
 export const FONT_FACES = [
-  ...[300, 400, 500, 600, 700].map((w) => `@font-face{font-family:"IBM Plex Sans";font-weight:${w};src:url("/fonts/ibm-plex-sans-latin-${w}-normal.woff2") format("woff2")}`),
+  ...[400, 500, 600, 700].map((w) => `@font-face{font-family:"IBM Plex Sans";font-weight:${w};src:url("/fonts/ibm-plex-sans-latin-${w}-normal.woff2") format("woff2")}`),
   ...[400, 500].map((w) => `@font-face{font-family:"IBM Plex Mono";font-weight:${w};src:url("/fonts/ibm-plex-mono-latin-${w}-normal.woff2") format("woff2")}`),
 ].join("");
 
@@ -38,10 +38,11 @@ td{border-bottom:0;padding:10px 6px}
 td{padding:10px;border-bottom:0}
 tbody tr:nth-child(even) td{background:#F8F9FB}
 td.r,.sums .r,.meta b{font-family:"IBM Plex Mono",ui-monospace,monospace}`,
-  // Centred head over a strong rule, seller details under it; the title in the mock's light 300.
+  // Centred head over a strong rule, seller details under it. The mock's CSS asks for a light 300 title (R:644)
+  // but loads only Sans 400-700, so it renders at 400; the title is written as 400 to match what the mock shows.
   executive: `.ph{flex-direction:column;align-items:center;text-align:center;gap:12px;border-bottom:2px solid var(--ink);padding-bottom:22px;margin-bottom:16px}
 .ph .mark,.ph .logo-full{margin:0 auto}
-h1{font-weight:300;font-size:2.125rem;letter-spacing:.02em;text-align:center}
+h1{font-weight:400;font-size:2.125rem;letter-spacing:.02em;text-align:center}
 .meta{text-align:center}
 .seller-line{text-align:center;margin-bottom:32px;line-height:1.55}
 .seller-line .brand-text{margin-top:0}

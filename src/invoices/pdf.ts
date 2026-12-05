@@ -16,10 +16,9 @@ export const pdfKey = (invoice: Pick<InvoiceRow, "id" | "number">) => `invoices/
 export async function renderInvoicePdf(env: Env, invoice: InvoiceRow): Promise<ArrayBuffer> {
   if (!invoice.number || !invoice.snapshot) throw new PdfError("Only a sent invoice has a PDF.");
   const view = await invoiceView(env, invoice, await loadLines(env.DB, invoice.id), { withSeal: true });
-  // The template's layout is frozen in the snapshot, so the fonts can follow it: Ledger prints its figures in Mono,
-  // Executive its title in the light 300.
+  // The template's layout is frozen in the snapshot, so the fonts can follow it: Ledger prints its figures in Mono.
   const layout = view.template.layout;
-  const fontCss = await embeddedFontCss(env, { withMono: layout === "ledger", withLight: layout === "executive" });
+  const fontCss = await embeddedFontCss(env, { withMono: layout === "ledger" });
   const html = renderInvoiceHtml(view, { fontCss, phoneRules: "never" });
 
   const bytes = await htmlToPdf(env, html);
