@@ -85,6 +85,20 @@ test("Accounts sets up a tax rate and payment link; the business profile stays r
   await expect(page.getByText(`Prints as ${rate} 5%`)).toBeVisible();
   await expect(page.getByLabel("Next invoice number")).toHaveValue(/\d{4}$/);
 
+  // Templates: the mock's cards, each drawn from the server's sample paper. A card opens the wide preview;
+  // "Copy and edit" starts a new template from it. Nothing is saved, so the default stays as other tests expect.
+  const cards = page.getByLabel("Invoice templates");
+  await expect(cards.getByRole("button", { name: "Preview Amount first" })).toBeVisible();
+  await cards.getByRole("button", { name: "Preview Ledger" }).click();
+  const preview = page.getByRole("dialog", { name: "Ledger" });
+  await expect(preview.frameLocator("iframe.tpl-paper").getByText("Meridian Insurance")).toBeVisible();
+  await preview.getByRole("button", { name: "Copy and edit" }).click();
+  const editor = page.getByRole("dialog", { name: "New template" });
+  await expect(editor.getByLabel("Name", { exact: true })).toHaveValue("Ledger copy");
+  await expect(editor.getByLabel("Layout")).toHaveValue("ledger");
+  await editor.getByRole("button", { name: "Cancel" }).click();
+  await expect(editor).toHaveCount(0);
+
   await page.goto("/settings/payment-details");
   await expect(page).toHaveURL(/\/settings\/payment-methods$/);
   const link = `Card ${tag()}`;

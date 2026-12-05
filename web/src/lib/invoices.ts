@@ -167,10 +167,28 @@ export interface PaymentLink {
   enabled: boolean;
 }
 
+/**
+ * The ten paper layouts with the approved mock's names and one-line descriptions, word for word, in its order
+ * (mocks/settings-regroup.html, TPLS). The server's list is src/invoices/templates.ts TEMPLATE_LAYOUTS.
+ */
+export const TEMPLATE_LAYOUTS = [
+  { layout: "standard", label: "Standard", description: "Full logo, tax details, seal and approver line" },
+  { layout: "modern", label: "Modern", description: "Dark header band, logo in white, accent colour on the total" },
+  { layout: "compact", label: "Compact", description: "Icon instead of logo, smaller type, fits more lines on a page" },
+  { layout: "minimal", label: "Minimal", description: "Generous white space, hairline rules, a large total" },
+  { layout: "ledger", label: "Ledger", description: "Shaded rows and fixed-width figures, easy to check line by line" },
+  { layout: "executive", label: "Executive", description: "Centred heading and strong rules, for formal clients" },
+  { layout: "sidebar", label: "Sidebar", description: "Customer and payment details in a side column" },
+  { layout: "accent", label: "Accent", description: "Your accent colour on the top edge, title and table head" },
+  { layout: "due", label: "Amount first", description: "Total and due date at the top, for quick payment" },
+  { layout: "boxed", label: "Boxed", description: "Bordered table and boxes, like a printed form" },
+] as const;
+export type TemplateLayout = (typeof TEMPLATE_LAYOUTS)[number]["layout"];
+
 export interface InvoiceTemplate {
   id: string;
   name: string;
-  layout: "standard" | "modern" | "compact";
+  layout: TemplateLayout;
   title: string;
   options: {
     showTaxIds: boolean;
