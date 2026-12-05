@@ -21,6 +21,6 @@ export async function getCurrencies(db: D1Database): Promise<CurrencySettings> {
 export async function assertEnabledCurrency(db: D1Database, code: string): Promise<void> {
   const { enabled } = await getCurrencies(db);
   if (!enabled.includes(code)) {
-    throw new AppError(400, "currency_not_enabled", `${code} isn't turned on. An Admin can turn it on in Settings → Currencies.`);
+    throw new AppError(400, "currency_not_enabled", `${code} isn't turned on. An Admin can turn it on in Settings → General → Currencies.`);
   }
 }

@@ -112,7 +112,7 @@ describe("passkey change emails", () => {
     expect(addedMail.to).toBe(s.user.email);
     expect(addedMail.subject).toMatch(/passkey was added/i);
     expect(addedMail.text).toContain("Work laptop");
-    expect(addedMail.text).toContain("If this wasn't you, remove it in Settings → Profile and tell your admin.");
+    expect(addedMail.text).toContain("If this wasn't you, remove it in Settings → Your profile → Passkeys and tell your admin.");
 
     const removed = await call(s.env, "DELETE", `/api/passkeys/${encodeURIComponent(authenticator.credentialId)}`, { cookie: s.cookie });
     expect(removed.status).toBe(200);
