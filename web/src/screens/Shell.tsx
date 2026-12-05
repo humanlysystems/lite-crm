@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState } from "react";
 import { Icon, type IconName } from "../components/Icon";
+import { TruncatedText } from "../components/TruncatedText";
 import { Link, usePath } from "../lib/router";
 import { avatarStyle } from "../lib/avatar";
 import { initials } from "../lib/initials";
@@ -136,7 +137,7 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
   return (
     <div className="app">
       <aside className="sidebar" aria-label="Main">
-        <div className="org">{company.name ?? "Lite CRM"}</div>
+        <TruncatedText className="org" text={company.name ?? "Lite CRM"} />
         <button className="search" type="button" onClick={() => setSearchOpen(true)}>
           <Icon name="search" />
           Search

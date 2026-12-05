@@ -88,6 +88,12 @@ svg.i { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-widt
 .app { display: grid; grid-template-columns: 232px 1fr; height: 100%; }
 .sidebar { background: var(--sidebar); backdrop-filter: blur(24px) saturate(170%); -webkit-backdrop-filter: blur(24px) saturate(170%); border-right: 1px solid var(--line); padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; min-height: 0; }
 .org { padding: 6px 8px 14px; font-weight: 600; letter-spacing: -.01em; }
+/* One line ending in "…", with the full text in a tooltip while cut off (components/TruncatedText). */
+.truncated { position: relative; min-width: 0; }
+.truncated-text { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.truncated .tooltip { position: absolute; left: 4px; top: calc(100% - 8px); z-index: 30; max-width: 320px; width: max-content; padding: 6px 9px; border-radius: 6px; background: var(--ink); color: #fff; font-size: .78rem; font-weight: 500; line-height: 1.35; letter-spacing: 0; white-space: normal; overflow-wrap: anywhere; box-shadow: 0 4px 14px rgba(14, 23, 38, .18); opacity: 0; transform: translateY(-2px); pointer-events: none; transition: opacity 120ms, transform 120ms; }
+.truncated:hover .tooltip, .truncated:focus-visible .tooltip { opacity: 1; transform: none; transition-delay: 300ms; }
+@media (prefers-reduced-motion: reduce) { .truncated .tooltip { transition: none; transform: none; } }
 .nav a { display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 8px; border-radius: var(--r-s); color: var(--ink); text-decoration: none; font-weight: 500; }
 .nav a svg { color: var(--ink-2); }
 .nav a:hover { background: var(--hover); }
