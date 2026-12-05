@@ -3,7 +3,7 @@ import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { useCurrencies } from "../../lib/deals";
 import type { BankAccount, PaymentLink } from "../../lib/invoices";
-import { DefaultPick, FaintNote, PaneHead, PrimaryAdd, SheetActions, useLoadOnOpen, usePaneActions, withoutScheme } from "./pane-bits";
+import { DefaultPick, FaintNote, PaneHead, SectionTitle, SheetActions, useLoadOnOpen, usePaneActions, withoutScheme } from "./pane-bits";
 
 type BankFields = Omit<BankAccount, "id" | "isDefault">;
 const EMPTY_BANK: BankFields = {
@@ -90,21 +90,17 @@ export function PaymentMethodsPane({ tab }: { tab: PaymentTab }) {
 
   return (
     <div className="pane">
-      <PaneHead>
-        {tab === "bank-accounts" ? (
-          <PrimaryAdd label="Add bank account" onClick={() => addBank(currencies?.default ?? "USD")} />
-        ) : (
-          <PrimaryAdd label="Add online method" onClick={() => setEditingLink("new")} />
-        )}
-      </PaneHead>
-      {tab === "bank-accounts" ? (
+      <PaneHead />
+      {tab === "bank-accounts" && (
         <p>Each bank account belongs to one currency. An invoice shows the default account for its currency, plus every online method that's on.</p>
-      ) : (
-        <p>Every online method that's on is shown on invoices beside the bank details.</p>
       )}
       {errorNote}
+      {/* A:1728, 1736: each list has its content heading with a quiet Add in it, not a primary in the page head. */}
       {tab === "bank-accounts" && (
         <>
+          <SectionTitle addLabel="Add bank account" onAdd={() => addBank(currencies?.default ?? "USD")}>
+            Bank accounts
+          </SectionTitle>
           <div className="list gap-s" aria-label="Bank accounts">
             {banks.map((b) => (
               <div className="item" key={b.id}>
@@ -149,6 +145,9 @@ export function PaymentMethodsPane({ tab }: { tab: PaymentTab }) {
 
       {tab === "online" && (
         <>
+          <SectionTitle addLabel="Add online method" onAdd={() => setEditingLink("new")}>
+            Online payment
+          </SectionTitle>
           <div className="list" aria-label="Online payment">
             <label className="item">
               <span className="grow">
