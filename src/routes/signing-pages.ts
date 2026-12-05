@@ -235,9 +235,11 @@ ${message}
 
 // --- Reading and signing ----------------------------------------------------------------------------------
 
-/** The typed preview, the Sign button's state and the signature pad (mock ink #1B3A8A). */
+/** The typed preview, the Sign button's state and the signature pad (mock ink #1B3A8A).
+ * v3 differs: the mock enables Sign after more than three characters (M:1662); on the owner's call it is two,
+ * as the server accepts (src/documents/signer.ts), so people with short names such as "Li" can sign. */
 export const SIGN_SCRIPT = `(()=>{const name=document.getElementById("sig-name"),typed=document.getElementById("sig-typed"),consent=document.getElementById("sig-consent"),go=document.getElementById("sig-go");
-const ready=()=>{go.disabled=!(name.value.trim().length>3&&consent.checked)};name.addEventListener("input",()=>{typed.textContent=name.value;ready()});consent.addEventListener("change",ready);ready();
+const ready=()=>{go.disabled=!(name.value.trim().length>=2&&consent.checked)};name.addEventListener("input",()=>{typed.textContent=name.value;ready()});consent.addEventListener("change",ready);ready();
 const c=document.getElementById("pad"),f=document.getElementById("sig"),x=c.getContext("2d");let drawn=false,down=false;
 const fit=()=>{const r=c.getBoundingClientRect(),d=window.devicePixelRatio||1;c.width=r.width*d;c.height=r.height*d;x.scale(d,d);x.lineWidth=2;x.lineCap="round";x.strokeStyle="#1B3A8A"};fit();
 const at=v=>{const r=c.getBoundingClientRect();return[v.clientX-r.left,v.clientY-r.top]};
