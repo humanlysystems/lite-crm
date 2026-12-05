@@ -297,6 +297,13 @@ export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<
   // 'failed' so Email again shows), a late copy of that job must not email the customer as well: a person
   // decides. A repeat of a job that already delivered ('sent') is dropped the same way.
   if (invoice.delivery_status !== "pending") return;
+  // Only the job carrying the current view link is this delivery's. Email again (and a new view link) replaces the
+  // link, so an older job arriving late would email a dead link and, by marking the delivery sent, make the
+  // current job skip. The invoice's link hash is the delivery's generation: a job for another one does nothing.
+  const jobTokenHash = await sha256Hex(job.viewToken);
+  if (invoice.view_token_hash !== jobTokenHash) return;
+  // Every outcome below is written only while this job's delivery is still the current, pending one.
+  const thisDelivery = "id = ? AND view_token_hash = ? AND delivery_status = 'pending'";
   const billTo = JSON.parse(invoice.bill_to) as { name: string; contactName: string; email: string };
   // Who it's from comes from the frozen snapshot, like the invoice itself: a rename after Send changes neither.
   const snapshot = invoice.snapshot ? (JSON.parse(invoice.snapshot) as InvoiceSnapshot) : null;
@@ -320,9 +327,11 @@ export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<
     // A credit note may have no address: make its PDF for download and leave it un-emailed.
     try {
       if (!invoice.pdf_key) await renderInvoicePdf(env, invoice);
-      await env.DB.prepare("UPDATE invoices SET delivery_status = NULL, delivery_error = '' WHERE id = ?").bind(invoice.id).run();
+      await env.DB.prepare(`UPDATE invoices SET delivery_status = NULL, delivery_error = '' WHERE ${thisDelivery}`).bind(invoice.id, jobTokenHash).run();
     } catch (error) {
-      await env.DB.prepare("UPDATE invoices SET delivery_status = 'failed', delivery_error = ? WHERE id = ?").bind(error instanceof Error ? error.message.slice(0, 300) : "unknown error", invoice.id).run();
+      await env.DB.prepare(`UPDATE invoices SET delivery_status = 'failed', delivery_error = ? WHERE ${thisDelivery}`)
+        .bind(error instanceof Error ? error.message.slice(0, 300) : "unknown error", invoice.id, jobTokenHash)
+        .run();
     }
     return;
   }
@@ -341,14 +350,15 @@ export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<
       ...(pdf ? { attachments: [{ disposition: "attachment" as const, filename: `${invoice.number}.pdf`, type: "application/pdf", content: pdf }] } : {}),
     });
     await env.DB.batch([
-      env.DB.prepare("UPDATE invoices SET delivery_status = 'sent', delivery_error = '' WHERE id = ?").bind(invoice.id),
-      // For the invoice's History ("Emailed to … with PDF, copy to …"). Names only, never addresses.
+      env.DB.prepare(`UPDATE invoices SET delivery_status = 'sent', delivery_error = '' WHERE ${thisDelivery}`).bind(invoice.id, jobTokenHash),
+      // For the invoice's History ("Emailed to … with PDF, copy to …"). Names only, never addresses. Written even
+      // when the guard above matched nothing (the link was replaced mid-send): this email did go out.
       auditStatement(env.DB, { actorId: null, action: "invoice.emailed", objectType: "invoice", objectId: invoice.id, detail: { to: billTo.contactName || billTo.name, copyTo: copy?.name ?? null } }),
     ]);
   } catch (error) {
     // Logged without the address; the message is the provider's reason.
     const reason = error instanceof Error ? error.message.slice(0, 300) : "unknown error";
     console.error(JSON.stringify({ level: "error", job: job.type, message: reason }));
-    await env.DB.prepare("UPDATE invoices SET delivery_status = 'failed', delivery_error = ? WHERE id = ?").bind(reason, invoice.id).run();
+    await env.DB.prepare(`UPDATE invoices SET delivery_status = 'failed', delivery_error = ? WHERE ${thisDelivery}`).bind(reason, invoice.id, jobTokenHash).run();
   }
 }

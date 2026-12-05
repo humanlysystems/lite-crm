@@ -493,7 +493,8 @@ export const invoiceRoutes = new Hono<AppEnv>()
     return c.json({ invoice: await fullJson(c, await loadInvoice(c.env.DB, invoice.id)) });
   })
 
-  // A new public link (shown once, to copy); the previous one stops working.
+  // A new public link (shown once, to copy); the previous one stops working. A delivery job still in flight then
+  // carries a dead link, so it does nothing (deliverInvoice) and the reconciler later offers Email again.
   .post("/:id/view-link", INVOICE_WRITERS, async (c) => {
     const invoice = await visibleInvoice(c);
     if (!invoice.number) throw new AppError(409, "not_sent", "Send the invoice first.");

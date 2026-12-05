@@ -117,6 +117,32 @@ describe("stale deliveries", () => {
     expect(await invoiceRow(env, stale.id)).toMatchObject({ delivery_status: "failed" });
   });
 
+  it("drops a stale job that arrives after Email again, and the new job delivers", async () => {
+    const { env, cookie, user, jobs, sent } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    expect((await send(env, cookie, inv)).body.invoice.deliveryStatus).toBe("pending");
+    // The first job is held up; the reconciler gives up on it, and someone presses Email again.
+    const staleJob = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
+    jobs.length = 0;
+    await env.DB.prepare("UPDATE invoices SET delivery_pending_since = ? WHERE id = ?").bind(ago(DELIVERY_STALE_AFTER_MS + MINUTE), inv.id).run();
+    await reconcileInvoices(env);
+    expect((await json(env, cookie, "POST", `/api/invoices/${inv.id}/resend`)).status).toBe(200);
+    const freshJob = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
+    expect(freshJob).toBeDefined();
+    jobs.length = 0;
+
+    const before = sent.length;
+    await runJobs(env, [staleJob]);
+    expect(sent.length).toBe(before);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "pending" });
+
+    await runJobs(env, [freshJob]);
+    expect(sent.length).toBe(before + 1);
+    const freshToken = (freshJob as { viewToken: string }).viewToken;
+    expect(JSON.stringify(sent.at(-1))).toContain(`/i/${freshToken}`);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "sent" });
+  });
+
   it("runs from the cron", async () => {
     const { env, cookie, user } = await sessionAs("admin");
     const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
