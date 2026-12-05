@@ -67,6 +67,8 @@ describe("the ten paper layouts", () => {
     // R:640 changes only the family: the figures keep the paper's size.
     expect(html).toContain('td.r,.sums .r,.meta b{font-family:"IBM Plex Mono",ui-monospace,monospace}');
     expect(html).toContain('src:url("/fonts/ibm-plex-mono-latin-400-normal.woff2")');
+    // 400 only, as the mock loads it: no heavier Mono face for the metadata to resolve to.
+    expect(html).not.toContain("ibm-plex-mono-latin-500");
     // No font host but our own.
     expect(html).not.toMatch(/url\("https?:/);
   });

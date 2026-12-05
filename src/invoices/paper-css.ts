@@ -13,9 +13,10 @@ import type { TemplateLayout } from "./templates";
 export type PhoneRules = "viewport" | "always" | "never";
 
 // IBM Plex Mono is only drawn by the Ledger layout's figures; a face that no rule uses is never downloaded.
+// Mono is 400 only, as the mock loads it (A:12): the Ledger's 550 metadata resolves to that face, not a heavier one.
 export const FONT_FACES = [
   ...[400, 500, 600, 700].map((w) => `@font-face{font-family:"IBM Plex Sans";font-weight:${w};src:url("/fonts/ibm-plex-sans-latin-${w}-normal.woff2") format("woff2")}`),
-  ...[400, 500].map((w) => `@font-face{font-family:"IBM Plex Mono";font-weight:${w};src:url("/fonts/ibm-plex-mono-latin-${w}-normal.woff2") format("woff2")}`),
+  `@font-face{font-family:"IBM Plex Mono";font-weight:400;src:url("/fonts/ibm-plex-mono-latin-400-normal.woff2") format("woff2")}`,
 ].join("");
 
 /**
