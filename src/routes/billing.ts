@@ -374,12 +374,21 @@ export const billingRoutes = new Hono<AppEnv>()
 
   // --- Tax rates --------------------------------------------------------------------------------
   .get("/tax-rates", async (c) => {
-    const [{ results }, preset] = await Promise.all([
+    const [{ results }, archived, preset] = await Promise.all([
       c.env.DB.prepare(`SELECT ${TAX_RATE_COLUMNS} FROM tax_rates WHERE archived_at IS NULL ORDER BY created_at, name, rate_bp`).all<TaxRateRow>(),
+      // Archived rates a draft's lines still name (a preset or Remove archived them): the server still charges
+      // them on save (repo.ts taxRatesById), so the editor needs them to show the same totals. Never offered
+      // for new lines: they come back apart from `taxRates`.
+      c.env.DB.prepare(
+        `SELECT ${TAX_RATE_COLUMNS} FROM tax_rates t WHERE t.archived_at IS NOT NULL AND EXISTS (
+           SELECT 1 FROM invoices i JOIN invoice_lines l ON l.invoice_id = i.id, json_each(l.tax_rate_ids) used
+            WHERE i.status = 'draft' AND used.value = t.id)
+         ORDER BY created_at, name, rate_bp`,
+      ).all<TaxRateRow>(),
       getSetting(c.env.DB, TAX_PRESET_SETTING_KEY),
     ]);
     // `preset` is new and optional for clients: the "Start from" choice last applied, or null.
-    return c.json({ taxRates: results.map(taxRateOut), preset });
+    return c.json({ taxRates: results.map(taxRateOut), archivedInUse: archived.results.map(taxRateOut), preset });
   })
   .post("/tax-rates", BILLING_MANAGERS, async (c) => {
     const body = await parseJson(c, TaxRateBody);

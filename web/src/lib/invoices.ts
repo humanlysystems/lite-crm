@@ -250,7 +250,13 @@ export function draftTotals(lines: { quantityMilli: number; unitPriceMinor: numb
 }
 
 export interface BillingLists {
+  /** The rates a line can pick. */
   taxRates: TaxRate[];
+  /**
+   * Archived rates that drafts' lines still carry. The server still charges them, so the editor's totals count
+   * them too; they are never offered for a line.
+   */
+  archivedTaxRates: TaxRate[];
   bankAccounts: BankAccount[];
   paymentLinks: PaymentLink[];
   templates: InvoiceTemplate[];
@@ -261,13 +267,13 @@ export interface BillingLists {
 /** Everything the invoice editor offers to pick from, in one go. */
 export async function loadBillingLists(): Promise<BillingLists> {
   const [taxRates, bankAccounts, paymentLinks, templates] = await Promise.all([
-    api<{ taxRates: TaxRate[] }>("GET", "/api/billing/tax-rates"),
+    api<{ taxRates: TaxRate[]; archivedInUse?: TaxRate[] }>("GET", "/api/billing/tax-rates"),
     api<{ bankAccounts: BankAccount[] }>("GET", "/api/billing/bank-accounts"),
     api<{ paymentLinks: PaymentLink[] }>("GET", "/api/billing/payment-links"),
     api<{ templates: InvoiceTemplate[] }>("GET", "/api/billing/templates"),
   ]);
   const [approval, seal] = await Promise.all([api<ApprovalRule>("GET", "/api/billing/approval"), api<BillingLists["seal"]>("GET", "/api/billing/seal")]);
-  return { ...taxRates, ...bankAccounts, ...paymentLinks, ...templates, approval, seal };
+  return { taxRates: taxRates.taxRates, archivedTaxRates: taxRates.archivedInUse ?? [], ...bankAccounts, ...paymentLinks, ...templates, approval, seal };
 }
 
 /** "INV-0007", or "Draft" / "Draft credit note" before Send gives it a number. */

@@ -233,7 +233,8 @@ function TaxSelect({ line, lists, label, onPick }: { line: LineDraft; lists: Bil
 /** The mock's `.sums`: Subtotal, one row per tax name and rate, then "Total due". */
 function PaperSums({ invoice, draft, lists }: { invoice: Invoice; draft: InvoiceDraft; lists: BillingLists }) {
   const parsed = parsedLines(draft, invoice.currency).map((p) => ({ quantityMilli: p.quantityMilli ?? 0, unitPriceMinor: p.unitPriceMinor ?? 0, taxRateIds: p.taxRateIds }));
-  const totals = draftTotals(parsed, lists.taxRates);
+  // Archived rates a line still carries count, as they do in the totals the server saves.
+  const totals = draftTotals(parsed, [...lists.taxRates, ...lists.archivedTaxRates]);
   return (
     <div className="sums" aria-label="Totals">
       <span className="muted">Subtotal</span>

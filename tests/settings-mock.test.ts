@@ -86,6 +86,25 @@ describe("tax rates made of parts", () => {
     const sales = await sessionAs("sales");
     expect((await json(sales.env, sales.cookie, "POST", "/api/billing/tax-rates/preset", { preset: "uk" })).status).toBe(403);
   });
+
+  it("lists archived rates that drafts still use apart from the ones to pick, so the editor's totals match", async () => {
+    const { env, cookie, user } = await sessionAs("admin");
+    const kept = await json<{ id: string }>(env, cookie, "POST", "/api/billing/tax-rates", { name: "Kept", ratePercent: 7 });
+    const unused = await json<{ id: string }>(env, cookie, "POST", "/api/billing/tax-rates", { name: "Unused", ratePercent: 3 });
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id, 100_00)).dealId);
+    const line = { description: "Work", quantityMilli: 1000, unitPriceMinor: 100_00, taxRateIds: [kept.body.id] };
+    const draft = (await json<{ invoice: Invoice }>(env, cookie, "PUT", `/api/invoices/${inv.id}`, draftBody(inv, { lines: [line] }))).body.invoice;
+    await json(env, cookie, "POST", "/api/billing/tax-rates/preset", { preset: "uae" });
+
+    const rates = await json<{ taxRates: TaxRateOut[]; archivedInUse: TaxRateOut[] }>(env, cookie, "GET", "/api/billing/tax-rates");
+    expect(rates.body.taxRates.map((r) => r.id)).not.toContain(kept.body.id);
+    expect(rates.body.archivedInUse.map((r) => r.id)).toContain(kept.body.id);
+    expect(rates.body.archivedInUse.map((r) => r.id)).not.toContain(unused.body.id);
+    expect(rates.body.archivedInUse.find((r) => r.id === kept.body.id)).toMatchObject({ name: "Kept", rateBp: 700, isDefault: false });
+    // The server still charges it on the next save: the same 7% the editor now counts.
+    const saved = await json<{ invoice: Invoice }>(env, cookie, "PUT", `/api/invoices/${inv.id}`, draftBody(draft, { lines: [line] }));
+    expect(saved.body.invoice.taxes).toEqual([{ name: "Kept", rateBp: 700, amountMinor: 7_00 }]);
+  });
 });
 
 describe("business tax IDs", () => {
