@@ -487,7 +487,7 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const invoice = await visibleInvoice(c);
     if (!invoice.number) throw new AppError(409, "not_sent", "Send the invoice first.");
     const viewToken = randomToken();
-    await c.env.DB.prepare("UPDATE invoices SET view_token_hash = ?, delivery_status = 'pending', delivery_error = '', delivery_pending_since = ? WHERE id = ?")
+    await c.env.DB.prepare("UPDATE invoices SET view_token_hash = ?, delivery_status = 'pending', delivery_error = '', delivery_pending_since = ?, delivery_queued_at = NULL WHERE id = ?")
       .bind(await sha256Hex(viewToken), nowIso(), invoice.id)
       .run();
     // A queue failure is recorded as "Email not delivered" (Email again stays available), as on Send. Unlike
@@ -515,7 +515,9 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const invoice = await visibleInvoice(c);
     const actor = c.get("user");
     await c.env.DB.batch([
-      c.env.DB.prepare("UPDATE invoices SET view_token_hash = NULL WHERE id = ?").bind(invoice.id),
+      // A pending delivery's queued job carries the revoked link and will do nothing (deliverInvoice): clearing
+      // its queued mark lets the reconciler mark it failed once its window passes, so Email again shows.
+      c.env.DB.prepare("UPDATE invoices SET view_token_hash = NULL, delivery_queued_at = NULL WHERE id = ?").bind(invoice.id),
       auditStatement(c.env.DB, { actorId: actor.id, action: "invoice.view_link_revoked", objectType: "invoice", objectId: invoice.id }),
     ]);
     return c.json({ ok: true });

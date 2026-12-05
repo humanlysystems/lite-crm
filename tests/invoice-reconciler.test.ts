@@ -120,9 +120,9 @@ describe("stale deliveries", () => {
     const recent = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
     expect((await send(env, cookie, stale)).body.invoice.deliveryStatus).toBe("pending");
     expect((await send(env, cookie, recent)).body.invoice.deliveryStatus).toBe("pending");
-    // The stale one's job was lost: pending for longer than any live job takes.
-    await env.DB.prepare("UPDATE invoices SET delivery_pending_since = ? WHERE id = ?").bind(ago(DELIVERY_STALE_AFTER_MS + MINUTE), stale.id).run();
-    await env.DB.prepare("UPDATE invoices SET delivery_pending_since = ? WHERE id = ?").bind(ago(DELIVERY_STALE_AFTER_MS - 5 * MINUTE), recent.id).run();
+    // The stale one's job never reached the queue (no queued mark for its link), and it went pending long ago.
+    await env.DB.prepare("UPDATE invoices SET delivery_pending_since = ?, delivery_queued_at = NULL WHERE id = ?").bind(ago(DELIVERY_STALE_AFTER_MS + MINUTE), stale.id).run();
+    await env.DB.prepare("UPDATE invoices SET delivery_pending_since = ?, delivery_queued_at = NULL WHERE id = ?").bind(ago(DELIVERY_STALE_AFTER_MS - 5 * MINUTE), recent.id).run();
 
     const result = await reconcileInvoices(env);
     expect(result.deliveriesMarkedFailed).toBeGreaterThanOrEqual(1);
@@ -138,14 +138,34 @@ describe("stale deliveries", () => {
     expect(await invoiceRow(env, stale.id)).toMatchObject({ delivery_status: "failed" });
   });
 
+  it("leaves a queued delivery alone however long the queue holds it, and its job still delivers", async () => {
+    const { env, cookie, user, jobs, sent } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    expect((await send(env, cookie, inv)).body.invoice.deliveryStatus).toBe("pending");
+    const queuedAt = await env.DB.prepare("SELECT delivery_queued_at FROM invoices WHERE id = ?").bind(inv.id).first<{ delivery_queued_at: string | null }>();
+    expect(queuedAt!.delivery_queued_at).not.toBeNull();
+    // The queue is paused or backlogged: the job sits there well past the window.
+    await env.DB.prepare("UPDATE invoices SET delivery_pending_since = ? WHERE id = ?").bind(ago(DELIVERY_STALE_AFTER_MS * 10), inv.id).run();
+
+    await reconcileInvoices(env);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "pending" });
+
+    const job = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
+    const before = sent.length;
+    await runJobs(env, [job]);
+    expect(sent.length).toBe(before + 1);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "sent" });
+  });
+
   it("drops a stale job that arrives after Email again, and the new job delivers", async () => {
     const { env, cookie, user, jobs, sent } = await sessionAs("admin");
     const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
     expect((await send(env, cookie, inv)).body.invoice.deliveryStatus).toBe("pending");
-    // The first job is held up; the reconciler gives up on it, and someone presses Email again.
+    // The first job's queued mark was never recorded, so the reconciler gives up on it; then someone presses
+    // Email again, and the first job turns up after all.
     const staleJob = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
     jobs.length = 0;
-    await env.DB.prepare("UPDATE invoices SET delivery_pending_since = ? WHERE id = ?").bind(ago(DELIVERY_STALE_AFTER_MS + MINUTE), inv.id).run();
+    await env.DB.prepare("UPDATE invoices SET delivery_pending_since = ?, delivery_queued_at = NULL WHERE id = ?").bind(ago(DELIVERY_STALE_AFTER_MS + MINUTE), inv.id).run();
     await reconcileInvoices(env);
     expect((await json(env, cookie, "POST", `/api/invoices/${inv.id}/resend`)).status).toBe(200);
     const freshJob = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
@@ -168,7 +188,7 @@ describe("stale deliveries", () => {
     const { env, cookie, user } = await sessionAs("admin");
     const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
     await send(env, cookie, inv);
-    await env.DB.prepare("UPDATE invoices SET delivery_pending_since = ? WHERE id = ?").bind(ago(DELIVERY_STALE_AFTER_MS + MINUTE), inv.id).run();
+    await env.DB.prepare("UPDATE invoices SET delivery_pending_since = ?, delivery_queued_at = NULL WHERE id = ?").bind(ago(DELIVERY_STALE_AFTER_MS + MINUTE), inv.id).run();
     await handleSchedule(env);
     expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "failed" });
   });
@@ -413,6 +433,8 @@ describe("a committed send whose email can't be queued or recorded", () => {
     expect((await send(env, cookie, inv)).body.invoice.status).toBe("sent");
     const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
+    // As the numbering commit leaves it: pending, with no job queued for its link yet.
+    await env.DB.prepare("UPDATE invoices SET delivery_queued_at = NULL WHERE id = ?").bind(inv.id).run();
     const downQueue = { send: async () => Promise.reject(new Error("queue unavailable")), sendBatch: async () => undefined } as unknown as Queue;
     const unrecordable = failingDb(env, (sql) => sql.startsWith("UPDATE invoices SET delivery_status = 'failed'"), { JOBS: downQueue });
     const committed = new SendCommittedError(inv.id, "token-from-the-commit", new Error("audit unavailable"));

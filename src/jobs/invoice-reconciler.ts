@@ -9,17 +9,20 @@ import { MINUTE, iso } from "../lib/time";
 // unfinished. Rather than another layer of try/catch per path, every state such a failure can leave is
 // recognisable from the rows alone, and this repairs it on the next cron run, so any combination converges:
 //
-//   1. a delivery still 'pending' long after any live job would have finished: marked failed, so the app shows
-//      "Email not delivered" with Email again. Never re-sent here: whether to email the customer is a person's call;
+//   1. a delivery still 'pending' that never got a job into the queue (no delivery_queued_at for its link) long
+//      after it went pending: marked failed, so the app shows "Email not delivered" with Email again. Never
+//      re-sent here: whether to email the customer is a person's call. A delivery whose job was queued is left
+//      alone however long the queue holds it (a backlog, or a paused queue);
 //   2. an invoice awaiting approval whose every step is approved (the last approval was recorded, the send that
 //      should follow it was not): sent as the last approver, or back to draft if Send refuses;
 //   3. an invoice.sent webhook event still owed (sent_event_owed) after its request is long finished: emitted.
 
 /**
- * How long a delivery may stay 'pending' before it counts as having no job. A job that throws is retried by the
- * queue up to max_retries (5, wrangler.jsonc) with backoff capped at 5 minutes (handleJobs), so a live job has
- * settled well inside this. A job that does turn up later skips a delivery no longer 'pending' (deliverInvoice),
- * so marking it failed can never cause a second email by itself.
+ * How long a delivery may stay 'pending' with no queued job recorded before it counts as having none. The window
+ * covers a request still between its pending write and its queue call (or the mark after it), which takes
+ * seconds. Queued jobs are never timed out here: time waiting in the queue is unbounded (a paused queue), and
+ * the job itself records its outcome. Should a job turn up after its delivery was failed, it skips a delivery no
+ * longer 'pending' (deliverInvoice), so marking it failed can never cause a second email by itself.
  */
 export const DELIVERY_STALE_AFTER_MS = 30 * MINUTE;
 
@@ -74,16 +77,18 @@ function logRepairFailure(repair: string, invoiceId: string | undefined, error: 
 const cutoff = (now: Date, ageMs: number) => iso(new Date(now.getTime() - ageMs));
 
 /**
- * Repair 1: deliveries 'pending' for longer than DELIVERY_STALE_AFTER_MS become failed with the same reason a
- * failed queue call records (DELIVERY_NOT_QUEUED). Guarded on 'pending' again in the UPDATE, so an outcome the
- * delivery job records meanwhile is never overwritten.
+ * Repair 1: deliveries 'pending' for longer than DELIVERY_STALE_AFTER_MS whose job was never queued for the
+ * current link (delivery_queued_at unset) become failed with the same reason a failed queue call records
+ * (DELIVERY_NOT_QUEUED). Guarded on 'pending' and the missing mark again in the UPDATE, so neither an outcome the
+ * delivery job records meanwhile nor a job queued meanwhile is overwritten.
  */
 export async function failStaleDeliveries(db: D1Database, now: Date): Promise<number> {
   const result = await db
     .prepare(
       `UPDATE invoices SET delivery_status = 'failed', delivery_error = ?
-        WHERE delivery_status = 'pending'
-          AND id IN (SELECT id FROM invoices WHERE delivery_status = 'pending' AND delivery_pending_since <= ? ORDER BY delivery_pending_since LIMIT ?)`,
+        WHERE delivery_status = 'pending' AND delivery_queued_at IS NULL
+          AND id IN (SELECT id FROM invoices WHERE delivery_status = 'pending' AND delivery_queued_at IS NULL AND delivery_pending_since <= ?
+                      ORDER BY delivery_pending_since LIMIT ?)`,
     )
     .bind(DELIVERY_NOT_QUEUED, cutoff(now, DELIVERY_STALE_AFTER_MS), RECONCILE_BATCH)
     .run();

@@ -174,7 +174,7 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
       env.DB
         .prepare(
           `UPDATE invoices SET number = ?, status = 'sent', snapshot = ?, issue_date = ?, sent_at = ?, view_token_hash = ?,
-                  delivery_status = 'pending', delivery_error = '', delivery_pending_since = ?,
+                  delivery_status = 'pending', delivery_error = '', delivery_pending_since = ?, delivery_queued_at = NULL,
                   sent_event_owed = CASE WHEN kind = 'invoice' THEN 1 ELSE 0 END,
                   version = version + 1, updated_at = ?, updated_by = ?
             WHERE id = ? AND status = ? AND version = ?
@@ -227,7 +227,10 @@ export const EMAIL_NOT_QUEUED = "email_not_queued";
 
 /**
  * Queues the delivery email for an invoice whose delivery_status is already 'pending', and returns whether it was
- * queued. Shared by afterSend (a fresh Send or the last approval) and Email again.
+ * queued. Shared by afterSend (a fresh Send or the last approval), Email again and a new view link.
+ *
+ * Once the queue has accepted the job, delivery_queued_at records it, guarded on this delivery's link: the
+ * reconciler then knows a job exists and never fails the delivery just because the queue is slow or paused.
  *
  * The invoice is already numbered and sent when this runs, so a queue failure must not undo or hide that: it is
  * recorded as a failed delivery, which the app shows as "Email not delivered" with Email again, the same state a
@@ -237,7 +240,6 @@ export async function queueDelivery(env: Env, invoiceId: string, viewToken: stri
   const job: InvoiceDeliverJob = { type: "invoice.deliver", invoiceId, viewToken };
   try {
     await env.JOBS.send(job);
-    return true;
   } catch (error) {
     console.error(JSON.stringify({ level: "error", job: job.type, message: error instanceof Error ? error.message : String(error) }));
     // Guarded on 'pending' and on this delivery's view link, so neither an outcome recorded meanwhile nor a newer
@@ -248,6 +250,24 @@ export async function queueDelivery(env: Env, invoiceId: string, viewToken: stri
       .bind(DELIVERY_NOT_QUEUED, invoiceId, await sha256Hex(viewToken))
       .run();
     return false;
+  }
+  await recordDeliveryQueued(env.DB, invoiceId, viewToken);
+  return true;
+}
+
+/**
+ * Marks this link's delivery as having a job in the queue. A failure is only logged: the job is queued and will
+ * deliver; at worst the reconciler, not seeing the mark, fails a delivery the job has not reached yet, which is
+ * what it did before this mark existed (Email again then shows).
+ */
+async function recordDeliveryQueued(db: D1Database, invoiceId: string, viewToken: string): Promise<void> {
+  try {
+    await db
+      .prepare("UPDATE invoices SET delivery_queued_at = ? WHERE id = ? AND view_token_hash = ? AND delivery_status = 'pending'")
+      .bind(nowIso(), invoiceId, await sha256Hex(viewToken))
+      .run();
+  } catch (error) {
+    console.error(JSON.stringify({ level: "error", invoiceId, message: error instanceof Error ? error.message : String(error) }));
   }
 }
 

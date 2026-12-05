@@ -1,12 +1,18 @@
 -- State the cron's invoice reconciler (src/jobs/invoice-reconciler.ts) needs to repair a send that a run of
 -- failures left half-finished.
 
--- When delivery_status last became 'pending' (Send, the last approval, or Email again). A delivery still pending
--- long after this has no live job behind it, and the reconciler marks it failed so Email again shows.
--- sent_at stands in for invoices already pending when this column was added.
+-- When delivery_status last became 'pending' (Send, the last approval, Email again, or a new view link while
+-- pending). sent_at stands in for invoices already pending when this column was added.
 ALTER TABLE invoices ADD COLUMN delivery_pending_since TEXT;
 UPDATE invoices SET delivery_pending_since = COALESCE(sent_at, updated_at) WHERE delivery_status = 'pending';
-CREATE INDEX invoices_delivery_pending ON invoices(delivery_pending_since) WHERE delivery_status = 'pending';
+
+-- When the delivery job carrying the current view link was accepted by the queue (queueDelivery, after JOBS.send
+-- resolved). Cleared whenever the link changes, so it always speaks for the current link. A pending delivery
+-- with it set has a job waiting in the queue, however backlogged or paused, and the reconciler leaves it alone;
+-- one still unset long after delivery_pending_since never got a job, and the reconciler marks it failed so
+-- Email again shows. Invoices pending before this column existed are treated as never queued.
+ALTER TABLE invoices ADD COLUMN delivery_queued_at TEXT;
+CREATE INDEX invoices_delivery_pending ON invoices(delivery_pending_since) WHERE delivery_status = 'pending' AND delivery_queued_at IS NULL;
 
 -- 1 from the moment Send numbers an invoice until its invoice.sent webhook event is recorded. Set in the same
 -- batch as the numbering, so the event is owed even when every later step of that request fails; the reconciler
