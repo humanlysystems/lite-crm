@@ -13,8 +13,16 @@ export async function signInWithPasskey(email: string, turnstileToken: string): 
   await api("POST", "/api/auth/passkey/verify", { challengeId, response });
 }
 
-export async function addPasskey(name: string): Promise<void> {
+/** Wraps the one request that stores something, e.g. a screen's Saving…/Saved tracker. */
+type TrackSave = <T>(work: Promise<T>) => Promise<T>;
+const untracked: TrackSave = (work) => work;
+
+/**
+ * Registers a passkey on this device. `trackSave` sees only the verification POST that stores the passkey: the
+ * options request and the browser's own prompt save nothing, and a cancelled prompt must not show Saving….
+ */
+export async function addPasskey(name: string, trackSave: TrackSave = untracked): Promise<void> {
   const { challengeId, options } = await api<{ challengeId: string; options: CreationOptionsJSON }>("POST", "/api/passkeys/register/options");
   const response = await startRegistration({ optionsJSON: options });
-  await api("POST", "/api/passkeys/register/verify", { challengeId, response, name });
+  await trackSave(api("POST", "/api/passkeys/register/verify", { challengeId, response, name }));
 }

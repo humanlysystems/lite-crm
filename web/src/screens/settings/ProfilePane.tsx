@@ -42,7 +42,10 @@ export function ProfilePane({ me, tab, onMeChanged = () => {} }: { me: Me; tab: 
     void load();
   }, [load]);
 
-  /** `saves`: a rename or removal shows Saving… / Saved; adding a passkey is a browser prompt, not a save. */
+  /**
+   * `saves`: the whole action is the save (rename, removal), so it shows Saving… / Saved. Adding a passkey passes
+   * false and tracks only its own storing request (see addPasskey), not the browser prompt before it.
+   */
   async function run(action: () => Promise<unknown>, saves = true) {
     setError("");
     try {
@@ -63,7 +66,7 @@ export function ProfilePane({ me, tab, onMeChanged = () => {} }: { me: Me; tab: 
   return (
     <div className="pane">
       <PaneHead>
-        {tab === "passkeys" && browserSupportsWebAuthn() && <PrimaryAdd label="Add passkey" onClick={() => void run(() => addPasskey("Passkey"), false)} />}
+        {tab === "passkeys" && browserSupportsWebAuthn() && <PrimaryAdd label="Add passkey" onClick={() => void run(() => addPasskey("Passkey", track), false)} />}
       </PaneHead>
       {tab === "profile" && (
         <>
