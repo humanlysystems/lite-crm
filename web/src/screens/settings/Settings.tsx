@@ -269,7 +269,6 @@ export function Settings({ me, path, onCompanySaved, onMeChanged }: { me: Me; pa
 
   const railPages = pages.filter((p) => p.page.group !== null);
   const pinnedPages = pages.filter((p) => p.page.group === null);
-  const groupCount = new Set(railPages.map((p) => p.page.group)).size;
   const shown = resolved.kind === "show" ? resolved : null;
 
   const pageInfo: SettingsPageInfo | null = shown && {
@@ -291,7 +290,8 @@ export function Settings({ me, path, onCompanySaved, onMeChanged }: { me: Me; pa
             <nav aria-label="Settings">
               {railPages.map((p, i) => (
                 <Fragment key={p.page.slug}>
-                  {groupCount > 1 && p.page.group !== railPages[i - 1]?.page.group && <div className="group">{p.page.group}</div>}
+                  {/* Every group keeps its heading, even when it is the only one this person can open (R:746, 813). */}
+                  {p.page.group !== railPages[i - 1]?.page.group && <div className="group">{p.page.group}</div>}
                   <RailLink open={p} current={shown?.open.page.slug} />
                 </Fragment>
               ))}
