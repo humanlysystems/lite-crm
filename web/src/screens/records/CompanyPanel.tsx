@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Composer } from "../../components/Composer";
 import { Icon } from "../../components/Icon";
 import { OwnerSelect } from "../../components/OwnerSelect";
-import { PanelHeader } from "../../components/RecordList";
+import { PanelHeader, RECORD_AVATAR_STYLE } from "../../components/RecordList";
 import { Timeline } from "../../components/Timeline";
 import { api } from "../../lib/api";
 import { type Company, type TimelineEntry, contactName } from "../../lib/crm";
@@ -41,7 +41,7 @@ export function CompanyPanel({ id, me, onClose, onChanged }: { id: string; me: S
 
   return (
     <>
-      <PanelHeader title={company.name} sub={company.domain ?? undefined} avatar={<span className="avatar lg">{initials(company.name, "")}</span>} onClose={onClose} />
+      <PanelHeader title={company.name} sub={company.domain ?? undefined} avatar={<span className="avatar lg" style={RECORD_AVATAR_STYLE}>{initials(company.name, "")}</span>} onClose={onClose} />
       {company.archivedAt && (
         <div className="notice">
           <Icon name="alert" />

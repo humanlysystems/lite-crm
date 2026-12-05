@@ -1,4 +1,5 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { Icon } from "../components/Icon";
 import { api } from "../lib/api";
 import { navigate } from "../lib/router";
 
@@ -95,15 +96,19 @@ export function SearchDialog({ open, onClose }: { open: boolean; onClose: () => 
     >
       {open && (
         <div className="sheet-body">
-          <input
-            autoFocus
-            type="search"
-            placeholder="Search leads, contacts and companies"
-            aria-label="Search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={onKeyDown}
-          />
+          {/* Not in the mock: the field reads like the sidebar's Search, with its icon. */}
+          <div className="search-field">
+            <Icon name="search" />
+            <input
+              autoFocus
+              type="search"
+              placeholder="Search leads, contacts and companies"
+              aria-label="Search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={onKeyDown}
+            />
+          </div>
           {results && (
             <div className="results" role="listbox" aria-label="Results">
               {flat.length === 0 && <div className="none">Nothing matches "{query.trim()}".</div>}

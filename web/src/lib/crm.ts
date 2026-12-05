@@ -110,6 +110,8 @@ export interface EventEntry {
   action: string;
   detail: {
     via?: string;
+    /** The form a received lead came through ("demo request"), recorded on lead.created. */
+    form?: string;
     fields?: string[];
     status?: { from: LeadStatus; to: LeadStatus };
     owner?: { from: string | null; to: string | null; fromName?: string | null; toName?: string | null };

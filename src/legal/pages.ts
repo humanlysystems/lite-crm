@@ -6,19 +6,26 @@ export function escapeHtml(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
-// Same self-hosted font URLs as the web app (copied by scripts/copy-fonts.mjs).
+// The mock's `.legal` screen (mocks/app-logo.html, .legal rules and #s-legal), with its colour tokens written
+// out because this page has no app stylesheet. Same self-hosted font URLs as the web app (scripts/copy-fonts.mjs);
+// the 700 face is there because the mock's 650 headings resolve to it, as they do in the app.
 const STYLE = `
 @font-face{font-family:"IBM Plex Sans";font-weight:400;font-display:swap;src:url("/fonts/ibm-plex-sans-latin-400-normal.woff2") format("woff2")}
 @font-face{font-family:"IBM Plex Sans";font-weight:600;font-display:swap;src:url("/fonts/ibm-plex-sans-latin-600-normal.woff2") format("woff2")}
-:root{color-scheme:light only;font:100%/1.65 "IBM Plex Sans",system-ui,sans-serif;color:#5B6577;background:#fff}
-body{margin:0;-webkit-font-smoothing:antialiased}
-article{max-width:64ch;margin:0 auto;padding:56px 24px 96px;font-size:.9375rem}
-h1{color:#0E1726;font-size:1.75rem;letter-spacing:-.022em;font-weight:600;margin:0 0 4px}
-h2{color:#0E1726;font-size:1rem;font-weight:600;margin:28px 0 6px}
-.meta{color:#8A93A3;font-size:.8125rem;margin:0 0 24px}
-a{color:#8A93A3;text-decoration:none}a:hover{color:#0E1726;text-decoration:underline;text-underline-offset:2px}
-.back{display:inline-block;margin-bottom:28px;font-size:.8125rem}
-footer{margin-top:40px;padding-top:16px;border-top:1px solid rgba(14,23,38,.08);font-size:.8125rem;color:#8A93A3}`;
+@font-face{font-family:"IBM Plex Sans";font-weight:700;font-display:swap;src:url("/fonts/ibm-plex-sans-latin-700-normal.woff2") format("woff2")}
+:root{color-scheme:light only;font:100%/1.45 "IBM Plex Sans",system-ui,sans-serif;color:#0E1726;background:#F4F6F9}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{-webkit-font-smoothing:antialiased;font-size:.875rem}
+.legal{height:100%;overflow:auto;background:#FFFFFF}
+.legal article{max-width:64ch;margin:0 auto;padding:56px 24px 96px;color:#5B6577;font-size:.9375rem;line-height:1.65}
+.legal h1{color:#0E1726;font-size:1.75rem;letter-spacing:-.022em;font-weight:650;margin:0 0 4px}
+.legal h2{color:#0E1726;font-size:1rem;font-weight:600;margin:28px 0 6px}
+.legal .meta{color:#8A93A3;font-size:.8125rem;margin:0 0 24px}
+.legal .back{display:inline-block;margin-bottom:28px;font-size:.8125rem}
+.legal a{color:#8A93A3;text-decoration:none}
+.legal a:hover{color:#0E1726;text-decoration:underline;text-underline-offset:2px}
+.legal footer{margin-top:40px;padding-top:16px;border-top:1px solid rgba(14,23,38,.08);font-size:.8125rem;color:#8A93A3}`;
 
 function sections(page: LegalPage, who: string): string {
   if (page === "privacy") {
@@ -62,13 +69,13 @@ export function renderTextPage(title: string, metaLine: string, bodyHtml: string
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light only"><title>${title}</title><style>${STYLE}</style></head>
-<body><article>
+<body><main class="legal"><article>
 <a class="back" href="/sign-in">Back to sign in</a>
 <h1>${title}</h1>
 <p class="meta">${metaLine}</p>
 ${bodyHtml}
 <footer><a href="https://litecrm.org" target="_blank" rel="noopener">Lite CRM is free and open source.</a></footer>
-</article></body></html>`;
+</article></main></body></html>`;
 }
 
 /** The company name escaped for HTML, or the stand-in used before an Admin has set one. */

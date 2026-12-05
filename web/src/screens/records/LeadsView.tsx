@@ -1,10 +1,9 @@
-import { type CSSProperties, useCallback, useState } from "react";
+import { useCallback, useState } from "react";
 import { Icon } from "../../components/Icon";
+import { OwnerAvatar } from "../../components/OwnerAvatar";
 import { type Column, RecordList } from "../../components/RecordList";
 import { LEAD_STATUS_LABEL, type Lead, announceLeadsChanged } from "../../lib/crm";
-import { personLabel } from "../../lib/directory";
 import { shortWhen } from "../../lib/format";
-import { initials } from "../../lib/initials";
 import { Link, navigate } from "../../lib/router";
 import { canWriteCrm, type SessionUser } from "../../lib/types";
 import { usePaged } from "../../lib/use-paged";
@@ -18,8 +17,6 @@ const VIEWS: { view: View; label: string }[] = [
   { view: "unassigned", label: "Unassigned" },
   { view: "all", label: "All" },
 ];
-
-const avatarStyle = { "--bgc": "#2F86FF" } as CSSProperties;
 
 const COLUMNS: Column<Lead>[] = [
   {
@@ -41,19 +38,8 @@ const COLUMNS: Column<Lead>[] = [
       </span>
     ),
   },
-  { header: "Status", show: "mobile", align: "right", cell: (l) => <span className={`status ${l.status}`}>{LEAD_STATUS_LABEL[l.status]}</span> },
-  {
-    header: "Owner",
-    show: "wide",
-    cell: (l) =>
-      l.owner ? (
-        <span className="avatar" style={avatarStyle} title={personLabel(l.owner)}>
-          {initials(l.owner.name, l.owner.email)}
-        </span>
-      ) : (
-        <span className="faint">Unassigned</span>
-      ),
-  },
+  { header: "Status", show: "mobile", cellAlign: "right", cell: (l) => <span className={`status ${l.status}`}>{LEAD_STATUS_LABEL[l.status]}</span> },
+  { header: "Owner", show: "wide", cell: (l) => <OwnerAvatar owner={l.owner} /> },
   { header: "Received", show: "wide", align: "right", cell: (l) => <span className="num faint">{shortWhen(l.createdAt)}</span> },
 ];
 
@@ -80,8 +66,8 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
         </div>
         <div className="spacer" />
         {canWrite && (
-          <Link to="/settings/data" className="btn quiet hide-m">
-            Import
+          <Link to="/settings/data" className="btn hide-m">
+            Import CSV
           </Link>
         )}
         {canWrite && (

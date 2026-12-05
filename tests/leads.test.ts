@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createLead } from "../src/crm/leads";
 import { json, seedUser, sessionAs } from "./helpers";
 
 type Lead = { id: string; name: string; email: string | null; status: string; version: number; owner: { id: string } | null; matchedContactId: string | null };
@@ -125,6 +126,16 @@ describe("editing leads", () => {
     expect(res.body.lead).toMatchObject({ status: "working", version: 2 });
     const detail = await json<Detail>(env, cookie, "GET", `/api/leads/${lead.id}`);
     expect(detail.body.timeline.find((e) => e.action === "lead.updated")).toMatchObject({ kind: "event", detail: { status: { from: "new", to: "working" } } });
+  });
+
+  it("records the form and the rule's owner on a received lead, for the timeline's two lines", async () => {
+    const { env, cookie } = await sessionAs("admin");
+    const aisha = await seedUser(env, { role: "sales", name: "Aisha" });
+    const base = { email: uniqueEmail(), phone: "", companyName: "", title: "", message: "", consent: "" };
+    const { leadId } = await createLead(env.DB, { ...base, name: "Halima", ownerId: aisha.id, source: { site: "acmelabs.example", form: "demo request" } }, null);
+    const detail = await json<Detail>(env, cookie, "GET", `/api/leads/${leadId}`);
+    const created = detail.body.timeline.find((e) => e.action === "lead.created");
+    expect(created!.detail).toMatchObject({ via: "acmelabs.example", form: "demo request", owner: { from: null, to: aisha.id, toName: "Aisha" } });
   });
 
   it("names the people in an owner change", async () => {

@@ -110,8 +110,9 @@ function eventText(e: EventEntry): string {
   const thing = THING[object] ?? "Record";
   if (verb === "created") {
     if (e.detail.via === "conversion") return `${thing} created from a lead${by(e)}`;
-    return e.detail.via && e.detail.via !== "manual" ? `Received via ${e.detail.via}` : `${thing} added${by(e)}`;
+    return receivedFromOutside(e) ? submittedText(e) : `${thing} added${by(e)}`;
   }
+  if (verb === ASSIGNED_BY_RULE) return `Assigned to ${e.detail.owner?.toName || "someone"} by form rule`;
   if (verb === "converted") return `Converted${e.detail.dealId ? " to a contact and a deal" : " to a contact"}${by(e)}`;
   if (verb === "archived") return `Archived${by(e)}`;
   if (verb === "restored") return `Restored${by(e)}`;
@@ -123,8 +124,31 @@ function eventText(e: EventEntry): string {
   return `${parts.join(". ") || "Updated"}${by(e)}`;
 }
 
+/** A record that came in from a form, the API, a hook or email (not typed in, imported or converted). */
+const receivedFromOutside = (e: EventEntry) => Boolean(e.detail.via) && e.detail.via !== "manual" && e.detail.via !== "conversion";
+
+/** The mock's "Submitted demo request on acmelabs.example". Events saved before the form was recorded keep the old wording. */
+function submittedText(e: EventEntry): string {
+  return e.detail.form ? `Submitted ${e.detail.form} on ${e.detail.via}` : `Received via ${e.detail.via}`;
+}
+
+/** Display-only verb for the second line of a received lead that came with an owner. Never stored. */
+const ASSIGNED_BY_RULE = "assigned_by_rule";
+
+/**
+ * A lead that arrives with an owner already set got it from its source's default owner. The mock shows that as
+ * its own line under the submission ("Assigned to Name by form rule"), so the one created event becomes two rows.
+ */
+function withRuleAssignments(entries: TimelineEntry[]): TimelineEntry[] {
+  return entries.flatMap((e) => {
+    if (e.kind !== "event" || !e.action.endsWith(".created") || !receivedFromOutside(e) || !e.detail.owner?.to) return [e];
+    const object = e.action.split(".")[0];
+    return [e, { ...e, id: `${e.id}-${ASSIGNED_BY_RULE}`, action: `${object}.${ASSIGNED_BY_RULE}` }];
+  });
+}
+
 function eventIcon(e: EventEntry): IconName {
-  if (e.action.endsWith(".created")) return e.detail.via && e.detail.via !== "manual" && e.detail.via !== "conversion" ? "globe" : "plus";
+  if (e.action.endsWith(".created")) return receivedFromOutside(e) ? "globe" : "plus";
   if (e.detail.owner) return "person";
   return "flag";
 }
@@ -237,7 +261,7 @@ export function Timeline({ entries, canWrite, onChanged, dealOrigin }: TimelineP
 
   return (
     <ol className="timeline" aria-label="Activity">
-      {entries.map((e) => {
+      {withRuleAssignments(entries).map((e) => {
         const row = entryRow(e);
         return (
           <li key={`${e.kind}-${e.id}`}>

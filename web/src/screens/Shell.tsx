@@ -1,7 +1,7 @@
-import { type CSSProperties, Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Icon, type IconName } from "../components/Icon";
-import { Sheet } from "../components/Sheet";
 import { Link, usePath } from "../lib/router";
+import { avatarStyle } from "../lib/avatar";
 import { initials } from "../lib/initials";
 import { type Me, canWriteInvoices, rolesLabel } from "../lib/types";
 import { CompanyNameDialog } from "./CompanyNameDialog";
@@ -15,6 +15,7 @@ import { TasksView } from "./TasksView";
 import { DealPage } from "./deals/DealPage";
 import { PipelineView } from "./deals/PipelineView";
 import { EmptyView } from "./EmptyView";
+import { MobileMoreLinks } from "./MobileMoreLinks";
 import { CompaniesView } from "./records/CompaniesView";
 import { ContactsView } from "./records/ContactsView";
 import { LeadsView } from "./records/LeadsView";
@@ -47,7 +48,16 @@ const NAV_GROUPS: NavItem[][] = [
   ],
 ];
 const ALL_ITEMS = NAV_GROUPS.flat();
-const TAB_PATHS = ["/leads", "/pipeline", "/tasks", "/contacts"];
+// The phone tab bar is exactly the mock's five tabs. Everything else in the sidebar is reached from the top of
+// Settings on a phone (MobileMoreLinks), which is why those pages light the Settings tab.
+const TAB_ITEMS: Pick<NavItem, "path" | "label" | "icon">[] = [
+  { path: "/leads", label: "Leads", icon: "inbox" },
+  { path: "/pipeline", label: "Pipeline", icon: "board" },
+  { path: "/tasks", label: "Tasks", icon: "check" },
+  { path: "/contacts", label: "Contacts", icon: "person" },
+  { path: "/settings", label: "Settings", icon: "gear" },
+];
+const REACHED_FROM_SETTINGS_ON_PHONES = ["/settings", "/companies", "/invoices", "/approvals", "/reports"];
 
 /** "/leads/01J…" → "01J…": the record open in a list's side panel. */
 const recordId = (path: string) => path.split("/")[2] || null;
@@ -56,9 +66,14 @@ const under = (path: string, prefix: string) => path === prefix || path.startsWi
 // A deal page belongs to the pipeline, so Pipeline stays lit in the sidebar and tab bar.
 const current = (path: string, prefix: string) => (under(path, prefix) || (prefix === "/pipeline" && under(path, "/deals")) ? "page" : undefined);
 
+/** The tab bar lights Settings for the pages a phone reaches from the top of Settings. */
+function tabCurrent(path: string, tabPath: string): "page" | undefined {
+  if (tabPath === "/settings") return REACHED_FROM_SETTINGS_ON_PHONES.some((prefix) => under(path, prefix)) ? "page" : undefined;
+  return current(path, tabPath);
+}
+
 export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: string) => void }) {
   const path = usePath();
-  const [moreOpen, setMoreOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const counts = useLeadCounts();
   const navCounts = useNavCounts(path);
@@ -143,7 +158,7 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
           </Link>
         </nav>
         <Link to="/settings/profile" className="me">
-          <span className="avatar" style={{ "--bgc": "#2F86FF" } as CSSProperties}>
+          <span className="avatar" style={avatarStyle(user.id)}>
             {initials(user.name, user.email)}
           </span>
           <span style={{ minWidth: 0 }}>
@@ -158,64 +173,20 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
         </a>
       </aside>
 
-      <main className="main">{view}</main>
+      <main className="main">
+        {/* Phones only (CSS hides it on wider screens): the sidebar's other pages, at the top of Settings. */}
+        {current(path, "/settings") && <MobileMoreLinks approver={approver} approvalCount={approvals} onSearch={() => setSearchOpen(true)} />}
+        {view}
+      </main>
 
       <nav className="tabbar" aria-label="Main">
-        {TAB_PATHS.map((p) => {
-          const n = ALL_ITEMS.find((i) => i.path === p)!;
-          return (
-            <Link key={p} to={p} aria-current={current(path, p)}>
-              <Icon name={n.icon} />
-              {n.label}
-            </Link>
-          );
-        })}
-        <button type="button" onClick={() => setMoreOpen(true)} aria-current={current(path, "/companies") ?? current(path, "/invoices") ?? current(path, "/approvals") ?? current(path, "/reports") ?? current(path, "/settings")}>
-          <Icon name="dots" />
-          More
-        </button>
+        {TAB_ITEMS.map((tab) => (
+          <Link key={tab.path} to={tab.path} aria-current={tabCurrent(path, tab.path)}>
+            <Icon name={tab.icon} />
+            {tab.label}
+          </Link>
+        ))}
       </nav>
-
-      <Sheet open={moreOpen} title="More" onClose={() => setMoreOpen(false)}>
-        <div className="sheet-links">
-          <a
-            href="#"
-            onClick={(e) => {
-              e.preventDefault();
-              setMoreOpen(false);
-              setSearchOpen(true);
-            }}
-          >
-            <Icon name="search" />
-            Search
-          </a>
-          <Link to="/companies" onClick={() => setMoreOpen(false)}>
-            <Icon name="building" />
-            Companies
-          </Link>
-          <Link to="/invoices" onClick={() => setMoreOpen(false)}>
-            <Icon name="receipt" />
-            Invoices
-          </Link>
-          {approver && (
-            <Link to="/approvals" onClick={() => setMoreOpen(false)}>
-              <Icon name="flag" />
-              Approvals{approvals > 0 ? ` (${approvals})` : ""}
-            </Link>
-          )}
-          <Link to="/reports" onClick={() => setMoreOpen(false)}>
-            <Icon name="chart" />
-            Reports
-          </Link>
-          <Link to="/settings" onClick={() => setMoreOpen(false)}>
-            <Icon name="gear" />
-            Settings
-          </Link>
-        </div>
-        <a className="more-credit" href="https://litecrm.org" target="_blank" rel="noopener">
-          Lite CRM is free and open source.
-        </a>
-      </Sheet>
 
       <SearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} />
 

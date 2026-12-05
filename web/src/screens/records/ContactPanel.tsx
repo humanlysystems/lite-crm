@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Composer } from "../../components/Composer";
 import { Icon } from "../../components/Icon";
 import { OwnerSelect } from "../../components/OwnerSelect";
-import { PanelHeader } from "../../components/RecordList";
+import { PanelHeader, RECORD_AVATAR_STYLE } from "../../components/RecordList";
 import { Timeline } from "../../components/Timeline";
 import { api } from "../../lib/api";
 import { type Contact, LEAD_STATUS_LABEL, type LeadStatus, type TimelineEntry, contactName } from "../../lib/crm";
@@ -44,7 +44,7 @@ export function ContactPanel({ id, me, onClose, onChanged }: { id: string; me: S
             </>
           ) : undefined
         }
-        avatar={<span className="avatar lg">{initials(`${contact.firstName} ${contact.lastName}`.trim(), contact.email ?? "")}</span>}
+        avatar={<span className="avatar lg" style={RECORD_AVATAR_STYLE}>{initials(`${contact.firstName} ${contact.lastName}`.trim(), contact.email ?? "")}</span>}
         onClose={onClose}
       />
       {contact.archivedAt && (

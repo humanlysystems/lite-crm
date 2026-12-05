@@ -1,8 +1,8 @@
 import { useCallback, useState } from "react";
 import { Icon } from "../../components/Icon";
+import { OwnerAvatar } from "../../components/OwnerAvatar";
 import { type Column, RecordList } from "../../components/RecordList";
 import { type Contact, contactName } from "../../lib/crm";
-import { personLabel } from "../../lib/directory";
 import { navigate } from "../../lib/router";
 import { canWriteCrm, type SessionUser } from "../../lib/types";
 import { usePaged } from "../../lib/use-paged";
@@ -20,9 +20,10 @@ const COLUMNS: Column<Contact>[] = [
       </div>
     ),
   },
-  { header: "Company", show: "mobile", align: "right", cell: (p) => p.company?.name ?? <span className="faint">No company</span> },
+  { header: "Company", show: "mobile", cell: (p) => p.company?.name ?? <span className="faint">No company</span> },
   { header: "Email", show: "wide", cell: (p) => p.email ?? "" },
-  { header: "Owner", show: "wide", cell: (p) => (p.owner ? personLabel(p.owner) : <span className="faint">Unassigned</span>) },
+  // Only the last column is right-aligned, as in the mock's lists.
+  { header: "Owner", show: "wide", align: "right", cell: (p) => <OwnerAvatar owner={p.owner} /> },
 ];
 
 export function ContactsView({ me, selectedId }: { me: SessionUser; selectedId: string | null }) {

@@ -170,7 +170,12 @@ export async function createLead(db: D1Database, input: NewLead, actorId: string
       action: "lead.created",
       objectType: "lead",
       objectId: id,
-      detail: { via: s.site || "manual", ...(input.ownerId ? { owner: { from: null, to: input.ownerId } } : {}) },
+      // `form` lets the timeline read "Submitted demo request on acmelabs.example", as in the mock.
+      detail: {
+        via: s.site || "manual",
+        ...(s.form ? { form: s.form } : {}),
+        ...(input.ownerId ? { owner: { from: null, to: input.ownerId } } : {}),
+      },
     }),
   ]);
   return { leadId: id, deduped: false };

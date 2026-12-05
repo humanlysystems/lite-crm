@@ -25,7 +25,9 @@ test.describe("sign-in screen", () => {
     await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
     await expect(page.getByText(email)).toBeVisible();
     await page.getByRole("button", { name: "Use a different email" }).click();
-    await expect(page.getByLabel("Work email")).toHaveValue("");
+    // As in the mock: the email stays, focused, ready to correct.
+    await expect(page.getByLabel("Work email")).toHaveValue(email);
+    await expect(page.getByLabel("Work email")).toBeFocused();
   });
 
   test("someone without a passkey sees only Sign in", async ({ page }) => {
