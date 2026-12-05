@@ -652,7 +652,9 @@ describe("after completion, reminders and expiry", () => {
     // A copy completed before those rows existed reads the deal's and the task's own rows instead.
     await s.env.DB.prepare("DELETE FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.on_complete'").bind(doc.id).run();
     const older = await json<{ afterCompletion: { kind: string; to?: string; from?: string | null; subject?: string }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`);
-    expect(older.body.afterCompletion).toEqual(detail.body.afterCompletion);
+    // The fallback reads the deal's and the task's rows, whose times can be a millisecond off the document's own.
+    const withoutTimes = (items: object[]) => items.map(({ at: _at, ...rest }: { at?: string }) => rest);
+    expect(withoutTimes(older.body.afterCompletion)).toEqual(withoutTimes(detail.body.afterCompletion));
     // Rows about another document on the same deal don't count.
     await s.env.DB.prepare("UPDATE audit_log SET detail = json_set(detail, '$.documentId', 'other') WHERE action IN ('deal.stage_changed', 'activity.created') AND json_extract(detail, '$.documentId') = ?")
       .bind(doc.id)
