@@ -101,7 +101,7 @@ test("Accounts sets up a tax rate and payment link; the business profile stays r
   await expect(page.getByRole("button", { name: "Add ID" })).toBeVisible();
 });
 
-test("a won deal becomes an invoice: edit the draft, send it, share the link, mark it paid", async ({ page, context }) => {
+test("a won deal becomes an invoice: edit the draft, send it, share the link, mark it paid", async ({ page, context, isMobile }) => {
   await signInAs(page, "sales", "Sam Sales");
   const name = `Invoice deal ${tag()}`;
   await page.goto("/pipeline");
@@ -171,7 +171,8 @@ test("a won deal becomes an invoice: edit the draft, send it, share the link, ma
   await expect(page.getByLabel("History").getByText(/Marked paid by .*Wire ref 4471/)).toBeVisible();
 
   await page.goto("/invoices");
-  await page.getByRole("button", { name: "Paid" }).click();
+  // Phones keep All, Sent and Overdue; a paid invoice shows under All there.
+  await page.getByRole("button", { name: isMobile ? "All" : "Paid", exact: true }).click();
   await expect(page.getByLabel("Invoices").getByText(number)).toBeVisible();
 });
 

@@ -95,7 +95,9 @@ test("an NDA goes from a deal through approval and two signatures to a verified 
   await expect(page.getByRole("heading", { name: dealName, level: 1 })).toBeVisible();
   await page.getByRole("button", { name: "Send document" }).click();
   const picker = page.getByRole("dialog", { name: "Send a document" });
-  await picker.getByRole("radio", { name: new RegExp(templateName) }).check();
+  // The radio sits inside its list row, which takes the click, as a person picks it.
+  await picker.locator("label", { hasText: templateName }).click();
+  await expect(picker.getByRole("radio", { name: new RegExp(templateName) })).toBeChecked();
   await picker.getByRole("button", { name: "Create draft" }).click();
   // The Send document page: a draft, previewed, with one primary action.
   const status = page.locator(".toolbar .status");

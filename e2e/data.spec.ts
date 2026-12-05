@@ -65,7 +65,7 @@ test("an Admin checks a Pipedrive file, imports it, exports leads and finds both
   await expect(entries).toContainText("Export downloaded");
 });
 
-test("Reports shows the summary and switches period", async ({ page }) => {
+test("Reports shows the summary and switches period", async ({ page, isMobile }) => {
   const manager = seedUser("manager", "Max Manager");
   await signIn(page, manager.id);
   await page.goto("/reports");
@@ -73,8 +73,10 @@ test("Reports shows the summary and switches period", async ({ page }) => {
   const summary = page.getByLabel("Summary");
   await expect(summary).toContainText("Win rate");
   await expect(summary).toContainText("Cost per won deal");
-  await page.getByRole("button", { name: "All time" }).click();
-  await expect(page.getByRole("button", { name: "All time" })).toHaveAttribute("aria-pressed", "true");
+  // Phones show the two middle periods only, as the mock's phone toolbars drop secondary filters.
+  const period = isMobile ? "12 months" : "All time";
+  await page.getByRole("button", { name: period }).click();
+  await expect(page.getByRole("button", { name: period })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByLabel("Open pipeline")).toBeVisible();
 });
 
