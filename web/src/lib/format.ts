@@ -33,6 +33,11 @@ export function longWhen(iso: string, now = new Date()): string {
   return `${date}, ${time(d)}`;
 }
 
+/** A signature's time as the mock's signature block writes it: "4 Dec 2026, 11:05 GST". */
+export function signedWhen(iso: string): string {
+  return new Date(iso).toLocaleString(LOCALE, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
+}
+
 /** A due date as the mock writes it: "Fri 4 Dec" (with the year when it isn't this year). */
 export function dueDay(iso: string, now = new Date()): string {
   const d = new Date(iso);

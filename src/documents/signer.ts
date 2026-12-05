@@ -74,6 +74,23 @@ function assertOpen(ctx: SignerContext): void {
   if (ctx.blocked) throw new AppError(409, "not_open", ctx.blocked);
 }
 
+/**
+ * Whether the code page should ask for a code by itself when it opens (the mock sends one straight away).
+ * Read-only: the page's script then posts to the same /code endpoint as "Send a new code", so the resend gap,
+ * the per-link lockout and the rate limit all still apply. False while a code is live, so reloading the page
+ * never mails another one, and false once the link is locked out.
+ */
+export async function codeDueOnOpen(env: Env, ctx: SignerContext, now = new Date()): Promise<boolean> {
+  if (ctx.blocked) return false;
+  const existing = await env.DB.prepare("SELECT expires_at, created_at, failed_total FROM signer_codes WHERE recipient_id = ?")
+    .bind(ctx.row.id)
+    .first<{ expires_at: string; created_at: string; failed_total: number }>();
+  if (!existing) return true;
+  if (existing.failed_total >= MAX_FAILED_CODES_PER_LINK) return false;
+  if (existing.expires_at > now.toISOString()) return false;
+  return now.getTime() - Date.parse(existing.created_at) >= CODE_RESEND_GAP;
+}
+
 /** Emails a fresh code. Records `viewed` on the first request and `code_sent` every time. */
 export async function requestCode(env: Env, ctx: SignerContext, facts: RequestFacts, now = new Date()): Promise<void> {
   assertOpen(ctx);

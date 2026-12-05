@@ -5,19 +5,23 @@ import { z } from "zod";
 import { auditStatement } from "../audit";
 import { requireRole, requireUser } from "../auth/require-user";
 import { canSee, ownerScope } from "../crm/visibility";
-import { actionableApproval, approveDocument, documentView, remindDocument, returnDocument, sendDocument, voidDocument } from "../documents/flow";
-import { fillMergeFields } from "../documents/merge";
-import { renderDocumentHtml } from "../documents/render";
+import { actionableApproval, approveDocument, completionTaskSubject, documentView, remindDocument, returnDocument, sendDocument, voidDocument } from "../documents/flow";
+import { fillMergeFields, remainingPlaceholders } from "../documents/merge";
+import { paperBodyHtml, renderDocumentHtml } from "../documents/render";
 import {
+  type DocRouteRow,
   type DocumentRow,
   type RouteDraftRow,
   type SubjectType,
   documentJson,
+  documentPhase,
   loadDocRoute,
   loadDocument,
   mergeValuesFor,
   subjectFacts,
 } from "../documents/repo";
+import { getBusinessProfile } from "../invoices/billing-settings";
+import { dataUrl } from "../invoices/images";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
@@ -42,23 +46,44 @@ const RouteRowSchema = z.object({
 /** A draft carries the whole document body (up to 100k characters), past the default 64 KB JSON cap. */
 const DRAFT_JSON_BYTES = jsonCapForText(100_000);
 
+/**
+ * This copy's own settings, from the draft's side panel: the seal, reminders and what happens once everyone
+ * has signed. They start as the template's (copied at creation) and the sender may change them per copy.
+ */
+const DraftOptionsSchema = z.object({
+  remindEveryDays: z.number().int().min(0).max(30),
+  needsSeal: z.boolean(),
+  onComplete: z.object({ stageId: z.string().max(64).nullable().optional(), createTask: z.boolean().optional(), offerInvoice: z.boolean().optional() }),
+});
+
 const DraftBody = z.object({
   version: z.number().int().min(1),
   title: z.string().trim().min(1).max(200),
   body: z.string().max(100_000),
   route: z.array(RouteRowSchema).max(20),
+  // Optional so older clients (and tests) that only save text and route keep working.
+  options: DraftOptionsSchema.optional(),
 });
 
-async function assertSubjectVisible(c: Context<AppEnv>, type: SubjectType, id: string) {
+type SubjectFacts = Awaited<ReturnType<typeof subjectFacts>>;
+
+async function assertSubjectVisible(c: Context<AppEnv>, type: SubjectType, id: string): Promise<SubjectFacts> {
   const facts = await subjectFacts(c.env.DB, type, id);
   if (!canSee(await ownerScope(c), facts.info.ownerId)) throw new AppError(404, "not_found", "Not found.");
   return facts;
 }
 
-async function visibleDocument(c: Context<AppEnv>): Promise<{ doc: DocumentRow; subjectName: string }> {
+async function visibleDocument(c: Context<AppEnv>): Promise<{ doc: DocumentRow; subjectName: string; facts: SubjectFacts }> {
   const doc = await loadDocument(c.env.DB, c.req.param("id")!);
   const facts = await assertSubjectVisible(c, doc.subject_type, doc.subject_id);
-  return { doc, subjectName: facts.info.name };
+  return { doc, subjectName: facts.info.name, facts };
+}
+
+/** A stage picked for "Move the deal to" must be a live stage; completion checks again before moving. */
+async function assertLiveStage(db: D1Database, stageId: string | null | undefined): Promise<void> {
+  if (!stageId) return;
+  const stage = await db.prepare("SELECT 1 FROM stages WHERE id = ? AND archived_at IS NULL").bind(stageId).first();
+  if (!stage) throw new AppError(400, "bad_stage", "That stage no longer exists. Pick another.");
 }
 
 /** The default route of a template, filled from the record: the client signer, the record's owner, named people. */
@@ -78,11 +103,11 @@ async function routeFromTemplate(db: D1Database, raw: string, signer: { name: st
 }
 
 /** The live route for the tracker: each row with when it was emailed, opened and acted on. */
-async function trackerJson(db: D1Database, doc: DocumentRow) {
-  const [route, events] = await Promise.all([
-    loadDocRoute(db, doc.id),
-    db.prepare("SELECT recipient_id, kind, at FROM doc_events WHERE document_id = ? AND recipient_id IS NOT NULL AND at >= ?").bind(doc.id, doc.sent_at ?? "").all<{ recipient_id: string; kind: string; at: string }>(),
-  ]);
+async function trackerJson(db: D1Database, doc: DocumentRow, route: DocRouteRow[]) {
+  const events = await db
+    .prepare("SELECT recipient_id, kind, at FROM doc_events WHERE document_id = ? AND recipient_id IS NOT NULL AND at >= ?")
+    .bind(doc.id, doc.sent_at ?? "")
+    .all<{ recipient_id: string; kind: string; at: string }>();
   const first = (id: string, kind: string) => events.results.find((e) => e.recipient_id === id && e.kind === kind)?.at ?? null;
   return route.map((r) => ({
     id: r.id,
@@ -94,17 +119,104 @@ async function trackerJson(db: D1Database, doc: DocumentRow) {
     status: r.status,
     note: r.note,
     actedAt: r.acted_at,
+    // The name they typed, for the paper's signature block (the drawn image stays in the PDF only).
+    typedName: r.typed_name,
     notifiedAt: first(r.id, "sent"),
     viewedAt: first(r.id, "viewed"),
   }));
 }
 
-async function fullJson(c: Context<AppEnv>, doc: DocumentRow, subjectName: string) {
-  const sender = doc.sender_id ? await c.env.DB.prepare("SELECT name, email FROM users WHERE id = ?").bind(doc.sender_id).first<{ name: string; email: string }>() : null;
+const userName = async (db: D1Database, id: string | null) => {
+  if (!id) return null;
+  const user = await db.prepare("SELECT name, email FROM users WHERE id = ?").bind(id).first<{ name: string; email: string }>();
+  return user ? user.name || user.email : null;
+};
+
+/** The template a copy was made from, so the draft's Template picker can show it. */
+async function templateIdOf(db: D1Database, doc: DocumentRow): Promise<string | null> {
+  if (!doc.template_version_id) return null;
+  const row = await db.prepare("SELECT template_id FROM doc_template_versions WHERE id = ?").bind(doc.template_version_id).first<{ template_id: string }>();
+  return row?.template_id ?? null;
+}
+
+/** On a draft an approver returned: who returned it and their note, for the side panel's notice. */
+async function returnedNote(db: D1Database, route: DocRouteRow[]): Promise<{ by: string; note: string } | null> {
+  const row = route.find((r) => r.status === "returned");
+  if (!row) return null;
+  return { by: (await userName(db, row.acted_by)) ?? (row.name || "An approver"), note: row.note };
+}
+
+/**
+ * The seal on a completed copy's paper, only when completion actually applied it (audited then). Staff who can
+ * open the document can already download the signed PDF that carries it.
+ */
+async function appliedSealImage(env: Env, doc: DocumentRow): Promise<string | null> {
+  if (doc.status !== "completed") return null;
+  const applied = await env.DB.prepare("SELECT 1 FROM audit_log WHERE action = 'document.seal_applied' AND object_id = ? LIMIT 1").bind(doc.id).first();
+  if (!applied) return null;
+  const { sealKey } = await getBusinessProfile(env.DB);
+  const object = sealKey ? await env.FILES.get(sealKey) : null;
+  return object ? dataUrl("image/png", await object.arrayBuffer()) : null;
+}
+
+type AfterCompletionItem =
+  | { kind: "emailed"; names: string[]; at: string }
+  | { kind: "stage"; from: string | null; to: string; at: string }
+  | { kind: "task"; owner: string | null; subject: string; at: string };
+
+/** "What happened next" on a completed copy: the final email, and what completion did to the deal (audited). */
+async function afterCompletion(db: D1Database, doc: DocumentRow, route: DocRouteRow[]): Promise<AfterCompletionItem[]> {
+  if (doc.status !== "completed" || !doc.final_sha256) return [];
+  const items: AfterCompletionItem[] = [];
+  const names = [...new Set(route.filter((r) => r.role === "sign" || r.role === "copy").map((r) => r.name || r.email))];
+  items.push({ kind: "emailed", names, at: doc.completed_at ?? doc.updated_at });
+  const { results } = await db
+    .prepare("SELECT action, at, detail FROM audit_log WHERE action IN ('deal.stage_changed', 'activity.created') AND json_extract(detail, '$.documentId') = ? ORDER BY at")
+    .bind(doc.id)
+    .all<{ action: string; at: string; detail: string }>();
+  for (const row of results) {
+    const detail = JSON.parse(row.detail) as { stageId?: string; fromStageId?: string | null; ownerId?: string | null; subject?: string };
+    if (row.action === "deal.stage_changed") items.push({ kind: "stage", from: await stageName(db, detail.fromStageId ?? null), to: (await stageName(db, detail.stageId ?? null)) ?? "", at: row.at });
+    else items.push({ kind: "task", owner: await userName(db, detail.ownerId ?? null), subject: detail.subject ?? "", at: row.at });
+  }
+  return items;
+}
+
+async function stageName(db: D1Database, id: string | null): Promise<string | null> {
+  if (!id) return null;
+  return (await db.prepare("SELECT name FROM stages WHERE id = ?").bind(id).first<{ name: string }>())?.name ?? null;
+}
+
+/** For the draft's "Create a task for X: …" line: the deal owner gets the task, else the sender. */
+async function completionTaskPreview(db: D1Database, doc: DocumentRow, facts: SubjectFacts, viewerName: string) {
+  if (doc.subject_type !== "deal" || doc.status !== "draft") return null;
+  return { owner: (await userName(db, facts.info.ownerId)) ?? viewerName, subject: completionTaskSubject(doc.title) };
+}
+
+async function fullJson(c: Context<AppEnv>, doc: DocumentRow, facts: SubjectFacts) {
+  const db = c.env.DB;
+  const viewer = c.get("user");
+  const viewerName = viewer.name || viewer.email;
+  const isDraft = doc.status === "draft";
+  const [senderName, route, templateId, canApprove] = await Promise.all([
+    userName(db, doc.sender_id),
+    loadDocRoute(db, doc.id),
+    templateIdOf(db, doc),
+    actionableApproval(db, doc, viewer.id).then((row) => row !== null),
+  ]);
+  // A draft's preview fills its fields the way Send will; the viewer stands in for {{sender.name}}.
+  const fieldValues = isDraft ? await mergeValuesFor(db, facts, viewerName) : null;
+  const missing = fieldValues ? remainingPlaceholders(fillMergeFields(doc.body_markdown, fieldValues)) : undefined;
   return {
-    document: documentJson(doc, { subjectName, senderName: sender ? sender.name || sender.email : null }),
-    tracker: doc.status === "draft" ? [] : await trackerJson(c.env.DB, doc),
-    canApprove: (await actionableApproval(c.env.DB, doc, c.get("user").id)) !== null,
+    document: documentJson(doc, { subjectName: facts.info.name, senderName, phase: documentPhase(doc.status, route), missing }),
+    tracker: isDraft ? [] : await trackerJson(db, doc, route),
+    canApprove,
+    templateId,
+    bodyHtml: paperBodyHtml(doc.title, doc.body_markdown, fieldValues),
+    returned: isDraft ? await returnedNote(db, route) : null,
+    completionTask: await completionTaskPreview(db, doc, facts, viewerName),
+    sealImage: await appliedSealImage(c.env, doc),
+    afterCompletion: await afterCompletion(db, doc, route),
   };
 }
 
@@ -137,8 +249,13 @@ export const documentRoutes = new Hono<AppEnv>()
     if (!type.success || !id) throw new AppError(400, "invalid_input", "Say which record.");
     const facts = await assertSubjectVisible(c, type.data, id);
     const { results } = await c.env.DB.prepare("SELECT * FROM documents WHERE subject_type = ? AND subject_id = ? ORDER BY created_at DESC LIMIT 100").bind(type.data, id).all<DocumentRow>();
+    // Live copies need their route to tell "Waiting for approval" from "Signing" and to say whose turn it is.
     const documents = await Promise.all(
-      results.map(async (d) => ({ ...documentJson(d, { subjectName: facts.info.name }), progress: await routeProgress(c.env.DB, d) })),
+      results.map(async (d) => {
+        const live = d.status === "sent" || d.status === "partially_signed";
+        const phase = live ? documentPhase(d.status, await loadDocRoute(c.env.DB, d.id)) : null;
+        return { ...documentJson(d, { subjectName: facts.info.name, phase }), progress: await routeProgress(c.env.DB, d) };
+      }),
     );
     return c.json({ documents });
   })
@@ -149,7 +266,6 @@ export const documentRoutes = new Hono<AppEnv>()
     const template = await loadTemplate(c.env.DB, body.templateId);
     if (template.archived_at) throw new AppError(409, "archived", "That template has been archived.");
     const actor = c.get("user");
-    const values = await mergeValuesFor(c.env.DB, facts, actor.name || actor.email);
     const route = await routeFromTemplate(c.env.DB, template.default_route, facts.signer, facts.info.ownerId);
     const id = newId();
     const at = nowIso();
@@ -164,7 +280,9 @@ export const documentRoutes = new Hono<AppEnv>()
         body.subjectId,
         `${template.name} for ${facts.info.name}`.slice(0, 200),
         template.type_label,
-        fillMergeFields(template.body_markdown, values),
+        // The template's text as it is, {{fields}} and all: the preview shows what each will be, and Send
+        // fills them (flow.ts sendDocument). The mock's editor shows the fields, not the filled values.
+        template.body_markdown,
         JSON.stringify(route),
         template.options,
         at,
@@ -174,26 +292,69 @@ export const documentRoutes = new Hono<AppEnv>()
       ),
       auditStatement(c.env.DB, { actorId: actor.id, action: "document.created", objectType: "document", objectId: id, detail: { templateId: template.id, version: template.current_version } }),
     ]);
-    return c.json(await fullJson(c, await loadDocument(c.env.DB, id), facts.info.name), 201);
+    return c.json(await fullJson(c, await loadDocument(c.env.DB, id), facts), 201);
   })
 
   .get("/:id", async (c) => {
-    const { doc, subjectName } = await visibleDocument(c);
-    return c.json(await fullJson(c, doc, subjectName));
+    const { doc, facts } = await visibleDocument(c);
+    return c.json(await fullJson(c, doc, facts));
   })
 
   .put("/:id", DOCUMENT_SENDERS, async (c) => {
     const body = await parseJson(c, DraftBody, DRAFT_JSON_BYTES);
-    const { doc, subjectName } = await visibleDocument(c);
+    const { doc, facts } = await visibleDocument(c);
     if (doc.status !== "draft") throw new AppError(409, "not_draft", "Only a draft can be edited.");
+    await assertLiveStage(c.env.DB, body.options?.onComplete.stageId);
     const actor = c.get("user");
+    const options = body.options ? JSON.stringify(body.options) : doc.options;
     const update = await c.env.DB.prepare(
-      "UPDATE documents SET title = ?, body_markdown = ?, route_draft = ?, version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'draft' AND version = ?",
+      "UPDATE documents SET title = ?, body_markdown = ?, route_draft = ?, options = ?, version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'draft' AND version = ?",
     )
-      .bind(body.title, body.body, JSON.stringify(body.route), nowIso(), actor.id, doc.id, body.version)
+      .bind(body.title, body.body, JSON.stringify(body.route), options, nowIso(), actor.id, doc.id, body.version)
       .run();
     if (update.meta.changes !== 1) throw new AppError(409, "stale", "This document changed since you opened it. Reload and try again.");
-    return c.json(await fullJson(c, await loadDocument(c.env.DB, doc.id), subjectName));
+    return c.json(await fullJson(c, await loadDocument(c.env.DB, doc.id), facts));
+  })
+
+  /**
+   * The draft's Template picker: starts this copy again from another template (its text, route and options),
+   * keeping the copy's id. Guarded by version like a save, so it can't overwrite edits made meanwhile.
+   */
+  .post("/:id/template", DOCUMENT_SENDERS, async (c) => {
+    const body = await parseJson(c, z.object({ version: z.number().int().min(1), templateId: z.string().max(64) }));
+    const { doc, facts } = await visibleDocument(c);
+    if (doc.status !== "draft") throw new AppError(409, "not_draft", "Only a draft can be edited.");
+    const template = await loadTemplate(c.env.DB, body.templateId);
+    if (template.archived_at) throw new AppError(409, "archived", "That template has been archived.");
+    const route = await routeFromTemplate(c.env.DB, template.default_route, facts.signer, facts.info.ownerId);
+    const actor = c.get("user");
+    const at = nowIso();
+    const [update] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE documents SET template_version_id = ?, title = ?, type_label = ?, body_markdown = ?, route_draft = ?, options = ?, version = version + 1, updated_at = ?, updated_by = ?
+          WHERE id = ? AND status = 'draft' AND version = ?`,
+      ).bind(
+        template.version_id,
+        `${template.name} for ${facts.info.name}`.slice(0, 200),
+        template.type_label,
+        template.body_markdown,
+        JSON.stringify(route),
+        template.options,
+        at,
+        actor.id,
+        doc.id,
+        body.version,
+      ),
+      c.env.DB.prepare("INSERT INTO audit_log (id, at, actor_id, action, object_type, object_id, detail) SELECT ?, ?, ?, 'document.template_changed', 'document', ?, ? WHERE changes() = 1").bind(
+        newId(),
+        at,
+        actor.id,
+        doc.id,
+        JSON.stringify({ templateId: template.id, version: template.current_version }),
+      ),
+    ]);
+    if (update!.meta.changes !== 1) throw new AppError(409, "stale", "This document changed since you opened it. Reload and try again.");
+    return c.json(await fullJson(c, await loadDocument(c.env.DB, doc.id), facts));
   })
 
   .delete("/:id", DOCUMENT_SENDERS, async (c) => {
@@ -209,42 +370,48 @@ export const documentRoutes = new Hono<AppEnv>()
   })
 
   .get("/:id/preview", async (c) => {
-    const { doc } = await visibleDocument(c);
-    const html = renderDocumentHtml(await documentView(c.env, doc), { markMissing: doc.status === "draft" });
+    const { doc, facts } = await visibleDocument(c);
+    const view = await documentView(c.env, doc);
+    if (doc.status === "draft") {
+      // Filled as Send would fill it, so only what nothing fills stays marked.
+      const viewer = c.get("user");
+      view.bodyMarkdown = fillMergeFields(doc.body_markdown, await mergeValuesFor(c.env.DB, facts, viewer.name || viewer.email));
+    }
+    const html = renderDocumentHtml(view, { markMissing: doc.status === "draft" });
     return new Response(html, { headers: PREVIEW_HEADERS });
   })
 
   .post("/:id/send", DOCUMENT_SENDERS, async (c) => {
     const { version } = await parseJson(c, z.object({ version: z.number().int().min(1) }));
-    const { subjectName } = await visibleDocument(c);
+    const { facts } = await visibleDocument(c);
     // Admins and Managers set templates' approval steps, so they may also change them on one document.
     const user = c.get("user");
     const mayChangeApproval = hasAnyRole(user, "admin", "manager");
-    return c.json(await fullJson(c, await sendDocument(c.env, c.req.param("id"), version, user.id, mayChangeApproval), subjectName));
+    return c.json(await fullJson(c, await sendDocument(c.env, c.req.param("id"), version, user.id, mayChangeApproval), facts));
   })
 
   // Approvers act on what's waiting for them whatever their role, like invoice approval.
   .post("/:id/approve", async (c) => {
     const { note } = await parseJson(c, z.object({ note: z.string().trim().max(1000).default("") }));
-    const { subjectName } = await visibleDocument(c);
+    const { facts } = await visibleDocument(c);
     const user = c.get("user");
-    return c.json(await fullJson(c, await approveDocument(c.env, c.req.param("id"), user, note), subjectName));
+    return c.json(await fullJson(c, await approveDocument(c.env, c.req.param("id"), user, note), facts));
   })
   .post("/:id/return", async (c) => {
     const { note } = await parseJson(c, z.object({ note: z.string().trim().min(1).max(1000) }));
-    const { subjectName } = await visibleDocument(c);
+    const { facts } = await visibleDocument(c);
     const user = c.get("user");
-    return c.json(await fullJson(c, await returnDocument(c.env, c.req.param("id"), user, note), subjectName));
+    return c.json(await fullJson(c, await returnDocument(c.env, c.req.param("id"), user, note), facts));
   })
 
   .post("/:id/remind", DOCUMENT_SENDERS, async (c) => {
-    const { doc, subjectName } = await visibleDocument(c);
+    const { doc, facts } = await visibleDocument(c);
     const count = await remindDocument(c.env, doc, c.get("user").id);
-    return c.json({ ...(await fullJson(c, await loadDocument(c.env.DB, doc.id), subjectName)), reminded: count });
+    return c.json({ ...(await fullJson(c, await loadDocument(c.env.DB, doc.id), facts)), reminded: count });
   })
   .post("/:id/void", DOCUMENT_SENDERS, async (c) => {
-    const { subjectName } = await visibleDocument(c);
-    return c.json(await fullJson(c, await voidDocument(c.env, c.req.param("id"), c.get("user").id), subjectName));
+    const { facts } = await visibleDocument(c);
+    return c.json(await fullJson(c, await voidDocument(c.env, c.req.param("id"), c.get("user").id), facts));
   })
 
   /** The signed PDF once complete, else the original sent copy. Read from R2; never rendered here. */

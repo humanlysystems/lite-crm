@@ -610,10 +610,8 @@ button.link:hover { text-decoration: underline; }
 /* Plan 10: documents and e-sign */
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 18px; }
 .row-between .section-title { margin: 0; }
-.doc-body { width: 100%; min-height: 320px; font: inherit; font-size: .875rem; line-height: 1.6; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--r-s); resize: vertical; }
-.doc-frame { height: 720px; }
-.hash-line { font-size: .75rem; margin: 0 0 6px; overflow-wrap: anywhere; }
-.hash-line code { font-size: .72rem; }
+/* Only the template editor's textarea: the paper's .doc-body div (shared docview below) must not get a frame. */
+textarea.doc-body { width: 100%; min-height: 320px; font: inherit; font-size: .875rem; line-height: 1.6; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--r-s); resize: vertical; }
 .route-rows { display: grid; gap: 8px; margin: 10px 0 16px; }
 .route-row { display: grid; grid-template-columns: 64px 140px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.3fr) auto; gap: 8px; align-items: center; }
 .route-row input, .route-row select { height: 32px; min-width: 0; }
@@ -653,6 +651,16 @@ button.link:hover { text-decoration: underline; }
 .pane .field-row label { color: var(--ink-2); }
 .pane .field-row input, .pane .field-row select { height: 32px; border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 10px; background: var(--surface); font: inherit; min-width: 0; }
 .pane .field-row input:disabled { background: var(--surface-2); color: var(--ink-2); }
+/* shared docview (mock ~361-434) */
+/* The preview needs ~760px; below that the side panel moves under the paper. */
+@media (max-width: 1240px) {
+  .docview { grid-template-columns: 1fr; height: auto; }
+  .side { border-left: 0; border-top: 1px solid var(--line); padding-bottom: 120px; }
+  .desk { padding-bottom: 28px; }
+  .signwrap { grid-template-columns: 1fr; }
+  .signpanel { position: static; }
+}
+.paper input, .paper select { width: 100%; border: 1px solid var(--line-strong); border-radius: 6px; height: 30px; padding: 0 8px; background: var(--surface); }
 .tpl-thumb { width: 54px; height: 70px; border-radius: 4px; border: 1px solid var(--line-strong); background: #fff; padding: 6px 5px; display: grid; gap: 3px; align-content: start; flex: none; }
 .tpl-thumb i { display: block; height: 3px; border-radius: 2px; background: var(--line-strong); }
 .tpl-thumb i.band { height: 12px; background: var(--ink); margin: -6px -5px 3px; border-radius: 3px 3px 0 0; }
@@ -668,3 +676,28 @@ button.link:hover { text-decoration: underline; }
   .pane .hide-m { display: none; }
   .logo-box { width: 140px; }
 }
+.paper .seal { position: absolute; width: 112px; height: 112px; transform: rotate(-12deg); opacity: .9; }
+.paper .doc-body h2 { font-size: 1.125rem; margin: 0 0 14px; }
+.paper .doc-body h3 { font-size: .875rem; margin: 18px 0 6px; }
+.paper .doc-body p { margin: 0 0 10px; line-height: 1.65; color: var(--ink); }
+mark.f { background: color-mix(in srgb, var(--accent) 14%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
+mark.f.missing { background: color-mix(in srgb, var(--bad) 16%, transparent); }
+/* Once sent, fields are plain text: highlights are only a sender's preview aid. */
+.paper.final mark.f { background: none; padding: 0; }
+.route select.inline { height: 26px; font-size: .78rem; }
+.route .stepin { width: 24px; height: 24px; border: 1px solid var(--line-strong); border-radius: 50%; text-align: center; font-size: .72rem; font-weight: 600; padding: 0; }
+.editor { width: 100%; min-height: 520px; border: 1px solid var(--line-strong); border-radius: var(--r-m); padding: 16px; font: .8125rem/1.7 "IBM Plex Mono", ui-monospace, monospace; background: #fff; resize: vertical; display: block; max-width: 720px; margin: 0 auto; }
+/* end shared docview */
+
+/* Send document page (mock v-doc ~910-925). Pieces the mock keeps with the signer page (~456-457), and
+   app-only bits: Voided/Expired status, the clickable person in a route card, Markdown lists in the paper. */
+.typed { font-family: "Snell Roundhand", "Segoe Script", "Brush Script MT", cursive; font-size: 1.6rem; min-height: 40px; color: #1B3A8A; padding: 4px 2px; border-bottom: 1px solid var(--line-strong); margin-bottom: 14px; }
+.hash { font: .7rem/1.5 "IBM Plex Mono", monospace; color: var(--ink-3); overflow-wrap: anywhere; }
+.status.void { --c: var(--idle); }
+.status.void::before { border-radius: 1px; }
+.route button.who2 { border: 0; background: none; padding: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.route button.who2:hover b { text-decoration: underline; }
+.paper .doc-body h4 { font-size: .8125rem; margin: 14px 0 4px; }
+.paper .doc-body ul { margin: 0 0 10px; padding-left: 20px; line-height: 1.65; }
+.paper .doc-body a { color: var(--accent); }
+.paper img.seal { object-fit: contain; }
