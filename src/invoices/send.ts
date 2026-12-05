@@ -60,10 +60,43 @@ export class SendCommittedError extends Error {
   }
 }
 
-/** Finishes a send that sendInvoice committed but could not report: queues the email (or records why not). */
+/** Shown when a committed send was queued (or marked failed) but the invoice could not be read back for the reply. */
+export const SENT_BUT_NOT_SHOWN = "The invoice was sent, but it could not be shown. Reload the page to see it.";
+
+/**
+ * Finishes a send that sendInvoice committed but could not report: queues the email (or records why not).
+ *
+ * The queueing uses only the id and view token the error carries, and runs before any read of the invoice: the
+ * failure that got us here may have been the post-commit reload itself, and a second failing reload must not
+ * leave a numbered invoice 'pending' with no job behind it. The reload afterwards is only for the response.
+ */
 export async function deliverCommittedSend(env: Env, committed: SendCommittedError): Promise<InvoiceRow> {
   console.error(JSON.stringify({ level: "error", message: committed.message }));
-  return afterSend(env, await loadInvoice(env.DB, committed.invoiceId), committed.viewToken);
+  await queueDeliveryReportingFailure(env, committed.invoiceId, committed.viewToken);
+  let sent: InvoiceRow;
+  try {
+    sent = await loadInvoice(env.DB, committed.invoiceId);
+  } catch (reloadFailure) {
+    console.error(JSON.stringify({ level: "error", invoiceId: committed.invoiceId, message: reloadFailure instanceof Error ? reloadFailure.message : String(reloadFailure) }));
+    // Delivery is already queued, or marked failed so Email again shows once the page reloads. Deferred: the
+    // invoice.sent webhook needs the row, so it is not emitted on this path.
+    throw new AppError(503, "sent_not_shown", SENT_BUT_NOT_SHOWN);
+  }
+  await emitSentEvent(env, sent);
+  return sent;
+}
+
+/**
+ * queueDelivery, except that a failure to record the queue failure (the database is unreachable too) is logged
+ * rather than thrown, so the caller can still answer. The invoice then stays 'pending' with no job; nothing
+ * more can be written about it until the database is back.
+ */
+async function queueDeliveryReportingFailure(env: Env, invoiceId: string, viewToken: string): Promise<void> {
+  try {
+    await queueDelivery(env, invoiceId, viewToken);
+  } catch (recordFailure) {
+    console.error(JSON.stringify({ level: "error", invoiceId, message: recordFailure instanceof Error ? recordFailure.message : String(recordFailure) }));
+  }
 }
 
 export interface SendOptions {
@@ -188,8 +221,13 @@ export async function queueDelivery(env: Env, invoiceId: string, viewToken: stri
 export async function afterSend(env: Env, invoice: InvoiceRow, viewToken: string): Promise<InvoiceRow> {
   const queued = await queueDelivery(env, invoice.id, viewToken);
   const current = queued ? invoice : await loadInvoice(env.DB, invoice.id);
-  if (invoice.kind === "invoice") await emitSafely(env, "invoice.sent", async () => ({ invoice: invoiceJson(invoice, await loadLines(env.DB, invoice.id)) }));
+  await emitSentEvent(env, invoice);
   return current;
+}
+
+/** The invoice.sent webhook event; credit notes have none. */
+async function emitSentEvent(env: Env, invoice: InvoiceRow): Promise<void> {
+  if (invoice.kind === "invoice") await emitSafely(env, "invoice.sent", async () => ({ invoice: invoiceJson(invoice, await loadLines(env.DB, invoice.id)) }));
 }
 
 /** The deal owner who gets a copy of the invoice email: an active person, and not the customer address itself. */

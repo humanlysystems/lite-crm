@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/app";
 import { hmacSha256Hex, sha256Hex } from "../src/lib/crypto";
+import { SendCommittedError, deliverCommittedSend } from "../src/invoices/send";
 import { verifyStripeSignature } from "../src/invoices/stripe";
 import { FAKE_PDF, ORIGIN, json, sessionAs } from "./helpers";
 import { type Err, type Invoice, newInvoice, runJobs, wonDeal } from "./invoice-fixtures";
@@ -241,6 +242,40 @@ describe("approval before delivery", () => {
     } finally {
       await env.DB.prepare("DROP TRIGGER fail_sent_audit").run();
     }
+  });
+
+  it("queues a committed send's email before reading the invoice back, so a failing reload can't skip delivery", async () => {
+    const { env, cookie, user, jobs } = await sessionAs("sales", { name: "Sam Sales" });
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    expect((await send(env, cookie, inv)).body.invoice.status).toBe("sent");
+    jobs.length = 0;
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    // Every read of the invoice row fails, as when both the post-commit reload and the recovery reload do.
+    const unreadable = (failingJobs?: Queue): Env => ({
+      ...env,
+      ...(failingJobs ? { JOBS: failingJobs } : {}),
+      DB: new Proxy(env.DB, {
+        get(target, key) {
+          if (key !== "prepare") return Reflect.get(target, key);
+          return (sql: string) => {
+            if (sql === "SELECT * FROM invoices WHERE id = ?") throw new Error("reload unavailable");
+            return target.prepare(sql);
+          };
+        },
+      }),
+    });
+
+    const committed = new SendCommittedError(inv.id, "token-from-the-commit", new Error("audit unavailable"));
+    await expect(deliverCommittedSend(unreadable(), committed)).rejects.toMatchObject({ status: 503, code: "sent_not_shown" });
+    expect(jobs).toEqual([{ type: "invoice.deliver", invoiceId: inv.id, viewToken: "token-from-the-commit" }]);
+
+    // With the queue down as well, the delivery is marked failed, so the reloaded page offers Email again.
+    const downQueue = { send: async () => Promise.reject(new Error("queue unavailable")), sendBatch: async () => undefined } as unknown as Queue;
+    await expect(deliverCommittedSend(unreadable(downQueue), committed)).rejects.toMatchObject({ status: 503 });
+    const stored = await env.DB.prepare("SELECT delivery_status, delivery_error FROM invoices WHERE id = ?").bind(inv.id).first();
+    expect(stored).toEqual({ delivery_status: "failed", delivery_error: "The email could not be queued" });
+    quiet.mockRestore();
   });
 
   it("marks Email again not delivered, with Email again still offered, when its job can't be queued", async () => {
