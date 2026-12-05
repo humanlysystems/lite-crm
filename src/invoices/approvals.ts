@@ -163,6 +163,8 @@ export async function submitForApproval(env: Env, invoiceId: string, version: nu
       .prepare("UPDATE invoices SET status = 'awaiting_approval', submitted_by = ?, version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'draft' AND version = ?")
       .bind(actorId, now, actorId, invoiceId, version),
   ];
+  // route_version is always set here. Migration 0020's trigger fills it only for rows inserted without one (the
+  // previous Worker, during the deploy window), so for these rows it never fires.
   steps.forEach((people, i) => {
     const users = people.length ? people : [null];
     for (const userId of users) {

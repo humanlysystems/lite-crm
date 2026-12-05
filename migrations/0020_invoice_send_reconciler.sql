@@ -60,3 +60,20 @@ UPDATE route_recipients
    AND EXISTS (SELECT 1 FROM invoices i WHERE i.id = route_recipients.subject_id AND i.status = 'awaiting_approval')
    AND created_at = (SELECT MAX(r.created_at) FROM route_recipients r WHERE r.subject_type = 'invoice' AND r.subject_id = route_recipients.subject_id);
 CREATE INDEX route_recipients_route_version ON route_recipients(subject_id, route_version) WHERE subject_type = 'invoice';
+
+-- Rollout window: scripts/deploy.mjs applies migrations before it deploys the Worker, so for a while after the
+-- backfill above the previous Worker still submits invoices for approval, inserting route rows without
+-- route_version. Left NULL, such a route would never count as approved (routeApprovedFor, the reconciler) and the
+-- invoice would wait until withdrawn and resubmitted. The previous Worker inserted the rows in the same batch,
+-- after the UPDATE that moved the invoice to its new version, so the invoice's version at insert time is the
+-- route's. The current code always sets route_version explicitly, so for it this trigger never fires; it is kept
+-- (rather than dropped in a later migration) because it costs nothing and covers any future rollback window too.
+CREATE TRIGGER route_recipients_invoice_route_version
+AFTER INSERT ON route_recipients
+FOR EACH ROW
+WHEN NEW.subject_type = 'invoice' AND NEW.route_version IS NULL
+BEGIN
+  UPDATE route_recipients
+     SET route_version = (SELECT i.version FROM invoices i WHERE i.id = NEW.subject_id)
+   WHERE id = NEW.id;
+END;

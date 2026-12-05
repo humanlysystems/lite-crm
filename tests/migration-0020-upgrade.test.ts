@@ -1,5 +1,6 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { type RouteRow, routeApprovedFor } from "../src/invoices/approvals";
 import { DELIVERY_BACKSTOP_AFTER_MS, DELIVERY_STALE_AFTER_MS, failExpiredDeliveries, failStaleDeliveries } from "../src/jobs/invoice-reconciler";
 
 // 0020 adds the queued mark the reconciler relies on. Deliveries already pending on a live install were queued by
@@ -57,5 +58,44 @@ describe("0020 on a populated database", () => {
     const pastRetention = new Date(Date.parse(upgradedAt) + DELIVERY_BACKSTOP_AFTER_MS + 60_000);
     expect(await failExpiredDeliveries(db, pastRetention)).toBe(1);
     expect(await db.prepare("SELECT delivery_status, delivery_claim_id FROM invoices WHERE id = 'inv-pending'").first()).toEqual({ delivery_status: "failed", delivery_claim_id: null });
+  });
+});
+
+describe("0020 while the previous Worker is still serving", () => {
+  it("gives route rows inserted without route_version the invoice's version, so the route still counts", async () => {
+    const db = proofDb();
+    await applyD1Migrations(db, migrationsThrough0020());
+    const now = new Date().toISOString();
+    // As the previous Worker's submitForApproval leaves it: the invoice moved to awaiting_approval at version 3, then
+    // its route rows inserted without route_version (the column did not exist for that code).
+    await db
+      .prepare(
+        `INSERT INTO invoices (id, status, template_id, currency, issue_date, due_date, subtotal_minor, tax_minor, total_minor, version, created_at, updated_at)
+         VALUES ('inv-window', 'awaiting_approval', 'template-standard', 'AED', '2026-11-01', '2026-12-01', 10000, 500, 10500, 3, ?, ?)`,
+      )
+      .bind(now, now)
+      .run();
+    await db.prepare("INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, created_at) VALUES ('rr-window', 'invoice', 'inv-window', 1, 'approve', NULL, ?)").bind(now).run();
+    // A document route is not an invoice's: left as it was inserted.
+    await db.prepare("INSERT INTO route_recipients (id, subject_type, subject_id, step, role, created_at) VALUES ('rr-document', 'document', 'inv-window', 1, 'sign', ?)").bind(now).run();
+    // The current code sets route_version itself; the trigger leaves that value alone.
+    await db
+      .prepare("INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, created_at, route_version) VALUES ('rr-explicit', 'invoice', 'inv-window', 2, 'approve', NULL, ?, 7)")
+      .bind(now)
+      .run();
+
+    const rows = await db.prepare("SELECT id, route_version FROM route_recipients WHERE subject_id = 'inv-window' ORDER BY id").all<{ id: string; route_version: number | null }>();
+    expect(rows.results).toEqual([
+      { id: "rr-document", route_version: null },
+      { id: "rr-explicit", route_version: 7 },
+      { id: "rr-window", route_version: 3 },
+    ]);
+
+    // Once approved, the window's route is recognised as the invoice's completed route.
+    await db.prepare("UPDATE route_recipients SET status = 'approved', acted_at = ? WHERE id = 'rr-window'").bind(now).run();
+    const route = await db
+      .prepare("SELECT id, step, role, user_id, status, acted_by, note, acted_at, created_at, route_version FROM route_recipients WHERE subject_type = 'invoice' AND subject_id = 'inv-window' AND id = 'rr-window'")
+      .all<RouteRow>();
+    expect(routeApprovedFor(route.results, 3)).toBe(true);
   });
 });
