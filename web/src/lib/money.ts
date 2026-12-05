@@ -21,7 +21,7 @@ export function formatMoney(minor: number, currency: string): string {
   const digits = minorDigits(currency);
   const major = minor / 10 ** digits;
   const whole = Number.isInteger(major);
-  const number = major.toLocaleString(undefined, { minimumFractionDigits: whole ? 0 : digits, maximumFractionDigits: digits });
+  const number = major.toLocaleString("en-US", { minimumFractionDigits: whole ? 0 : digits, maximumFractionDigits: digits });
   return `${currency} ${number}`;
 }
 
