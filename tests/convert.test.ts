@@ -55,6 +55,19 @@ describe("lead conversion", () => {
     expect(deal.body.sourceLead).toEqual({ name: "Ada Lovelace" });
     expect(deal.body.timeline.find((e) => e.body === "Met at the expo")).toBeTruthy();
 
+    // Under "Sales see only own records", a lead since given to another rep isn't named on the deal.
+    const other = await sessionAs("sales");
+    await env.DB.prepare("UPDATE leads SET owner_id = ? WHERE id = ?").bind(other.user.id, lead.id).run();
+    const sourceLeadNow = async () => (await json<{ sourceLead: { name: string } | null }>(env, cookie, "GET", `/api/deals/${dealId}`)).body.sourceLead;
+    expect(await sourceLeadNow()).toEqual({ name: "Ada Lovelace" });
+    await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('own_records_only', '1', ?)").bind(new Date().toISOString()).run();
+    try {
+      expect(await sourceLeadNow()).toBeNull();
+    } finally {
+      await env.DB.prepare("DELETE FROM settings WHERE key = 'own_records_only'").run();
+    }
+    await env.DB.prepare("UPDATE leads SET owner_id = ? WHERE id = ?").bind((await env.DB.prepare("SELECT owner_id FROM deals WHERE id = ?").bind(dealId).first<{ owner_id: string }>())!.owner_id, lead.id).run();
+
     const after = await json<{ lead: { status: string } }>(env, cookie, "GET", `/api/leads/${lead.id}`);
     expect(after.body.lead.status).toBe("converted");
   });
