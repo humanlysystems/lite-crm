@@ -136,8 +136,6 @@ svg.i { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-widt
 .settings > nav a { display: flex; align-items: center; height: 30px; padding: 0 10px; border-radius: 6px; font-weight: 500; color: inherit; text-decoration: none; }
 .settings > nav a:hover { background: var(--hover); }
 .settings > nav a[aria-current="page"] { background: var(--selected); color: var(--accent); }
-/* Sales and Viewers have no settings nav, only their profile: without this the pane fell into the 220px nav column. */
-.settings.no-nav { grid-template-columns: 1fr; grid-template-rows: 1fr; }
 .pane { padding: 28px 36px; max-width: 760px; }
 .pane-head { display: flex; align-items: center; gap: 12px; margin: 0 0 4px; }
 .pane-head h3 { margin: 0; flex: 1; font-size: 1.25rem; letter-spacing: -.018em; font-weight: 700; }

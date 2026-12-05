@@ -285,9 +285,9 @@ export function Settings({ me, path, onCompanySaved, onMeChanged }: { me: Me; pa
         <h2>Settings</h2>
       </div>
       <div className="content">
-        <div className={railPages.length > 0 ? "settings" : "settings no-nav"}>
-          {/* People whose only page is Your profile (Viewers) get it without a rail, as before. */}
-          {railPages.length > 0 && (
+        <div className="settings">
+          {/* The rail shows even when Your profile is the only page (Viewers): pinned at its foot, as R:814 draws it. */}
+          {pages.length > 0 && (
             <nav aria-label="Settings">
               {railPages.map((p, i) => (
                 <Fragment key={p.page.slug}>
