@@ -66,6 +66,12 @@ const under = (path: string, prefix: string) => path === prefix || path.startsWi
 // A deal page belongs to the pipeline, so Pipeline stays lit in the sidebar and tab bar.
 const current = (path: string, prefix: string) => (under(path, prefix) || (prefix === "/pipeline" && under(path, "/deals")) ? "page" : undefined);
 
+/** The sidebar lights Pipeline on a document page too, as the mock does for its deal, invoice and doc screens (M:1048). */
+function sidebarCurrent(path: string, navPath: string): "page" | undefined {
+  if (navPath === "/pipeline" && under(path, "/documents")) return "page";
+  return current(path, navPath);
+}
+
 /** The tab bar lights Settings for the pages a phone reaches from the top of Settings. */
 function tabCurrent(path: string, tabPath: string): "page" | undefined {
   if (tabPath === "/settings") return REACHED_FROM_SETTINGS_ON_PHONES.some((prefix) => under(path, prefix)) ? "page" : undefined;
@@ -140,7 +146,7 @@ export function Shell({ me, onCompanySaved }: { me: Me; onCompanySaved: (name: s
             <Fragment key={i}>
               {i > 0 && <div className="nav-gap" />}
               {group.map((n) => (
-                <Link key={n.path} to={n.path} aria-current={current(path, n.path)}>
+                <Link key={n.path} to={n.path} aria-current={sidebarCurrent(path, n.path)}>
                   <Icon name={n.icon} />
                   {n.label}
                   {n.path === "/leads" && counts !== null && <span className="count">{counts.open}</span>}

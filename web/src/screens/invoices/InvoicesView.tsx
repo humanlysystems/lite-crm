@@ -9,13 +9,14 @@ import { navigate } from "../../lib/router";
 // the toolbar and a table.grid with Number, Customer (deal under it), Status, Amount and Due.
 
 type Filter = "all" | "draft" | "sent" | "overdue" | "paid" | "void";
-const FILTERS: { filter: Filter; label: string }[] = [
-  { filter: "all", label: "All" },
-  { filter: "draft", label: "Drafts" },
-  { filter: "sent", label: "Sent" },
-  { filter: "overdue", label: "Overdue" },
-  { filter: "paid", label: "Paid" },
-  { filter: "void", label: "Void" },
+// phone: false hides the filter on phones, so the toolbar fits like the mock's phone toolbars (M:486, 724-729).
+const FILTERS: { filter: Filter; label: string; phone: boolean }[] = [
+  { filter: "all", label: "All", phone: true },
+  { filter: "draft", label: "Drafts", phone: false },
+  { filter: "sent", label: "Sent", phone: true },
+  { filter: "overdue", label: "Overdue", phone: true },
+  { filter: "paid", label: "Paid", phone: false },
+  { filter: "void", label: "Void", phone: false },
 ];
 
 /** Every invoice and credit note, drafts first, newest next. Invoices start from a won deal, so there's no New button here. */
@@ -49,7 +50,7 @@ export function InvoicesView({ canExport }: { canExport: boolean }) {
         <h2>Invoices</h2>
         <div className="seg" role="group" aria-label="Filter">
           {FILTERS.map((f) => (
-            <button key={f.filter} type="button" className={f.filter === "void" ? "hide-m" : undefined} aria-pressed={filter === f.filter} onClick={() => setFilter(f.filter)}>
+            <button key={f.filter} type="button" className={f.phone ? undefined : "hide-m"} aria-pressed={filter === f.filter} onClick={() => setFilter(f.filter)}>
               {f.label}
             </button>
           ))}
@@ -121,8 +122,10 @@ function InvoiceRow({ invoice }: { invoice: Invoice }) {
             {invoiceTitle(invoice)}
             {invoice.kind === "credit_note" && invoice.number ? " (credit note)" : ""}
           </b>
-          {/* On a phone the number cell carries the status under it, since the Status column hides. */}
-          <span className="mobile-only">{statusLabel(invoice)}</span>
+          {/* On a phone the number cell carries the customer and amount under it, as the mock's rows carry a subtitle (M:1090-1097). */}
+          <span className="mobile-only">
+            {invoice.billTo.name || "No customer yet"}, {invoiceMoney(invoice.totalMinor, invoice.currency)}
+          </span>
         </div>
       </td>
       <td>
@@ -131,10 +134,10 @@ function InvoiceRow({ invoice }: { invoice: Invoice }) {
           {invoice.deal?.name && <span>{invoice.deal.name}</span>}
         </div>
       </td>
-      <td className="wide">
+      <td className="wide m-show">
         <span className={statusClass(invoice)}>{statusLabel(invoice)}</span>
       </td>
-      <td className="m-show num" style={{ textAlign: "right" }}>
+      <td className="num" style={{ textAlign: "right" }}>
         {invoiceMoney(invoice.totalMinor, invoice.currency)}
       </td>
       <td className="wide num" style={{ textAlign: "right", paddingRight: 20 }}>
