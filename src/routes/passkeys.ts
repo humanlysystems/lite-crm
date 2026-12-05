@@ -9,6 +9,7 @@ import { type Context, Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
 import { consumeChallenge, storeChallenge } from "../auth/challenges";
+import { PASSKEY_ALGORITHM_IDS, installMlDsaWebCrypto } from "../auth/ml-dsa-webcrypto";
 import { getPasskeyPolicy, passkeyCount, passkeyRequiredFor } from "../auth/passkey-policy";
 import { requireRecentSignIn } from "../auth/recent-sign-in";
 import { requireUser } from "../auth/require-user";
@@ -23,6 +24,9 @@ import { clientIp, enforceLimit } from "../lib/rate-limit";
 import { nowIso } from "../lib/time";
 import { parseJson } from "../lib/validate";
 import type { AppEnv, SessionUser } from "../types";
+
+// Before any ceremony: the library caches the WebCrypto it finds on first use (see ml-dsa-webcrypto.ts).
+installMlDsaWebCrypto();
 
 const isObject = (v: unknown) => typeof v === "object" && v !== null;
 const VerifyAuthBody = z.object({ challengeId: z.string().max(40), response: z.custom<AuthenticationResponseJSON>(isObject) });
@@ -156,6 +160,8 @@ export const passkeyManageRoutes = new Hono<AppEnv>()
       excludeCredentials: await descriptors(c.env.DB, user.id),
       authenticatorSelection: { residentKey: "preferred", userVerification: "preferred" },
       attestationType: "none",
+      // Post-quantum first; authenticators that lack ML-DSA pick the first classical algorithm they support.
+      supportedAlgorithmIDs: PASSKEY_ALGORITHM_IDS,
     });
     const challengeId = await storeChallenge(c.env.DB, options.challenge, user.id, "register");
     return c.json({ challengeId, options });
@@ -171,6 +177,7 @@ export const passkeyManageRoutes = new Hono<AppEnv>()
       expectedChallenge: challenge.challenge,
       expectedOrigin: c.env.APP_ORIGIN,
       expectedRPID: c.env.RP_ID,
+      supportedAlgorithmIDs: PASSKEY_ALGORITHM_IDS,
     }).catch(() => null);
     if (!result?.verified) throw passkeyFailed();
     const { credential } = result.registrationInfo;

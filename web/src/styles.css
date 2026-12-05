@@ -138,8 +138,13 @@ dialog.sheet { border: 1px solid var(--line-strong); border-radius: var(--r-l); 
 dialog.sheet[open] { animation: pop 260ms var(--spring); }
 dialog.sheet::backdrop { background: rgba(14, 23, 38, .28); backdrop-filter: blur(2px); }
 @keyframes pop { from { opacity: 0; transform: scale(.94); } }
-.sheet-body { padding: 20px 22px 18px; }
-dialog.sheet h2 { margin: 0 0 4px; font-size: 1.125rem; letter-spacing: -.015em; font-weight: 600; }
+.sheet-body { position: relative; padding: 20px 22px 18px; }
+.sheet-close { position: absolute; top: 16px; right: 16px; height: 24px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); color: var(--ink-2); font: inherit; font-size: .75rem; font-weight: 500; cursor: pointer; }
+.sheet-close:hover { background: var(--hover); color: var(--ink); }
+.sheet-close:active { transform: scale(.97); }
+.sheet-close .on-touch { display: none; }
+@media (pointer: coarse) { .sheet-close .on-keyboard { display: none; } .sheet-close .on-touch { display: inline; } }
+dialog.sheet h2 { margin: 0 56px 4px 0; font-size: 1.125rem; letter-spacing: -.015em; font-weight: 600; }
 dialog.sheet p.sub { margin: 0 0 16px; color: var(--ink-2); font-size: .8125rem; }
 .dlg-field { display: grid; gap: 6px; margin-bottom: 14px; font-size: .8125rem; }
 .dlg-field input, .dlg-field select { height: 34px; border: 1px solid var(--line-strong); border-radius: 8px; padding: 0 10px; background: var(--surface); }

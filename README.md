@@ -38,7 +38,7 @@ This downloads the newest Lite CRM release into `./lite-crm` and deploys it. Set
 2. Asks where Lite CRM should run: on workers.dev, on a subdomain of one of your domains (`crm.acme.example`), or on the domain itself.
 3. Asks which address sign-in email comes from, and turns on Cloudflare Email Sending for that domain.
 4. Asks for the first Admin's email, and the address that takes security reports (shown on the install's `/security` page and `/.well-known/security.txt`).
-5. Creates an invisible Turnstile widget for the address, the D1 database, a private R2 bucket (and turns off its public `r2.dev` URL if someone turned it on) and the job queues; applies the migrations; deploys; sets the secrets.
+5. Creates a managed Turnstile widget (shown only when Turnstile wants a visitor to confirm) for the address, the D1 database, a private R2 bucket (and turns off its public `r2.dev` URL if someone turned it on) and the job queues; applies the migrations; deploys; sets the secrets.
 6. Emails the first Admin a sign-in link (and shows it in the terminal if the email can't be sent). Admins must use a passkey by default, so the first sign-in asks them to add one before anything else.
 7. Checks the Cloudflare settings around the CRM: Always Use HTTPS, minimum TLS 1.2, DNSSEC, a DMARC record on the mail domain, and Bot Fight Mode off. It offers to fix each one that is missing and asks first, because each applies to the whole domain. An existing DMARC record is never replaced. Then it runs a smoke test and lists what is left for the dashboard: the WAF managed rules (with an exception for `/hooks/stripe`, `/v1/` and `/f/`) and two-factor sign-in on your Cloudflare login.
 
@@ -67,7 +67,7 @@ The deploy sets these. To change one by hand, edit `deploy.production.env` and d
 | --- | --- | --- |
 | `APP_ORIGIN` | The address people open, origin only: `https://crm.acme.example`. Passkeys are tied to its host | variable |
 | `MAIL_FROM` | Sender of sign-in links and notifications, on a domain with Email Sending on | variable |
-| `TURNSTILE_SITE_KEY` | Site key of the invisible [Turnstile](https://developers.cloudflare.com/turnstile/) widget for the host | variable |
+| `TURNSTILE_SITE_KEY` | Site key of the managed [Turnstile](https://developers.cloudflare.com/turnstile/) widget for the host | variable |
 | `SECURITY_EMAIL` | Where security reports go. Shown on `/security` and in `/.well-known/security.txt` | variable |
 | `ROUTE` | The custom domain, when Lite CRM isn't on workers.dev. workers.dev is then off, so the CRM has one address | variable |
 | `TURNSTILE_SECRET` | That widget's secret | secret |
@@ -108,14 +108,16 @@ Messages are kept in the private R2 bucket and parsed in the background; senders
 
 ## Signing in
 
-People sign in with a passkey, or with a single-use link emailed to them. Sessions end after 15 minutes without use and 24 hours after sign-in; an Admin can change both in Settings › Security, which explains where these figures come from.
+People sign in with a passkey, or with a single-use link emailed to them. Passkeys use post-quantum ML-DSA signatures (FIPS 204, COSE -49/-48/-50) when the authenticator supports them, verified in the Worker with `@noble/post-quantum` until the Workers runtime has ML-DSA in WebCrypto; authenticators without ML-DSA fall back to Ed25519, P-256 or RSA. Sessions end after 15 minutes without use and 24 hours after sign-in; an Admin can change both in Settings › Security, which explains where these figures come from.
 
-In **Settings → General → Signing in**, an Admin chooses who must use a passkey:
+In **Settings → Security**, an Admin chooses who must use a passkey:
 
 - **Require a passkey for Admins** is on for new installs.
 - **Require a passkey for everyone** covers all roles, Admins included.
 
 Someone the requirement covers can't use emailed links once they have a passkey. Someone without one yet (a new invitee) signs in once by link and must add a passkey before they can do anything else. They can't remove their last passkey.
+
+Nobody can change their own role, deactivate themselves or reset their own passkeys from **Settings → People**; another Admin does that.
 
 **Lost device:** an Admin opens **Settings → People** and chooses **Reset passkeys** for that person. Their passkeys are removed, they're signed out everywhere and emailed, and they sign in once by link to add a new one. If the only Admin has lost theirs, run this from the install's folder:
 

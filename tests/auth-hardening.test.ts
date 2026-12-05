@@ -150,16 +150,48 @@ describe("no user enumeration", () => {
 });
 
 describe("sign-in links", () => {
-  it("a new link voids the older unused one", async () => {
+  it("while a link is unused, asking again sends nothing and the first link still works", async () => {
     const { env, sent } = testEnv();
     const { email } = await seedUser(env);
     await call(env, "POST", "/api/auth/link", { body: { email, ...BOT_OK } });
     const first = extractToken(sent.at(-1));
-    await call(env, "POST", "/api/auth/link", { body: { email, ...BOT_OK } });
-    const second = extractToken(sent.at(-1));
+    const before = sent.length;
+    const again = await call(env, "POST", "/api/auth/link", { body: { email, ...BOT_OK } });
+    // Same answer as a real send, so it doesn't reveal anything about the address.
+    expect(again.status).toBe(202);
+    expect(sent.length).toBe(before);
+    expect((await call(env, "POST", "/api/auth/redeem", { body: { token: first } })).status).toBe(200);
 
-    expect((await call(env, "POST", "/api/auth/redeem", { body: { token: first } })).status).toBe(400);
-    expect((await call(env, "POST", "/api/auth/redeem", { body: { token: second } })).status).toBe(200);
+    // Once used, the next request sends a new link.
+    await call(env, "POST", "/api/auth/link", { body: { email, ...BOT_OK } });
+    expect(sent.length).toBe(before + 1);
+  });
+
+  it("a link whose email failed to send doesn't hold back the next request", async () => {
+    const { env, sent } = testEnv();
+    const { id, email } = await seedUser(env);
+    const working = env.EMAIL;
+    env.EMAIL = { send: async () => Promise.reject(new Error("mail down")) } as unknown as SendEmail;
+    expect((await call(env, "POST", "/api/auth/link", { body: { email, ...BOT_OK } })).status).toBe(202);
+    const unused = await env.DB.prepare("SELECT COUNT(*) AS n FROM login_tokens WHERE user_id = ? AND purpose = 'sign_in' AND used_at IS NULL")
+      .bind(id)
+      .first<{ n: number }>();
+    expect(unused!.n).toBe(0);
+    env.EMAIL = working;
+    const before = sent.length;
+    await call(env, "POST", "/api/auth/link", { body: { email, ...BOT_OK } });
+    expect(sent.length).toBe(before + 1);
+  });
+
+  it("after the link expires, a new one can be sent", async () => {
+    const { env, sent } = testEnv();
+    const { email } = await seedUser(env);
+    await call(env, "POST", "/api/auth/link", { body: { email, ...BOT_OK } });
+    await env.DB.prepare("UPDATE login_tokens SET expires_at = '2000-01-01T00:00:00.000Z' WHERE purpose = 'sign_in'").run();
+    const before = sent.length;
+    await call(env, "POST", "/api/auth/link", { body: { email, ...BOT_OK } });
+    expect(sent.length).toBe(before + 1);
+    expect((await call(env, "POST", "/api/auth/redeem", { body: { token: extractToken(sent.at(-1)) } })).status).toBe(200);
   });
 
   it("a new sign-in link leaves another person's link alone", async () => {

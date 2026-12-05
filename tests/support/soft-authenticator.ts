@@ -1,6 +1,7 @@
-// A minimal software WebAuthn authenticator for tests: ES256 key, "none" attestation.
+// A minimal software WebAuthn authenticator for tests: ES256 or ML-DSA-65 key, "none" attestation.
 // It builds the same JSON a browser's navigator.credentials.create()/get() returns, so the server's
 // real verification code runs end to end. Test-only; never imported by src/.
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { base64url } from "../../src/lib/crypto";
 
 const encoder = new TextEncoder();
@@ -59,18 +60,42 @@ export interface SoftAuthenticator {
   authenticate(options: { challenge: string }, overrides?: { origin?: string }): Promise<unknown>;
 }
 
-export async function createSoftAuthenticator(rpId: string, origin: string): Promise<SoftAuthenticator> {
+export type SoftAlgorithm = "ES256" | "ML-DSA-65";
+
+interface SoftKey {
+  cosePublicKey: Uint8Array;
+  sign(data: Uint8Array): Promise<Uint8Array>;
+}
+
+async function es256Key(): Promise<SoftKey> {
   const keys = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
   const jwk = (await crypto.subtle.exportKey("jwk", keys.publicKey)) as JsonWebKey;
+  return {
+    // COSE_Key: kty EC2 (2), alg ES256 (-7), crv P-256 (1), x, y.
+    cosePublicKey: new Uint8Array(
+      cbor(new Map<Cbor, Cbor>([[1, 2], [3, -7], [-1, 1], [-2, fromBase64url(jwk.x!)], [-3, fromBase64url(jwk.y!)]])),
+    ),
+    sign: async (data) =>
+      rawSignatureToDer(new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, keys.privateKey, data))),
+  };
+}
+
+function mlDsa65Key(): SoftKey {
+  const { publicKey, secretKey } = ml_dsa65.keygen(crypto.getRandomValues(new Uint8Array(32)));
+  return {
+    // COSE_Key: kty AKP (7), alg ML-DSA-65 (-49), pub (-1).
+    cosePublicKey: new Uint8Array(cbor(new Map<Cbor, Cbor>([[1, 7], [3, -49], [-1, publicKey]]))),
+    sign: async (data) => ml_dsa65.sign(data, secretKey),
+  };
+}
+
+export async function createSoftAuthenticator(rpId: string, origin: string, algorithm: SoftAlgorithm = "ES256"): Promise<SoftAuthenticator> {
+  const key = algorithm === "ML-DSA-65" ? mlDsa65Key() : await es256Key();
+  const cosePublicKey = key.cosePublicKey;
   const idBytes = crypto.getRandomValues(new Uint8Array(16));
   const credentialId = b64(idBytes);
   const rpIdHash = await sha256(encoder.encode(rpId));
   let signCount = 0;
-
-  // COSE_Key: kty EC2 (2), alg ES256 (-7), crv P-256 (1), x, y.
-  const cosePublicKey = new Uint8Array(
-    cbor(new Map<Cbor, Cbor>([[1, 2], [3, -7], [-1, 1], [-2, fromBase64url(jwk.x!)], [-3, fromBase64url(jwk.y!)]])),
-  );
 
   const clientData = (type: string, challenge: string, o: string) =>
     encoder.encode(JSON.stringify({ type, challenge, origin: o, crossOrigin: false }));
@@ -104,7 +129,6 @@ export async function createSoftAuthenticator(rpId: string, origin: string): Pro
       const authData = concat(rpIdHash, [0x05], u32(signCount)); // user present + user verified
       const clientDataJSON = clientData("webauthn.get", options.challenge, overrides.origin ?? origin);
       const signed = concat(authData, await sha256(clientDataJSON));
-      const raw = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, keys.privateKey, signed));
       return {
         id: credentialId,
         rawId: credentialId,
@@ -112,7 +136,7 @@ export async function createSoftAuthenticator(rpId: string, origin: string): Pro
         response: {
           clientDataJSON: b64(clientDataJSON),
           authenticatorData: b64(authData),
-          signature: b64(rawSignatureToDer(raw)),
+          signature: b64(await key.sign(signed)),
         },
         clientExtensionResults: {},
       };

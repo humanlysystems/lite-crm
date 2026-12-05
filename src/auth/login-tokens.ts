@@ -16,20 +16,35 @@ function insertTokenStatement(db: D1Database, tokenHash: string, userId: string,
 }
 
 /**
- * Issues a sign-in link token and returns the raw token for the email. Only the newest sign-in link works:
- * earlier unused ones are marked used in the same batch, so a link left in an old email (or a mailbox someone
- * else can read) stops working once the person asks for another. Invite tokens are left alone.
+ * Issues a sign-in link token and returns the raw token for the email, or null when this person already has a live
+ * sign-in link (sent less than SIGN_IN_LINK_MINUTES ago and not yet used). Then nothing is sent: the earlier link
+ * still works, and asking again and again can't fill their inbox. Once that link is used or expires, a new one can
+ * be issued. The check and the insert are one statement, so two requests at once can't both issue a link.
+ * Invite tokens are left alone.
  */
-export async function issueSignInToken(db: D1Database, userId: string): Promise<string> {
+export async function issueSignInToken(db: D1Database, userId: string): Promise<string | null> {
   const raw = randomToken(32);
   const now = new Date();
-  await db.batch([
-    db
-      .prepare("UPDATE login_tokens SET used_at = ?1 WHERE user_id = ?2 AND purpose = 'sign_in' AND used_at IS NULL AND expires_at > ?1")
-      .bind(iso(now), userId),
-    insertTokenStatement(db, await sha256Hex(raw), userId, "sign_in", now),
-  ]);
-  return raw;
+  const result = await db
+    .prepare(
+      `INSERT INTO login_tokens (token_hash, user_id, purpose, expires_at, created_at)
+       SELECT ?1, ?2, 'sign_in', ?3, ?4
+        WHERE NOT EXISTS (SELECT 1 FROM login_tokens WHERE user_id = ?2 AND purpose = 'sign_in' AND used_at IS NULL AND expires_at > ?4)`,
+    )
+    .bind(await sha256Hex(raw), userId, iso(addMs(now, SIGN_IN_LINK_MINUTES * MINUTE)), iso(now))
+    .run();
+  return result.meta.changes === 1 ? raw : null;
+}
+
+/**
+ * Voids an unused sign-in token whose email could not be sent, so the next request can issue a fresh link instead
+ * of being held back by one that never arrived.
+ */
+export async function voidUnsentSignInToken(db: D1Database, rawToken: string): Promise<void> {
+  await db
+    .prepare("DELETE FROM login_tokens WHERE token_hash = ? AND purpose = 'sign_in' AND used_at IS NULL")
+    .bind(await sha256Hex(rawToken))
+    .run();
 }
 
 /** Issues an invite token (3 days) and returns the raw token for the email. Earlier tokens stay valid. */

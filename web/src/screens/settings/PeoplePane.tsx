@@ -115,27 +115,32 @@ export function PeoplePane({ me }: { me: Me }) {
               <span>{p.email}</span>
             </span>
             <span className="pill">{signInNote(p)}</span>
-            <select
-              className="inline"
-              aria-label={`Role for ${label(p)}`}
-              value={p.role}
-              onChange={(e) => void run(() => api("PATCH", `/api/users/${p.id}`, { role: e.target.value }))}
-            >
-              {ROLES.map((r) => (
-                <option key={r} value={r}>
-                  {ROLE_LABEL[r]}
-                </option>
-              ))}
-            </select>
+            {/* Your own role and access are changed by another Admin (the server refuses it too). */}
+            {p.id === me.user.id ? (
+              <span className="pill">{ROLE_LABEL[p.role]}</span>
+            ) : (
+              <select
+                className="inline"
+                aria-label={`Role for ${label(p)}`}
+                value={p.role}
+                onChange={(e) => void run(() => api("PATCH", `/api/users/${p.id}`, { role: e.target.value }))}
+              >
+                {ROLES.map((r) => (
+                  <option key={r} value={r}>
+                    {ROLE_LABEL[r]}
+                  </option>
+                ))}
+              </select>
+            )}
             <button className="btn quiet" type="button" aria-label={`Permissions for ${label(p)}`} onClick={() => setGranting(p)}>
               {permissionNote(p)}
             </button>
-            {p.active && p.passkeys > 0 ? (
+            {p.id !== me.user.id && p.active && p.passkeys > 0 ? (
               <button className="btn quiet" type="button" onClick={() => setResetting(p)}>
                 Reset passkeys
               </button>
             ) : null}
-            {p.active ? (
+            {p.id === me.user.id ? null : p.active ? (
               <button className="btn quiet" type="button" onClick={() => setDeactivating(p)}>
                 Deactivate
               </button>

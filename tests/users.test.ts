@@ -52,12 +52,19 @@ describe("users admin", () => {
     expect((await call(env, "GET", "/api/me", { cookie: targetCookie })).status).toBe(401);
   });
 
-  it("will not demote or deactivate the last active admin", async () => {
+  it("nobody deactivates, re-roles or resets the passkeys of themselves", async () => {
     const { env, admin, cookie } = await adminSession();
-    // Earlier tests in this file left other admins behind; make this one the only active admin.
-    await env.DB.prepare("UPDATE users SET active = 0 WHERE role = 'admin' AND id != ?").bind(admin.id).run();
-    expect((await call(env, "PATCH", `/api/users/${admin.id}`, { cookie, body: { role: "sales" } })).status).toBe(409);
-    expect((await call(env, "PATCH", `/api/users/${admin.id}`, { cookie, body: { active: false } })).status).toBe(409);
+    await seedUser(env, { role: "admin" }); // another Admin exists, so only the self rule can refuse these
+    for (const body of [{ role: "sales" }, { active: false }]) {
+      const res = await call(env, "PATCH", `/api/users/${admin.id}`, { cookie, body });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: { code: "not_on_yourself" } });
+    }
+    expect((await call(env, "POST", `/api/users/${admin.id}/reset-passkeys`, { cookie })).status).toBe(400);
+    // Own permission toggles and an unchanged role still go through.
+    expect((await call(env, "PATCH", `/api/users/${admin.id}`, { cookie, body: { role: "admin", canApproveInvoices: true } })).status).toBe(200);
+    const row = await env.DB.prepare("SELECT role, active FROM users WHERE id = ?").bind(admin.id).first();
+    expect(row).toEqual({ role: "admin", active: 1 });
   });
 });
 
@@ -82,12 +89,22 @@ describe("last-admin guard under concurrency", () => {
   it("a refused change leaves no audit row and no revoked sessions", async () => {
     const { env, sent } = testEnv();
     await env.DB.prepare("UPDATE users SET active = 0 WHERE role = 'admin'").run();
-    const solo = await seedUser(env, { role: "admin" });
-    const cookie = await signIn(env, sent, solo.email);
-    expect((await call(env, "PATCH", `/api/users/${solo.id}`, { cookie, body: { active: false } })).status).toBe(409);
-    const audit = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'user.updated' AND object_id = ?").bind(solo.id).first<{ n: number }>();
+    const a = await seedUser(env, { role: "admin" });
+    const b = await seedUser(env, { role: "admin" });
+    const cookieA = await signIn(env, sent, a.email);
+    const cookieB = await signIn(env, sent, b.email);
+    // Each deactivates the other at once: one wins, the other is refused as the last-admin change.
+    const [toB, toA] = await Promise.all([
+      call(env, "PATCH", `/api/users/${b.id}`, { cookie: cookieA, body: { active: false } }),
+      call(env, "PATCH", `/api/users/${a.id}`, { cookie: cookieB, body: { active: false } }),
+    ]);
+    expect([toB.status, toA.status].sort()).toEqual([200, 409]);
+    const kept = toB.status === 409 ? { user: b, cookie: cookieB } : { user: a, cookie: cookieA };
+    const audit = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'user.updated' AND object_id = ?")
+      .bind(kept.user.id)
+      .first<{ n: number }>();
     expect(audit!.n).toBe(0);
-    expect((await call(env, "GET", "/api/me", { cookie })).status).toBe(200);
+    expect((await call(env, "GET", "/api/me", { cookie: kept.cookie })).status).toBe(200);
   });
 });
 

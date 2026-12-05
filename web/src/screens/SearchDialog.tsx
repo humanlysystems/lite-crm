@@ -22,6 +22,7 @@ const GROUPS: { key: keyof Results; label: string; path: string }[] = [
 /** ⌘K search. Arrow keys move, Enter opens, Escape closes (the native dialog handles Escape). */
 export function SearchDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const pressStartedOnBackdrop = useRef(false);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Results | null>(null);
   const [active, setActive] = useState(0);
@@ -80,7 +81,18 @@ export function SearchDialog({ open, onClose }: { open: boolean; onClose: () => 
 
   let index = -1;
   return (
-    <dialog ref={ref} className="sheet search-dlg" aria-label="Search" onClose={onClose}>
+    <dialog
+      ref={ref}
+      className="sheet search-dlg"
+      aria-label="Search"
+      onClose={onClose}
+      // A native dialog ignores backdrop clicks; the dialog element itself is the target only on the backdrop.
+      onPointerDown={(e) => (pressStartedOnBackdrop.current = e.target === e.currentTarget)}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && pressStartedOnBackdrop.current) ref.current?.close();
+        pressStartedOnBackdrop.current = false;
+      }}
+    >
       {open && (
         <div className="sheet-body">
           <input

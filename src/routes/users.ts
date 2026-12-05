@@ -134,6 +134,8 @@ export const userRoutes = new Hono<AppEnv>()
     const id = c.req.param("id");
     const target = await c.env.DB.prepare("SELECT id, email FROM users WHERE id = ?").bind(id).first<{ id: string; email: string }>();
     if (!target) throw new AppError(404, "not_found", "Not found.");
+    // Your own passkeys are managed in Your profile, one at a time; this reset would also sign you out.
+    if (id === actor.id) throw new AppError(400, "not_on_yourself", "Manage your own passkeys in Your profile.");
     const [removed] = await c.env.DB.batch([
       c.env.DB.prepare("DELETE FROM passkeys WHERE user_id = ?").bind(id),
       revokeAllSessionsStatement(c.env.DB, id),
@@ -157,6 +159,11 @@ export const userRoutes = new Hono<AppEnv>()
       .bind(id)
       .first<UserRow>();
     if (!target) throw new AppError(404, "not_found", "Not found.");
+    // Nobody deactivates or re-roles themselves: one click would lock them out or drop their own access, with no
+    // way back from the screen they're on. Another Admin makes that change. Own permission toggles are allowed.
+    if (id === actor.id && ((body.active !== undefined && !body.active) || (body.role !== undefined && body.role !== target.role))) {
+      throw new AppError(400, "not_on_yourself", "Another Admin has to change your own role or deactivate you.");
+    }
 
     const role = body.role ?? target.role;
     const active = body.active === undefined ? target.active : body.active ? 1 : 0;

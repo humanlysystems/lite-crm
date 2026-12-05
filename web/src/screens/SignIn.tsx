@@ -4,6 +4,7 @@ import { Icon } from "../components/Icon";
 import { SignInLayout } from "../components/SignInLayout";
 import { api } from "../lib/api";
 import { errorMessage } from "../lib/errors";
+import { linkAllowedAt, rememberLinkSent } from "../lib/link-cooldown";
 import { signInWithPasskey } from "../lib/passkey";
 import { BotCheck } from "../lib/turnstile";
 
@@ -16,11 +17,35 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
   const [error, setError] = useState("");
   const botContainer = useRef<HTMLDivElement>(null);
   const botCheck = useRef<BotCheck | null>(null);
+  const [emailDomain, setEmailDomain] = useState("company.com");
+  /** When this email may ask for another link (link-cooldown.ts); null when it may now. */
+  const [linkAllowedFrom, setLinkAllowedFrom] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  // Re-check the hold whenever the email changes, and tick once a minute while one is on.
+  useEffect(() => {
+    let cancelled = false;
+    void linkAllowedAt(email).then((at) => !cancelled && setLinkAllowedFrom(at));
+    return () => {
+      cancelled = true;
+    };
+  }, [email, step.kind]);
+  useEffect(() => {
+    if (linkAllowedFrom === null) return;
+    const timer = window.setInterval(() => {
+      setNow(Date.now());
+      if (Date.now() >= linkAllowedFrom) setLinkAllowedFrom(null);
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [linkAllowedFrom]);
+  const linkHeld = linkAllowedFrom !== null && linkAllowedFrom > now;
+  const minutesLeft = linkAllowedFrom === null ? 0 : Math.max(1, Math.ceil((linkAllowedFrom - now) / 60_000));
 
   useEffect(() => {
     let cancelled = false;
-    api<{ turnstileSiteKey: string }>("GET", "/api/public-config")
-      .then(({ turnstileSiteKey }) => {
+    api<{ turnstileSiteKey: string; emailDomain?: string }>("GET", "/api/public-config")
+      .then(({ turnstileSiteKey, emailDomain: domain }) => {
+        if (!cancelled && domain) setEmailDomain(domain);
         if (!cancelled && botContainer.current) botCheck.current = new BotCheck(botContainer.current, turnstileSiteKey);
       })
       .catch((e: unknown) => setError(errorMessage(e)));
@@ -56,6 +81,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
   const sendLink = () =>
     withToken(async (turnstileToken) => {
       await api("POST", "/api/auth/link", { email, turnstileToken });
+      await rememberLinkSent(email);
       setStep({ kind: "sent" });
     });
 
@@ -80,7 +106,8 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
           </div>
           <h1>Check your email</h1>
           <p className="lead" style={{ marginBottom: 20 }}>
-            We sent a sign-in link to <b style={{ color: "var(--ink)" }}>{email}</b>. Open it on this device.
+            We sent a sign-in link to <b style={{ color: "var(--ink)" }}>{email}</b>. Open it on this device. It works for 15 minutes; you can
+            ask for another one after that.
           </p>
           <button className="btn quiet" type="button" onClick={startOver}>
             Use a different email
@@ -99,7 +126,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
               type="email"
               inputMode="email"
               autoComplete="username webauthn"
-              placeholder="name@company.com"
+              placeholder={`name@${emailDomain}`}
               required
               value={email}
               onChange={(event) => {
@@ -120,10 +147,14 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
                   Sign in with passkey
                 </button>
               )}
-              <button className={step.passkey ? "btn lg" : "btn primary lg"} type="button" onClick={() => void sendLink()} disabled={busy}>
+              <button className={step.passkey ? "btn lg" : "btn primary lg"} type="button" onClick={() => void sendLink()} disabled={busy || linkHeld}>
                 Sign in
               </button>
-              <p className="hint">Sign in emails you a link that works once, for 15 minutes.</p>
+              <p className="hint" aria-live="polite">
+                {linkHeld
+                  ? `A link was sent to this email. Use it, or ask for another in ${minutesLeft} minute${minutesLeft === 1 ? "" : "s"}.`
+                  : "Sign in emails you a link that works once, for 15 minutes."}
+              </p>
             </div>
           )}
         </div>

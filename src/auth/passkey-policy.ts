@@ -1,7 +1,7 @@
 import type { Role } from "../types";
 
 /**
- * Who must sign in with a passkey (Settings → General → Signing in). Two settings rows:
+ * Who must sign in with a passkey (Settings → Security). Two settings rows:
  *   require_passkey_admins   "0" turns it off; no row or anything else means on (the default for new installs).
  *   require_passkey_everyone "1" turns it on; no row or anything else means off. On, it covers Admins too, so
  *                            the Admin setting is then shown on and can't be changed.

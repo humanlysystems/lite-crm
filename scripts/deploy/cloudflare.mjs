@@ -67,8 +67,11 @@ export async function workersSubdomain(accountId) {
 }
 
 /**
- * An invisible Turnstile widget for this hostname: the one made by an earlier run if there is one (found by
- * name), otherwise a new one. Returns the site key (public) and secret (goes to `wrangler secret put` only).
+ * A managed Turnstile widget for this hostname: the one made by an earlier run if there is one (found by name),
+ * otherwise a new one. Managed, not invisible: most people still see nothing (the app renders it
+ * "interaction-only"), but when Turnstile judges a visitor suspicious, such as one asking again and again, it
+ * shows a check to click instead of silently failing. A widget from an earlier run in invisible mode is switched.
+ * Returns the site key (public) and secret (goes to `wrangler secret put` only).
  */
 export async function turnstileWidget(accountId, hostname) {
   const base = `/accounts/${encodeURIComponent(accountId)}/challenges/widgets`;
@@ -76,9 +79,12 @@ export async function turnstileWidget(accountId, hostname) {
   const existing = (await call("GET", `${base}?per_page=50`)).result.find((w) => w.name === name);
   if (existing) {
     const detail = (await call("GET", `${base}/${encodeURIComponent(existing.sitekey)}`)).result;
+    if (detail.mode !== "managed") {
+      await call("PUT", `${base}/${encodeURIComponent(existing.sitekey)}`, { name, domains: detail.domains ?? [hostname], mode: "managed" });
+    }
     return { siteKey: detail.sitekey, secret: detail.secret };
   }
-  const created = (await call("POST", base, { name, domains: [hostname], mode: "invisible" })).result;
+  const created = (await call("POST", base, { name, domains: [hostname], mode: "managed" })).result;
   return { siteKey: created.sitekey, secret: created.secret };
 }
 
