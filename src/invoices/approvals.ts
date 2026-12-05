@@ -367,7 +367,11 @@ async function recoverRefusedSend(env: Env, invoiceId: string, version: number, 
   // Resubmitted since the route was approved (Send refused it as "stale"): the new submission and its route are
   // not this approval's to settle, and returning it to draft would cancel approvals nobody has given yet.
   if (current.version !== version) return current;
-  const reason = error instanceof AppError ? error : new AppError(500, "send_failed", "It could not be sent.");
+  // Only Send's own refusals (4xx: missing details, a changed rate) are fixed in draft. Anything else (a database
+  // or network hiccup) may succeed on a retry, so the approvals stand: the invoice stays awaiting approval with a
+  // complete route, which the cron's reconciler sends again, and the error goes back to the caller as it was.
+  if (!(error instanceof AppError) || error.status >= 500) throw error;
+  const reason = error;
   const now = nowIso();
   // One batch, so the return to draft and its audit row commit together or not at all: a failure between two
   // separate writes could otherwise leave a draft with no record of why, behind a generic error.
