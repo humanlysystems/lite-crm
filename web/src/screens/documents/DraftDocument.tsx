@@ -286,6 +286,7 @@ export function DraftDocument({ me, detail, onChange }: DraftDocumentProps) {
               meId={me.user.id}
               people={people}
               sealSignerIndex={fields.options.needsSeal && ourSignerIndex >= 0 ? ourSignerIndex : null}
+              workspaceName={me.company.name}
               onChange={(route, nextMode) => {
                 setOrderMode(nextMode);
                 set({ route });

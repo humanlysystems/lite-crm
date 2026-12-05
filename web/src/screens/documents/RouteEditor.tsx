@@ -28,12 +28,28 @@ interface RouteEditorProps {
   people: Owner[];
   /** Says "applies company seal" under our first countersigner when the seal box is ticked. */
   sealSignerIndex: number | null;
+  /** The workspace's name, for a named approver's "Manager, Acme" (mock route sub, M:1536). */
+  workspaceName: string | null;
   onChange: (route: RouteDraftRow[], orderMode: OrderMode) => void;
 }
 
-function rowSub(r: RouteDraftRow, meId: string, appliesSeal: boolean): string {
+interface RowSubContext {
+  meId: string;
+  appliesSeal: boolean;
+  people: Owner[];
+  workspaceName: string | null;
+}
+
+/** The line under a card's name. A named approver is one of us, so the mock gives their role and workspace (M:1536). */
+function rowSub(r: RouteDraftRow, { meId, appliesSeal, people, workspaceName }: RowSubContext): string {
   if (r.userId === meId) return appliesSeal ? "You, applies company seal" : "You";
   if (r.role === "approve" && !r.userId) return "Anyone who can approve documents";
+  // Anyone else of ours reads as on the sent page's cards (SentDocument rowAbout): "Manager, Acme".
+  if (r.userId) {
+    const role = people.find((p) => p.id === r.userId)?.role;
+    const roleAndWorkspace = [role, workspaceName].filter(Boolean).join(", ");
+    if (roleAndWorkspace) return roleAndWorkspace;
+  }
   return r.email || "Add an email";
 }
 
@@ -59,7 +75,7 @@ function StepCell({ row, orderMode, onStep }: { row: RouteDraftRow; orderMode: O
   return <span className="step">{row.step}</span>;
 }
 
-export function RouteEditor({ route, orderMode, meId, people, sealSignerIndex, onChange }: RouteEditorProps) {
+export function RouteEditor({ route, orderMode, meId, people, sealSignerIndex, workspaceName, onChange }: RouteEditorProps) {
   // null: closed; -1: adding; otherwise the index of the card being edited.
   const [editing, setEditing] = useState<number | null>(null);
   const update = (rows: RouteDraftRow[], mode = orderMode) => onChange(arrangeForMode(rows, mode), mode);
@@ -102,7 +118,7 @@ export function RouteEditor({ route, orderMode, meId, people, sealSignerIndex, o
             <StepCell row={r} orderMode={orderMode} onStep={(step) => update(route.map((x, j) => (j === i ? { ...x, step } : x)))} />
             <button type="button" className="who2" onClick={() => setEditing(i)} aria-label={`Change ${routeRowName(r)}`}>
               <b>{routeRowName(r)}</b>
-              <span>{rowSub(r, meId, sealSignerIndex === i)}</span>
+              <span>{rowSub(r, { meId, appliesSeal: sealSignerIndex === i, people, workspaceName })}</span>
             </button>
             <select className="inline" value={r.role} aria-label={`Role for ${routeRowName(r)}`} onChange={(e) => changeRole(i, e.target.value as RouteRole)}>
               {(Object.keys(ROUTE_ROLE_WORD) as RouteRole[]).map((role) => (
