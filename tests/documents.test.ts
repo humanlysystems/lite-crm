@@ -232,6 +232,19 @@ describe("drafts and merge fields", () => {
     expect(switched.body.document.route).toMatchObject([{ role: "sign", step: 1, userId: null, name: "Hank Scorpio" }]);
     const audit = await s.env.DB.prepare("SELECT 1 FROM audit_log WHERE action = 'document.template_changed' AND object_id = ?").bind(doc.id).first();
     expect(audit).not.toBeNull();
+    // Sales switching template keeps the seal choice the Manager made on this copy, not the template's...
+    expect(switched.body.document.options.needsSeal).toBe(false);
+    const back = await json<DocResponse & { document: { options: { needsSeal: boolean; remindEveryDays: number } } }>(s.env, s.cookie, "POST", `/api/documents/${doc.id}/template`, {
+      version: switched.body.document.version,
+      templateId: first.id,
+    });
+    expect(back.body.document.options).toMatchObject({ needsSeal: false, remindEveryDays: 3 });
+    // ...while a Manager switching takes the template's seal rule.
+    const byManagerSwitch = await json<DocResponse & { document: { options: { needsSeal: boolean } } }>(s.env, manager.cookie, "POST", `/api/documents/${doc.id}/template`, {
+      version: back.body.document.version,
+      templateId: first.id,
+    });
+    expect(byManagerSwitch.body.document.options.needsSeal).toBe(true);
   });
 
   it("needs a signer with an email, and named approvers must be able to approve", async () => {

@@ -357,8 +357,8 @@ export const documentRoutes = new Hono<AppEnv>()
   })
 
   /**
-   * The draft's Template picker: starts this copy again from another template (its text, route and options),
-   * keeping the copy's id. Guarded by version like a save, so it can't overwrite edits made meanwhile.
+   * The draft's Template picker: starts this copy again from another template (its text, route and options,
+   * except that only Admins and Managers take the template's seal choice, as on a save), keeping the copy's id. Guarded by version like a save, so it can't overwrite edits made meanwhile.
    */
   .post("/:id/template", DOCUMENT_SENDERS, async (c) => {
     const body = await parseJson(c, z.object({ version: z.number().int().min(1), templateId: z.string().max(64) }));
@@ -379,7 +379,8 @@ export const documentRoutes = new Hono<AppEnv>()
         template.type_label,
         template.body_markdown,
         JSON.stringify(route),
-        template.options,
+        // Re-applying a template must not undo a Manager's seal choice on this copy (see keepSealUnlessTemplateEditor).
+        JSON.stringify(keepSealUnlessTemplateEditor(actor, parseOptions(template.options), doc)),
         at,
         actor.id,
         doc.id,
