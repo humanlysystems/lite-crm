@@ -56,7 +56,7 @@ test.describe("signed-out state", () => {
     await page.getByRole("button", { name: "Not now" }).click();
     await page.setExtraHTTPHeaders({});
     await expect(page).toHaveURL(/\/leads$/);
-    await page.goto("/settings/profile");
+    await page.goto("/settings/profile/profile");
   }
 
   test("signing out in one tab sends the other tab to Sign in", async ({ page, context }) => {
@@ -66,6 +66,7 @@ test.describe("signed-out state", () => {
     await other.goto("/leads");
     await expect(other).toHaveURL(/\/leads$/);
 
+    await page.getByRole("link", { name: "Sessions", exact: true }).click();
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
     await expect(other).toHaveURL(/\/sign-in$/);

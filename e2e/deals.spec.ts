@@ -156,16 +156,19 @@ test("a running PoC asks for its outcome on Mark won; costs add up", async ({ pa
 test("an Admin turns on a currency and makes it the default", async ({ page }) => {
   await signInAs(page, "admin");
   await page.goto("/settings/currencies");
+  await expect(page).toHaveURL(/\/settings\/general\/currencies$/);
   // The switches are controlled: they flip once the server has saved, so click and then wait for the state.
   await page.getByRole("checkbox", { name: "Euro" }).click();
   await expect(page.getByRole("checkbox", { name: "Euro" })).toBeChecked();
-  // The list re-sorts default-first once saved, so find Euro's row by its code rather than by position.
+  // Find Euro's row by its code: the list keeps the mock's fixed order whatever the default.
   const euroDefault = page.locator(".list .item", { hasText: "EUR" }).getByRole("radio", { name: "Default" });
   await euroDefault.click();
   await expect(euroDefault).toBeChecked();
+  await expect(page.locator(".pane-head").getByText("Saved")).toBeVisible();
   await page.reload();
-  // Default first in the list after a reload.
-  await expect(page.locator(".list .item .code").first()).toHaveText("EUR");
+  // Still the default after a reload, and the rows haven't moved: AED leads, as in the mock.
+  await expect(page.locator(".list .item", { hasText: "EUR" }).getByRole("radio", { name: "Default" })).toBeChecked();
+  await expect(page.locator(".list .item .code").first()).toHaveText("AED");
 
   const name = `Euro deal ${tag()}`;
   await newDeal(page, name, "5000");

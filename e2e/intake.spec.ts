@@ -18,7 +18,7 @@ const CUSTOMER_SITE = "http://127.0.0.1:8799";
 
 /** Adds a website (bot check off, so the test needs no Turnstile) and a form on it; returns the form's action URL. */
 async function addSiteAndForm(page: Page, siteName: string, formName: string): Promise<string> {
-  await page.goto("/settings/sites");
+  await page.goto("/settings/sites/websites");
   await page.getByRole("button", { name: "Add website" }).click();
   const siteSheet = page.getByRole("dialog", { name: "Add website" });
   await siteSheet.getByLabel("Name").fill(siteName);
@@ -27,7 +27,7 @@ async function addSiteAndForm(page: Page, siteName: string, formName: string): P
   await siteSheet.getByRole("button", { name: "Add website" }).click();
   await expect(siteSheet).toBeHidden();
 
-  // The row's own button opens the site; its Edit button ("Edit <site>") also contains the name, so match the
+  // The row's own button opens the site on the Forms tab; its Edit button ("Edit <site>") also contains the name, so match the
   // name only at the start of the accessible name.
   const siteNamePattern = new RegExp(`^${siteName.replaceAll(".", "\\.")}`);
   await page.getByRole("listitem").filter({ hasText: siteName }).getByRole("button", { name: siteNamePattern }).click();

@@ -63,16 +63,17 @@ async function chooseNoTaxWhereShown(paper: Locator) {
 
 /** The invoice paper as the server draws it (preview, public link and PDF share it). */
 const paperFrame = (page: Page) => page.frameLocator("iframe.paper-frame");
-const toolbarStatus = (page: Page) => page.locator(".toolbar .status");
+// A direct child: the toolbar's Saving… / Saved indicator holds a .status of its own.
+const toolbarStatus = (page: Page) => page.locator(".toolbar > .status");
 // The invoice's number (or "New invoice") in the toolbar. The mock hides it on phones, so tests read its text
 // rather than its visibility, and scope it to the toolbar so an open sheet's own heading isn't matched too.
 const toolbarHeading = (page: Page) => page.locator(".toolbar h2");
 
 test("Accounts sets up a tax rate and payment link; the business profile stays read-only for them", async ({ page }) => {
   await signInAs(page, "accounts", "Avery Accounts");
-  // Accounts reads the CRM but doesn't edit it, and has the billing panes. The old Tax link lands on Invoices.
+  // Accounts reads the CRM but doesn't edit it, and has the billing pages. The old Tax link lands on Invoices › Tax rates.
   await page.goto("/settings/tax");
-  await expect(page).toHaveURL(/\/settings\/invoices$/);
+  await expect(page).toHaveURL(/\/settings\/invoices\/tax-rates$/);
   const rate = `Tax ${tag()}`;
   await page.getByRole("button", { name: "Add rate" }).click();
   const rateSheet = page.getByRole("dialog", { name: "Add rate" });
@@ -83,10 +84,13 @@ test("Accounts sets up a tax rate and payment link; the business profile stays r
   // Exact: the row's "Prints as …" line repeats the label.
   await expect(page.getByText(`${rate} 5%`, { exact: true })).toBeVisible();
   await expect(page.getByText(`Prints as ${rate} 5%`)).toBeVisible();
+  await page.getByRole("link", { name: "Numbering", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings\/invoices\/numbering$/);
   await expect(page.getByLabel("Next invoice number")).toHaveValue(/\d{4}$/);
 
   await page.goto("/settings/payment-details");
-  await expect(page).toHaveURL(/\/settings\/payment-methods$/);
+  await expect(page).toHaveURL(/\/settings\/payment-methods\/bank-accounts$/);
+  await page.getByRole("link", { name: "Online", exact: true }).click();
   const link = `Card ${tag()}`;
   await page.getByRole("button", { name: "Add online method" }).click();
   const linkSheet = page.getByRole("dialog", { name: "Add online method" });
@@ -98,6 +102,7 @@ test("Accounts sets up a tax rate and payment link; the business profile stays r
   // Business profile: Accounts open it for the tax IDs, but only an Admin changes the details.
   await page.getByRole("link", { name: "Business profile" }).click();
   await expect(page.getByLabel("Legal name")).toBeDisabled();
+  await page.getByRole("link", { name: "Tax IDs", exact: true }).click();
   await expect(page.getByRole("button", { name: "Add ID" })).toBeVisible();
 });
 
@@ -181,8 +186,9 @@ test("an invoice waits for approval, and gets its number when the approver appro
   // they write invoices, so they don't set the rule that checks them).
   const approver = await signInAs(page, "manager", "Ada Approver");
   sql(`UPDATE users SET can_approve_invoices = 1 WHERE id = '${approver.id}'`);
+  // A Manager's Invoices page has only the Approval tab.
   await page.goto("/settings/approval");
-  await expect(page).toHaveURL(/\/settings\/invoices$/);
+  await expect(page).toHaveURL(/\/settings\/invoices\/approval$/);
   await page.getByLabel("Invoices need approval").selectOption("all");
   // The approvers row shows once the rule is saved.
   await expect(page.getByRole("button", { name: "Change approvers" })).toBeVisible();
