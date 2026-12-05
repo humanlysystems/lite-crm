@@ -482,6 +482,11 @@ pre.snippet .k { color: #8CB8FF; } pre.snippet .s { color: #9BE3B4; }
 .secret { display: flex; gap: 8px; align-items: center; margin: 0 0 14px; }
 .secret code { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 8px 10px; border-radius: 8px; background: var(--hover); border: 1px solid var(--line); font: .78rem/1.4 ui-monospace, "SF Mono", Menlo, monospace; }
 .list .item.selected { background: var(--hover); }
+/* A list of rows to choose one from (Send a document): the radio is the whole row, its tick at the end. */
+.pick-list label.item { position: relative; cursor: pointer; }
+.pick-list label.item input { position: absolute; opacity: 0; pointer-events: none; }
+.pick-list label.item:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pick-list label.item svg { color: var(--accent); flex: none; }
 .list button.item { width: 100%; border: 0; border-bottom: 1px solid var(--line); background: transparent; text-align: left; font: inherit; color: inherit; cursor: pointer; }
 .list button.item:last-child { border-bottom: 0; }
 .extra-fields dd { overflow-wrap: anywhere; }

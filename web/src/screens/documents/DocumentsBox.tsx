@@ -1,4 +1,5 @@
-import { type CSSProperties, useEffect, useState } from "react";
+import { type CSSProperties, type FormEvent, useEffect, useState } from "react";
+import { Icon } from "../../components/Icon";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import type { DocTemplate, DocumentDetail, DocumentItem, SubjectType } from "../../lib/documents";
@@ -49,17 +50,22 @@ export function SendDocumentSheet({ open, subjectType, subjectId, onClose }: { o
   const [templates, setTemplates] = useState<DocTemplate[] | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [chosenId, setChosenId] = useState("");
 
   useEffect(() => {
     if (!open) return;
     setError("");
+    setChosenId("");
     api<{ templates: DocTemplate[] }>("GET", "/api/doc-templates").then(
       (r) => setTemplates(r.templates),
       (e: unknown) => setError(errorMessage(e)),
     );
   }, [open]);
 
-  async function create(templateId: string) {
+  async function create(event: FormEvent) {
+    event.preventDefault();
+    const templateId = chosenId;
+    if (!templateId) return setError("Choose a template.");
     setBusy(true);
     setError("");
     try {
@@ -73,18 +79,34 @@ export function SendDocumentSheet({ open, subjectType, subjectId, onClose }: { o
 
   return (
     <Sheet open={open} title="Send a document" sub="Pick a template. The draft opens filled in from this record, ready to check." onClose={onClose}>
-      {templates && templates.length === 0 && <p className="muted">No templates yet. Add one under Settings, Documents.</p>}
-      <div className="list" aria-label="Templates">
-        {(templates ?? []).map((t) => (
-          <button className="item" type="button" key={t.id} disabled={busy} onClick={() => void create(t.id)}>
-            <span className="grow">
-              <b>{t.name}</b>
-              <span>{t.typeLabel}</span>
-            </span>
+      {/* The mock's sheet (M:1350-1353) around its Settings list rows (M:338-343): pick a row, then Cancel or
+          the primary action at the right. */}
+      <form onSubmit={create}>
+        {templates && templates.length === 0 && <p className="muted">No templates yet. Add one under Settings, Documents.</p>}
+        <div className="list pick-list" role="radiogroup" aria-label="Templates">
+          {(templates ?? []).map((t) => (
+            <label className={chosenId === t.id ? "item selected" : "item"} key={t.id}>
+              <input type="radio" name="template" value={t.id} checked={chosenId === t.id} onChange={() => setChosenId(t.id)} />
+              <span className="grow">
+                <b>{t.name}</b>
+                <span>{t.typeLabel}</span>
+              </span>
+              {chosenId === t.id && <Icon name="check" />}
+            </label>
+          ))}
+        </div>
+        <p className="err" aria-live="polite" style={{ marginTop: 6 }}>
+          {error}
+        </p>
+        <div className="dlg-actions">
+          <button className="btn" type="button" onClick={onClose}>
+            Cancel
           </button>
-        ))}
-      </div>
-      {error && <p className="err">{error}</p>}
+          <button className="btn primary" type="submit" disabled={busy || !chosenId}>
+            Create draft
+          </button>
+        </div>
+      </form>
     </Sheet>
   );
 }
