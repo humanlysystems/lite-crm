@@ -18,8 +18,8 @@ interface ErrorEnvelope {
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 /**
- * When this tab last reached the server. The server ends a session 15 minutes after its last request
- * (src/auth/sessions.ts), so App.tsx uses this to notice an expired session on an idle screen and hide it.
+ * When this tab last reached the server. The server ends a session once it has been idle past the Admin's limit
+ * (src/auth/session-limits.ts), so App.tsx uses this to notice an expired session on an idle screen and hide it.
  */
 let lastServerContactMs = Date.now();
 export const msSinceServerContact = () => Date.now() - lastServerContactMs;

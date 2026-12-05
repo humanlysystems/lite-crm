@@ -18,6 +18,7 @@ import { CurrenciesPane } from "./CurrenciesPane";
 import { EmailIntakePane } from "./EmailIntakePane";
 import { PeoplePane } from "./PeoplePane";
 import { ProfilePane } from "./ProfilePane";
+import { SecurityPane } from "./SecurityPane";
 import { SitesPane } from "./SitesPane";
 import { StagesPane } from "./StagesPane";
 import { WebhooksPane } from "./WebhooksPane";
@@ -41,6 +42,7 @@ const APPROVAL_SETUP: Role[] = ["admin", "manager"];
 const PANES: PaneLink[] = [
   { path: "/settings/profile", label: "Your profile", roles: "all", group: "Workspace" },
   { path: "/settings/general", label: "General", roles: ADMIN, group: "Workspace" },
+  { path: "/settings/security", label: "Security", roles: ADMIN, group: "Workspace" },
   { path: "/settings/currencies", label: "Currencies", roles: ADMIN, group: "Workspace" },
   { path: "/settings/stages", label: "Pipeline stages", roles: ADMIN, group: "Workspace" },
   { path: "/settings/close-reasons", label: "Close reasons", roles: ADMIN, group: "Workspace" },
@@ -92,6 +94,7 @@ export function Settings({ me, path, onCompanySaved }: { me: Me; path: string; o
           <div>
             {pane?.path === "/settings/profile" && <ProfilePane me={me} />}
             {pane?.path === "/settings/general" && <GeneralPane onCompanySaved={onCompanySaved} />}
+            {pane?.path === "/settings/security" && <SecurityPane />}
             {pane?.path === "/settings/currencies" && <CurrenciesPane />}
             {pane?.path === "/settings/close-reasons" && <CloseReasonsPane />}
             {pane?.path === "/settings/legal" && <LegalPane />}

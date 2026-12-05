@@ -2,20 +2,6 @@ import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
 
-interface SignInRules {
-  requirePasskeyAdmins: boolean;
-  requirePasskeyEveryone: boolean;
-  withoutPasskey: { admins: number; everyone: number };
-}
-
-const people = (n: number) => (n === 1 ? "1 person" : `${n} people`);
-
-/** "3 people have no passkey yet…" under a switch that's on, so the Admin knows who will be asked. */
-function waitingNote(on: boolean, count: number): string {
-  if (!on || count === 0) return "";
-  return ` ${people(count)} ${count === 1 ? "has" : "have"} no passkey yet and will be asked to add one before they can continue.`;
-}
-
 interface General {
   companyName: string;
   timeZone: string;
@@ -29,16 +15,14 @@ function zoneList(saved: string): string[] {
   return [...new Set(["UTC", saved, ...zones])];
 }
 
-/** Admin: company name, time zone and who sees what. Each part saves on its own, like the other switches. */
+/** Admin: company name, time zone and who sees what (sign-in rules are in SecurityPane). Each part saves on its own, like the other switches. */
 export function GeneralPane({ onCompanySaved }: { onCompanySaved?: (name: string) => void }) {
   const [general, setGeneral] = useState<General | null>(null);
-  const [signIn, setSignIn] = useState<SignInRules | null>(null);
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
 
   useEffect(() => {
-    api<SignInRules>("GET", "/api/settings/sign-in").then(setSignIn, (e) => setError(errorMessage(e)));
     api<General>("GET", "/api/settings/general").then(
       (g) => {
         setGeneral(g);
@@ -73,9 +57,6 @@ export function GeneralPane({ onCompanySaved }: { onCompanySaved?: (name: string
 
   const put = (patch: Partial<General>) =>
     save(async () => setGeneral({ ...general!, ...(await api<Omit<General, "companyName">>("PUT", "/api/settings/general", patch)) }), "Saved.");
-
-  const putSignIn = (patch: Partial<Pick<SignInRules, "requirePasskeyAdmins" | "requirePasskeyEveryone">>) =>
-    save(async () => setSignIn(await api<SignInRules>("PUT", "/api/settings/sign-in", patch)), "Saved.");
 
   if (!general) return <div className="pane">{error && <p className="err">{error}</p>}</div>;
 
@@ -149,48 +130,6 @@ export function GeneralPane({ onCompanySaved }: { onCompanySaved?: (name: string
           </div>
         )}
       </div>
-      {signIn && (
-        <>
-          <p className="section-title">Signing in</p>
-          <div className="list">
-            <div className="item">
-              <span className="grow">
-                <b>Require a passkey for Admins</b>
-                <span>
-                  Admins sign in with a passkey only, never an emailed link, so a hijacked mailbox can't take over the workspace.
-                  {signIn.requirePasskeyEveryone ? " On while a passkey is required for everyone." : ""}
-                  {waitingNote(signIn.requirePasskeyAdmins && !signIn.requirePasskeyEveryone, signIn.withoutPasskey.admins)}
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                className="switch"
-                checked={signIn.requirePasskeyAdmins}
-                disabled={signIn.requirePasskeyEveryone}
-                aria-label="Require a passkey for Admins"
-                onChange={(e) => void putSignIn({ requirePasskeyAdmins: e.target.checked })}
-              />
-            </div>
-            <div className="item">
-              <span className="grow">
-                <b>Require a passkey for everyone</b>
-                <span>
-                  Everyone signs in with a passkey only. Someone without one yet, such as a new invitee, signs in once by link and adds one. If someone
-                  loses their device, reset their passkeys in People.
-                  {waitingNote(signIn.requirePasskeyEveryone, signIn.withoutPasskey.everyone)}
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                className="switch"
-                checked={signIn.requirePasskeyEveryone}
-                aria-label="Require a passkey for everyone"
-                onChange={(e) => void putSignIn({ requirePasskeyEveryone: e.target.checked })}
-              />
-            </div>
-          </div>
-        </>
-      )}
       {error && (
         <p className="err" role="alert" style={{ marginTop: 14 }}>
           {error}

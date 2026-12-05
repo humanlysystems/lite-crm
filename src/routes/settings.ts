@@ -9,6 +9,13 @@ import {
   passkeyRequiredFor,
 } from "../auth/passkey-policy";
 import { requireRecentSignIn } from "../auth/recent-sign-in";
+import {
+  IDLE_MINUTE_CHOICES,
+  MAX_HOUR_CHOICES,
+  SESSION_IDLE_MINUTES_KEY,
+  SESSION_MAX_HOURS_KEY,
+  getSessionLimits,
+} from "../auth/session-limits";
 import { requireRole, requireUser } from "../auth/require-user";
 import { CURRENCIES_KEY, getCurrencies } from "../crm/currencies";
 import { isCurrencyCode } from "../crm/money";
@@ -36,6 +43,9 @@ const GeneralBody = z.object({
   relatedRecordsOfOthers: z.enum(["hidden", "visible"]).optional(),
 });
 const SignInBody = z.object({ requirePasskeyAdmins: z.boolean().optional(), requirePasskeyEveryone: z.boolean().optional() });
+
+const oneOf = (choices: readonly number[]) => z.number().int().refine((n) => choices.includes(n), { message: `one of ${choices.join(", ")}` });
+const SessionLimitsBody = z.object({ idleMinutes: oneOf(IDLE_MINUTE_CHOICES).optional(), maxHours: oneOf(MAX_HOUR_CHOICES).optional() });
 
 const LegalBody = z.object({ privacy: z.string().max(20_000), terms: z.string().max(20_000) });
 /** Two 20k-character texts can exceed the default 64 KB JSON cap. */
@@ -147,6 +157,27 @@ export const settingsRoutes = new Hono<AppEnv>()
       await endSessionsOfNewlyCovered(db, before, await getPasskeyPolicy(db), c.get("sessionHash"));
     }
     return c.json(await signInSettings(db));
+  })
+
+  /** How long sessions last (session-limits.ts), with the choices the pane offers. */
+  .get("/session-limits", requireRole("admin"), async (c) =>
+    c.json({ ...(await getSessionLimits(c.env.DB)), choices: { idleMinutes: IDLE_MINUTE_CHOICES, maxHours: MAX_HOUR_CHOICES } }),
+  )
+
+  // A fresh sign-in, because lengthening the limits from a stolen session would keep that session useful for longer.
+  // Shorter limits take effect on every session at once (readSession checks today's values); that includes this one.
+  .put("/session-limits", requireRole("admin"), requireRecentSignIn(), async (c) => {
+    const body = await parseJson(c, SessionLimitsBody);
+    const actor = c.get("user");
+    const db = c.env.DB;
+    const statements: D1PreparedStatement[] = [];
+    if (body.idleMinutes !== undefined) statements.push(putSettingStatement(db, SESSION_IDLE_MINUTES_KEY, String(body.idleMinutes), actor.id));
+    if (body.maxHours !== undefined) statements.push(putSettingStatement(db, SESSION_MAX_HOURS_KEY, String(body.maxHours), actor.id));
+    if (statements.length) {
+      statements.push(auditStatement(db, { actorId: actor.id, action: "settings.updated", objectType: "setting", objectId: "session_limits", detail: body }));
+      await db.batch(statements);
+    }
+    return c.json({ ...(await getSessionLimits(db)), choices: { idleMinutes: IDLE_MINUTE_CHOICES, maxHours: MAX_HOUR_CHOICES } });
   })
 
   /** The Admin's own privacy and terms text, as Markdown. Empty means the built-in default. */

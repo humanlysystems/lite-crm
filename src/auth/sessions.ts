@@ -2,23 +2,22 @@ import type { Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { randomToken, sha256Hex } from "../lib/crypto";
 import { REQUIRE_PASSKEY_ADMINS_KEY, REQUIRE_PASSKEY_EVERYONE_KEY, passkeyPolicyFrom, passkeyRequiredFor } from "./passkey-policy";
-import { DAY, MINUTE, addMs, iso } from "../lib/time";
+import { HOUR, addMs, iso } from "../lib/time";
+import { LONGEST_MAX_HOURS, getSessionLimits, idleCutoffSql, maxCutoffSql } from "./session-limits";
 import type { AppEnv, SessionUser } from "../types";
 
 export const SESSION_COOKIE = "__Host-session";
-// The owner chose these: a session ends after 15 minutes without a request, and after 24 hours in any case.
-// 15 minutes idle is the NIST SP 800-63B-4 figure for its highest level (AAL3); with passkeys, signing back
-// in is one touch, so the strict limit costs little. Every API request counts as activity (the app doesn't poll).
-export const IDLE_LIMIT_MS = 15 * MINUTE;
-const ABSOLUTE_LIMIT_MS = DAY;
+// How long a session lasts is an Admin setting (session-limits.ts): by default 15 minutes without a request and
+// 24 hours after sign-in. Every API request counts as activity (the app doesn't poll).
 
 /** Creates a session and returns the raw cookie value. Only its hash is stored. */
 export async function createSession(db: D1Database, userId: string): Promise<string> {
   const raw = randomToken(32);
   const now = new Date();
+  const { maxHours } = await getSessionLimits(db);
   await db
     .prepare("INSERT INTO sessions (id_hash, user_id, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?)")
-    .bind(await sha256Hex(raw), userId, iso(now), iso(now), iso(addMs(now, ABSOLUTE_LIMIT_MS)))
+    .bind(await sha256Hex(raw), userId, iso(now), iso(now), iso(addMs(now, maxHours * HOUR)))
     .run();
   return raw;
 }
@@ -39,26 +38,49 @@ export interface LiveSession {
  */
 export async function readSession(db: D1Database, raw: string, opts: { touch?: boolean } = {}): Promise<LiveSession | null> {
   const hash = await sha256Hex(raw);
-  const now = new Date();
+  const now = iso(new Date());
+  // The limits are read from settings inside each statement (session-limits.ts): checked against today's values,
+  // not only expires_at (fixed at sign-in), so a shorter limit ends existing sessions at once.
+  const withinLimits = `s.last_seen_at > ${idleCutoffSql("?1")} AND s.created_at > ${maxCutoffSql("?1")}`;
   const row = await db
     .prepare(
       // The passkey policy and count ride along in the same query: every signed-in request needs them.
       `SELECT u.id, u.email, u.name, u.role, s.created_at AS session_created_at,
               (SELECT COUNT(*) FROM passkeys p WHERE p.user_id = u.id) AS passkey_count,
-              (SELECT value FROM settings WHERE key = ?) AS require_admins,
-              (SELECT value FROM settings WHERE key = ?) AS require_everyone
+              (SELECT value FROM settings WHERE key = ?3) AS require_admins,
+              (SELECT value FROM settings WHERE key = ?4) AS require_everyone
          FROM sessions s JOIN users u ON u.id = s.user_id
-        WHERE s.id_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND s.created_at > ? AND s.last_seen_at > ? AND u.active = 1`,
+        WHERE s.id_hash = ?2 AND s.revoked_at IS NULL AND s.expires_at > ?1 AND u.active = 1 AND ${withinLimits}`,
     )
-    // created_at as well as expires_at: sessions made before the limit dropped to 24 hours still carry a 30-day
-    // expires_at, and must end on the new limit too.
-    .bind(REQUIRE_PASSKEY_ADMINS_KEY, REQUIRE_PASSKEY_EVERYONE_KEY, hash, iso(now), iso(addMs(now, -ABSOLUTE_LIMIT_MS)), iso(addMs(now, -IDLE_LIMIT_MS)))
+    .bind(now, hash, REQUIRE_PASSKEY_ADMINS_KEY, REQUIRE_PASSKEY_EVERYONE_KEY)
     .first<SessionUser & { session_created_at: string; passkey_count: number; require_admins: string | null; require_everyone: string | null }>();
-  if (!row) return null;
-  if (opts.touch !== false) await db.prepare("UPDATE sessions SET last_seen_at = ? WHERE id_hash = ?").bind(iso(now), hash).run();
-  const { session_created_at: createdAt, passkey_count, require_admins, require_everyone, ...user } = row;
-  const mustAddPasskey = passkey_count === 0 && passkeyRequiredFor(passkeyPolicyFrom(require_admins, require_everyone), user.role);
-  return { user, hash, createdAt, mustAddPasskey };
+  if (!row) {
+    await revokeRefused(db, hash, now);
+    return null;
+  }
+  if (opts.touch !== false) {
+    // Renews only while still within the limits at this instant: an Admin may have shortened them since the read.
+    const touched = await db
+      .prepare(`UPDATE sessions AS s SET last_seen_at = ?1 WHERE s.id_hash = ?2 AND s.revoked_at IS NULL AND ${withinLimits}`)
+      .bind(now, hash)
+      .run();
+    if (!touched.meta.changes) {
+      await revokeRefused(db, hash, now);
+      return null;
+    }
+  }
+  const user: SessionUser = { id: row.id, email: row.email, name: row.name, role: row.role };
+  const mustAddPasskey = row.passkey_count === 0 && passkeyRequiredFor(passkeyPolicyFrom(row.require_admins, row.require_everyone), user.role);
+  return { user, hash, createdAt: row.session_created_at, mustAddPasskey };
+}
+
+/**
+ * A refused session is revoked whatever the reason (past a limit, expired, user deactivated): otherwise an Admin
+ * raising a limit later, even a moment after the refusal, would bring it back to life. A refused session never
+ * becomes valid again; the person signs in anew.
+ */
+async function revokeRefused(db: D1Database, hash: string, now: string): Promise<void> {
+  await db.prepare("UPDATE sessions SET revoked_at = ?1 WHERE id_hash = ?2 AND revoked_at IS NULL").bind(now, hash).run();
 }
 
 export function revokeSessionStatement(db: D1Database, hash: string): D1PreparedStatement {
@@ -75,7 +97,8 @@ export function setSessionCookie(c: Context<AppEnv>, raw: string): void {
     httpOnly: true,
     secure: true,
     sameSite: "Lax",
-    maxAge: ABSOLUTE_LIMIT_MS / 1000,
+    // The longest any setting allows: the server ends the session sooner when the Admin's limit is shorter.
+    maxAge: (LONGEST_MAX_HOURS * HOUR) / 1000,
   });
 }
 

@@ -1,4 +1,4 @@
-import { IDLE_LIMIT_MS } from "../auth/sessions";
+import { idleCutoffSql, maxCutoffSql } from "../auth/session-limits";
 import { DAY, iso } from "../lib/time";
 
 export const IDEMPOTENCY_KEEP_MS = DAY;
@@ -15,8 +15,12 @@ export async function cleanUp(db: D1Database, now = new Date()): Promise<Record<
     [
       "sessions",
       db
-        .prepare("DELETE FROM sessions WHERE expires_at <= ? OR revoked_at IS NOT NULL OR last_seen_at <= ?")
-        .bind(at, iso(new Date(now.getTime() - IDLE_LIMIT_MS))),
+        // The limits are read inside the statement, so a limit raised mid-run can't make it delete a session
+        // readSession would still accept.
+        .prepare(
+          `DELETE FROM sessions WHERE expires_at <= ?1 OR revoked_at IS NOT NULL OR last_seen_at <= ${idleCutoffSql("?1")} OR created_at <= ${maxCutoffSql("?1")}`,
+        )
+        .bind(at),
     ],
     ["challenges", db.prepare("DELETE FROM webauthn_challenges WHERE expires_at <= ?").bind(at)],
     ["idempotencyKeys", db.prepare("DELETE FROM idempotency_keys WHERE created_at <= ?").bind(iso(new Date(now.getTime() - IDEMPOTENCY_KEEP_MS)))],

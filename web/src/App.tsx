@@ -12,8 +12,10 @@ import { SignIn } from "./screens/SignIn";
 type Session = { state: "loading" } | { state: "signed_out" } | { state: "signed_in"; me: Me } | { state: "error"; message: string };
 
 const SIGNED_OUT_PATHS = new Set(["/sign-in", "/auth/link"]);
-/** Matches IDLE_LIMIT_MS in src/auth/sessions.ts. */
-const SESSION_IDLE_MS = 15 * 60_000;
+/** The shortest idle limit an Admin can choose (IDLE_MINUTE_CHOICES in src/auth/session-limits.ts). */
+const SHORTEST_IDLE_MS = 15 * 60_000;
+const RECHECK_MS = 5 * 60_000;
+const TICK_MS = 30_000;
 
 export function App() {
   const path = usePath();
@@ -37,16 +39,30 @@ export function App() {
   // The passkey requirement was turned on mid-session: reload who we are, which then shows PasskeyRequired.
   useEffect(() => listenForPasskeyRequired(() => void refresh()), [refresh]);
 
-  // The server ends a session after 15 minutes without a request. Without this, an unattended screen would keep
-  // showing CRM data until someone clicks. Once this tab has been idle that long, ask the server with the probe,
+  const idleMinutes = session.state === "signed_in" ? session.me.sessionIdleMinutes : 0;
+  // The server ends a session after the Admin's idle limit (15 minutes unless changed in Settings › Security).
+  // Without this, an unattended screen would keep showing CRM data until someone clicks. Once this tab has been idle that long, ask the server with the probe,
   // which doesn't count as use: GET /api/me would renew the session, and two idle tabs would keep it alive.
+  // The limit this tab loaded can be out of date (an Admin may shorten it), so past the shortest possible limit
+  // the tab also asks every few minutes, whatever limit it last heard.
   useEffect(() => {
-    if (session.state !== "signed_in") return;
+    if (!idleMinutes) return;
+    const idleMs = idleMinutes * 60_000;
+    let lastProbeMs = 0;
     const timer = window.setInterval(() => {
-      if (msSinceServerContact() > SESSION_IDLE_MS) void probeSession();
-    }, 30_000);
+      const now = Date.now();
+      const idle = msSinceServerContact();
+      if (idle <= SHORTEST_IDLE_MS) return;
+      // Once when the tab crosses the limit it knows, then every few minutes while it stays idle.
+      const crossedLimitAt = now - (idle - idleMs);
+      const dueByLimit = idle > idleMs && lastProbeMs < crossedLimitAt;
+      const dueByRecheck = now - lastProbeMs >= RECHECK_MS - TICK_MS / 2;
+      if (!dueByLimit && !dueByRecheck) return;
+      lastProbeMs = now;
+      void probeSession();
+    }, TICK_MS);
     return () => window.clearInterval(timer);
-  }, [session.state, refresh]);
+  }, [idleMinutes]);
 
   // Back/forward can restore this page from the browser's memory (bfcache) after a sign-out. Hide it until the
   // server says the session is still alive, so no signed-in content shows to whoever is at the keyboard.
