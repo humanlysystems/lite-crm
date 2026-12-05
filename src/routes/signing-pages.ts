@@ -7,8 +7,17 @@ import { escapeHtml as e } from "../invoices/render";
 // sticky signing panel. Worker-rendered, plain forms; scripts only add comfort (digit boxes, typed preview,
 // the pad, auto-sending the first code) and every form still works without them.
 
-/** The app's tokens and the few shared pieces these pages use, copied from the mock so they look the same. */
-export const SIGN_PAGE_CSS = `${APP_FONT_FACES}
+/** IBM Plex Mono for the fingerprints (.hash), as the mock loads it (M:12, M:457). Self-hosted like the Sans faces. */
+const PLEX_MONO_FACE = `@font-face{font-family:"IBM Plex Mono";font-style:normal;font-weight:400;font-display:swap;src:url("/fonts/ibm-plex-mono-latin-400-normal.woff2") format("woff2")}`;
+
+/**
+ * The app's tokens and the few shared pieces these pages use, copied from the mock so they look the same.
+ * Mock cascade notes: the code box keeps the earlier .code rule's 36px width, weight 600 and tabular figures
+ * (M:344, M:449); the paper and panel stack only at the phone breakpoint, the panel staying sticky, because the
+ * mock's base rules after its 1240px block override it (M:368-369, M:452-453, M:517); reduced motion shortens
+ * every animation and transition to 1ms (M:533-535).
+ */
+export const SIGN_PAGE_CSS = `${APP_FONT_FACES}${PLEX_MONO_FACE}
 :root{color-scheme:light only;--accent:#2F86FF;--accent-ink:#fff;--canvas:#F4F6F9;--surface:#FFFFFF;--surface-2:#F8F9FB;--ink:#0E1726;--ink-2:#5B6577;--ink-3:#8A93A3;
 --line:rgba(14,23,38,.08);--line-strong:rgba(14,23,38,.14);--hover:rgba(14,23,38,.04);--ok:#1F8A4C;--warn:#B26A00;--bad:#C2372B;--idle:#6B7385;
 --shadow-sheet:0 1px 0 rgba(255,255,255,.6) inset,0 12px 40px rgba(14,23,38,.14),0 2px 6px rgba(14,23,38,.06);--r-s:6px;--r-m:10px;--r-l:16px}
@@ -17,6 +26,7 @@ html,body{margin:0;height:100%}
 body{font-family:"IBM Plex Sans",system-ui,sans-serif;font-size:.875rem;line-height:1.45;color:var(--ink);background:var(--canvas);-webkit-font-smoothing:antialiased}
 button,input,textarea{font:inherit;color:inherit}
 .muted{color:var(--ink-2)}.faint{color:var(--ink-3)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
 .hint{font-size:.8125rem;color:var(--ink-3);margin:2px 0 0}
 .btn{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border:1px solid var(--line-strong);background:var(--surface);border-radius:var(--r-s);font-weight:500;white-space:nowrap;cursor:pointer;text-decoration:none;color:var(--ink);transition:transform 100ms ease-out,background 120ms}
 .btn:hover{background:var(--surface-2)}.btn:active{transform:scale(.97)}
@@ -39,10 +49,10 @@ button,input,textarea{font:inherit;color:inherit}
 .signbar .spacer{flex:1}
 .signbar .icon{width:22px;height:22px;border-radius:5px;flex:none;object-fit:cover;display:block}
 .signbar .icon.letter{display:grid;place-items:center;background:var(--ink);color:#fff;font-size:.72rem;font-weight:700}
-.signgate{max-width:400px;margin:12vh auto 0;padding:0 20px 80px}
+.signgate{max-width:400px;margin:12vh auto 0;padding:0 20px}
 .signgate h1{font-size:1.5rem;letter-spacing:-.02em;margin:0 0 8px;font-weight:650}
 .signgate p{color:var(--ink-2);margin:0 0 22px}
-.code{display:flex;gap:8px;margin-bottom:14px}
+.code{width:36px;font-weight:600;font-variant-numeric:tabular-nums;display:flex;gap:8px;margin-bottom:14px}
 .code input{width:46px;height:54px;text-align:center;font-size:1.375rem;border:1px solid var(--line-strong);border-radius:12px;background:var(--surface)}
 .code input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 18%,transparent)}
 .signwrap{display:grid;grid-template-columns:1fr 340px;gap:24px;max-width:1120px;margin:0 auto;padding:24px 24px 120px;align-items:start}
@@ -65,12 +75,11 @@ button,input,textarea{font:inherit;color:inherit}
 .sheet-wrap:target{display:grid}
 .sheet-wrap:target .sheet{animation:pop 260ms cubic-bezier(.32,.72,0,1)}
 @keyframes pop{from{opacity:0;transform:scale(.94)}}
-@media (prefers-reduced-motion:reduce){.sheet-wrap:target .sheet{animation:none}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:1ms!important;transition-duration:1ms!important}}
 .sheet{width:min(440px,100%);background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--r-l);box-shadow:var(--shadow-sheet);padding:20px 22px 18px}
 .sheet h2{margin:0 0 4px;font-size:1.125rem;letter-spacing:-.015em;font-weight:700}
 .sheet p.sub{margin:0 0 16px;color:var(--ink-2);font-size:.8125rem}
-@media (max-width:1240px){.signwrap{grid-template-columns:1fr}.signpanel{position:static}}
-@media (max-width:760px){.signwrap{grid-template-columns:1fr}.paper{padding:28px 20px}.paper .parties{grid-template-columns:1fr}.signpanel{position:static}}`;
+@media (max-width:760px){.signwrap{grid-template-columns:1fr}.paper{padding:28px 20px}.paper .parties{grid-template-columns:1fr}}`;
 
 /** Everything a signer page needs to say who is asking, read once per request. */
 export interface SignerFacts {
@@ -229,7 +238,8 @@ export function codeGate(doc: DocumentRow, maskedEmail: string, token: string, f
     `<p>${e(askerPhrase(facts))} asked you to review and sign this. We sent a 6-digit code to <b style="color:var(--ink)">${e(maskedEmail)}</b> to confirm it's you.</p>
 ${message}
 <form id="code-form" method="post" action="/s/${token}/verify"><div class="code" id="code">${digits}</div><button class="btn primary lg" type="submit">Continue</button></form>
-<form method="post" action="/s/${token}/code" class="hint" style="margin-top:12px">The code works for 10 minutes. <button class="linkish" type="submit" name="resend" value="1">Send a new code</button></form>${auto}`,
+<form id="resend-code" method="post" action="/s/${token}/code" hidden></form>
+<p class="hint" style="margin-top:12px">The code works for 10 minutes. <button class="linkish" type="submit" form="resend-code" name="resend" value="1">Send a new code</button></p>${auto}`,
   );
 }
 

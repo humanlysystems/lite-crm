@@ -8,7 +8,8 @@ export function escapeHtml(value: string): string {
 
 // The mock's `.legal` screen (mocks/app-logo.html, .legal rules and #s-legal), with its colour tokens written
 // out because this page has no app stylesheet. Same self-hosted font URLs as the web app (scripts/copy-fonts.mjs);
-// the 700 face is there because the mock's 650 headings resolve to it, as they do in the app.
+// the 700 face is there because the mock's 650 headings resolve to it, as they do in the app. The focus ring is
+// the mock's shared :focus-visible rule (M:42) with --accent written out.
 const STYLE = `
 @font-face{font-family:"IBM Plex Sans";font-weight:400;font-display:swap;src:url("/fonts/ibm-plex-sans-latin-400-normal.woff2") format("woff2")}
 @font-face{font-family:"IBM Plex Sans";font-weight:600;font-display:swap;src:url("/fonts/ibm-plex-sans-latin-600-normal.woff2") format("woff2")}
@@ -17,6 +18,7 @@ const STYLE = `
 *{box-sizing:border-box}
 html,body{margin:0;height:100%}
 body{-webkit-font-smoothing:antialiased;font-size:.875rem}
+:focus-visible{outline:2px solid #2F86FF;outline-offset:2px;border-radius:4px}
 .legal{height:100%;overflow:auto;background:#FFFFFF}
 .legal article{max-width:64ch;margin:0 auto;padding:56px 24px 96px;color:#5B6577;font-size:.9375rem;line-height:1.65}
 .legal h1{color:#0E1726;font-size:1.75rem;letter-spacing:-.022em;font-weight:650;margin:0 0 4px}
