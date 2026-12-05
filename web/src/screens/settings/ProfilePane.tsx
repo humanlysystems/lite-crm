@@ -222,6 +222,8 @@ interface RowProps {
 function ViewCurrency({ me, onError, onMeChanged }: RowProps) {
   const [own, setOwn] = useState(me.ownViewCurrency);
   const { track } = useSaveTracker();
+  // A save started before this mount (Profile left and reopened meanwhile) lands in `me`: follow it.
+  useEffect(() => setOwn(me.ownViewCurrency), [me.ownViewCurrency]);
   const { enabled, default: orgDefault } = me.currencies;
   if (enabled.length < 2 && own === null) return null;
 
@@ -271,6 +273,14 @@ function NameField({ me, onError, onMeChanged }: RowProps) {
   const [saved, setSaved] = useState(me.user.name);
   const [name, setName] = useState(me.user.name);
   const { track } = useSaveTracker();
+  // A save started before this mount (Profile left and reopened meanwhile) lands in `me`: follow it, unless the
+  // person is typing a different name here, which their own save will settle.
+  const persistedName = me.user.name;
+  useEffect(() => {
+    setName((current) => (current === saved ? persistedName : current));
+    setSaved(persistedName);
+    // `saved` is read only to tell an untouched field from one being edited; a change of `me` is what drives this.
+  }, [persistedName]);
 
   async function save() {
     const userId = me.user.id;
