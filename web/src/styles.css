@@ -201,6 +201,13 @@ dl.props dt { color: var(--ink-2); }
 dl.props dd { margin: 0; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 dl.props a { color: var(--accent); text-decoration: none; }
 .box { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-m); padding: 12px 14px; margin-bottom: 20px; }
+.explainer { margin-top: 18px; font-size: .8125rem; color: var(--ink-2); }
+.explainer h4 { margin: 0 0 8px; font-size: .875rem; color: var(--ink); }
+.explainer dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 10px; }
+.explainer dt { color: var(--ink); font-weight: 500; }
+.explainer dd { margin: 0; }
+.explainer p { margin: 6px 0 0; }
+@media (max-width: 600px) { .explainer dl { grid-template-columns: 1fr; gap: 2px; } .explainer dd { margin-bottom: 6px; } }
 .notice { display: flex; gap: 10px; padding: 10px 12px; border-radius: var(--r-m); background: color-mix(in srgb, var(--warn) 10%, transparent); font-size: .8125rem; margin-bottom: 18px; }
 .notice svg { color: var(--warn); margin-top: 2px; }
 .notice a { color: inherit; font-weight: 600; }

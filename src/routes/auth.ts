@@ -4,6 +4,7 @@ import { auditStatement } from "../audit";
 import { issueSignInToken, redeemLoginToken } from "../auth/login-tokens";
 import { mustUsePasskey } from "../auth/passkey-policy";
 import { requireUser } from "../auth/require-user";
+import { getSessionLimits } from "../auth/session-limits";
 import {
   clearSessionCookie,
   createSession,
@@ -88,7 +89,7 @@ export const authRoutes = new Hono<AppEnv>()
   })
 
   // The idle-screen probe (web/src/App.tsx): says whether the session is still live without renewing it, so an
-  // open tab nobody touches can't keep the session past its 15 idle minutes. 204 live, 401 not.
+  // open tab nobody touches can't keep the session past its idle limit. 204 live, 401 not.
   .get("/session", async (c) => {
     const raw = readSessionCookie(c);
     const live = raw ? await readSession(c.env.DB, raw, { touch: false }) : null;
@@ -111,9 +112,10 @@ const ViewCurrencyBody = z.object({ currency: z.string().regex(/^[A-Z]{3}$/).nul
 export const meRoutes = new Hono<AppEnv>()
   .get("/", requireUser, async (c) => {
     const user = c.get("user");
-    const [name, currencies, own] = await Promise.all([
+    const [name, currencies, limits, own] = await Promise.all([
       getSetting(c.env.DB, COMPANY_NAME_KEY),
       getCurrencies(c.env.DB),
+      getSessionLimits(c.env.DB),
       c.env.DB.prepare("SELECT view_currency, notify_email, can_approve_invoices, can_approve_documents, can_apply_seal FROM users WHERE id = ?")
         .bind(user.id)
         .first<{ view_currency: string | null; notify_email: number; can_approve_invoices: number; can_approve_documents: number; can_apply_seal: number }>(),
@@ -134,6 +136,8 @@ export const meRoutes = new Hono<AppEnv>()
       notifyEmail: own?.notify_email !== 0,
       permissions,
       mustAddPasskey: c.get("mustAddPasskey"),
+      // The app hides an idle screen after this long (web/src/App.tsx).
+      sessionIdleMinutes: limits.idleMinutes,
     });
   })
 

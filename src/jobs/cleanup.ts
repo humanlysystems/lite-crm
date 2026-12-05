@@ -1,5 +1,5 @@
-import { IDLE_LIMIT_MS } from "../auth/sessions";
-import { DAY, iso } from "../lib/time";
+import { getSessionLimits } from "../auth/session-limits";
+import { DAY, MINUTE, iso } from "../lib/time";
 
 export const IDEMPOTENCY_KEEP_MS = DAY;
 export const DELIVERY_KEEP_MS = 30 * DAY;
@@ -10,13 +10,15 @@ export const DELIVERY_KEEP_MS = 30 * DAY;
  */
 export async function cleanUp(db: D1Database, now = new Date()): Promise<Record<string, number>> {
   const at = iso(now);
+  // Read each run: an idle session is dead to readSession under the limit set today.
+  const { idleMinutes } = await getSessionLimits(db);
   const rules: Array<[string, D1PreparedStatement]> = [
     ["loginTokens", db.prepare("DELETE FROM login_tokens WHERE expires_at <= ? OR used_at IS NOT NULL").bind(at)],
     [
       "sessions",
       db
         .prepare("DELETE FROM sessions WHERE expires_at <= ? OR revoked_at IS NOT NULL OR last_seen_at <= ?")
-        .bind(at, iso(new Date(now.getTime() - IDLE_LIMIT_MS))),
+        .bind(at, iso(new Date(now.getTime() - idleMinutes * MINUTE))),
     ],
     ["challenges", db.prepare("DELETE FROM webauthn_challenges WHERE expires_at <= ?").bind(at)],
     ["idempotencyKeys", db.prepare("DELETE FROM idempotency_keys WHERE created_at <= ?").bind(iso(new Date(now.getTime() - IDEMPOTENCY_KEEP_MS)))],

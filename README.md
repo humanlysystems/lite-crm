@@ -89,7 +89,7 @@ Messages are kept in the private R2 bucket and parsed in the background; senders
 
 ## Signing in
 
-People sign in with a passkey, or with a single-use link emailed to them. Sessions end after 15 minutes without use and 24 hours after sign-in.
+People sign in with a passkey, or with a single-use link emailed to them. Sessions end after 15 minutes without use and 24 hours after sign-in; an Admin can change both in Settings › Security, which explains where these figures come from.
 
 In **Settings → General → Signing in**, an Admin chooses who must use a passkey:
 

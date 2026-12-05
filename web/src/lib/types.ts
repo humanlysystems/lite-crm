@@ -30,4 +30,6 @@ export interface Me {
   permissions: { approveInvoices: boolean; approveDocuments: boolean; applySeal: boolean };
   /** The organisation requires a passkey for this person and they have none yet: only adding one is allowed. */
   mustAddPasskey: boolean;
+  /** The Admin's idle limit (Settings › Security): the app hides an idle screen after this long. */
+  sessionIdleMinutes: number;
 }
