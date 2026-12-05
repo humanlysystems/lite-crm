@@ -26,7 +26,7 @@ export function DealPage({ me, id }: { me: Me; id: string }) {
   const [invoiceOffered, setInvoiceOffered] = useState(false);
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
-  const canWrite = canWriteCrm(me.user.role);
+  const canWrite = canWriteCrm(me.user);
 
   useEffect(() => {
     void loadStages().then(setStages, () => undefined);
@@ -195,11 +195,11 @@ export function DealPage({ me, id }: { me: Me; id: string }) {
             <DocumentsBox
               subjectType="deal"
               subjectId={deal.id}
-              canSend={canWriteInvoices(me.user.role) && !deal.archivedAt}
+              canSend={canWriteInvoices(me.user) && !deal.archivedAt}
               onLoaded={(docs) => setInvoiceOffered(docs.some((d) => d.status === "completed" && d.options.onComplete.offerInvoice === true))}
             />
             {/* Plan 10: a signed document whose template offers it (an SOW, an order form) opens invoicing early. */}
-            {(deal.outcome === "won" || invoiceOffered) && <DealInvoicesBox dealId={deal.id} canCreate={canWriteInvoices(me.user.role) && !deal.archivedAt} />}
+            {(deal.outcome === "won" || invoiceOffered) && <DealInvoicesBox dealId={deal.id} canCreate={canWriteInvoices(me.user) && !deal.archivedAt} />}
             <CostsBox dealId={deal.id} costs={costs} canWrite={canWrite && !deal.archivedAt} onChanged={reload} />
             <PeopleBox dealId={deal.id} people={detail.data.contacts} canWrite={canWrite && !deal.archivedAt} onChanged={reload} />
             <p className="section-title">Details</p>

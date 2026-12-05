@@ -1,6 +1,6 @@
 import { personLabel, usePeople } from "../lib/directory";
 import type { Owner } from "../lib/crm";
-import type { SessionUser } from "../lib/types";
+import { type SessionUser, hasAnyRole } from "../lib/types";
 
 interface OwnerSelectProps {
   me: SessionUser;
@@ -18,7 +18,7 @@ export function OwnerSelect({ me, owner, disabled, onChange }: OwnerSelectProps)
   const people = usePeople();
   const current = owner?.id ?? "";
   const allowed = (target: string) => {
-    if (me.role === "admin" || me.role === "manager" || target === current) return true;
+    if (hasAnyRole(me, "admin", "manager") || target === current) return true;
     if (current === "" && target === me.id) return true;
     return current === me.id && target === "";
   };

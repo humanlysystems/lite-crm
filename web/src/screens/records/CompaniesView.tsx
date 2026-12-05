@@ -35,7 +35,7 @@ export function CompaniesView({ me, selectedId }: { me: SessionUser; selectedId:
   const [creating, setCreating] = useState(false);
   const list = usePaged<Company>("/api/companies", "companies");
   const close = useCallback(() => navigate("/companies"), []);
-  const canWrite = canWriteCrm(me.role);
+  const canWrite = canWriteCrm(me);
 
   return (
     <>

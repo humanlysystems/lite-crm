@@ -1,3 +1,4 @@
+import { isLimitedSalesperson } from "../auth/roles";
 import { auditStatement } from "../audit";
 import { splitName } from "../crm/convert";
 import { getCurrencies } from "../crm/currencies";
@@ -92,7 +93,7 @@ async function loadLookup(db: D1Database, importer: SessionUser): Promise<Lookup
 
 /** Sales can't give records to others, so what they import is theirs; Admin and Manager can name an owner. */
 function ownerFor(value: string, lookup: Lookup): string {
-  if (lookup.importer.role === "sales" || !value.trim()) return lookup.importer.id;
+  if (isLimitedSalesperson(lookup.importer) || !value.trim()) return lookup.importer.id;
   return lookup.usersByKey.get(lower(value)) ?? lookup.importer.id;
 }
 

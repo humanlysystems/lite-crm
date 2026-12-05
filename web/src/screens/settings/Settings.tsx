@@ -64,7 +64,7 @@ const PANES: PaneLink[] = [
 ];
 
 export function Settings({ me, path, onCompanySaved }: { me: Me; path: string; onCompanySaved?: (name: string) => void }) {
-  const visible = PANES.filter((p) => p.roles === "all" || p.roles.includes(me.user.role));
+  const visible = PANES.filter((p) => p.roles === "all" || me.user.roles.some((r) => p.roles.includes(r)));
   const pane = visible.find((p) => p.path === path);
   const groups = new Set(visible.map((p) => p.group)).size;
 

@@ -1,3 +1,4 @@
+import { hasAnyRole } from "../auth/roles";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -196,7 +197,7 @@ export const documentRoutes = new Hono<AppEnv>()
     const { subjectName } = await visibleDocument(c);
     // Admins and Managers set templates' approval steps, so they may also change them on one document.
     const user = c.get("user");
-    const mayChangeApproval = user.role === "admin" || user.role === "manager";
+    const mayChangeApproval = hasAnyRole(user, "admin", "manager");
     return c.json(await fullJson(c, await sendDocument(c.env, c.req.param("id"), version, user.id, mayChangeApproval), subjectName));
   })
 

@@ -28,7 +28,7 @@ export function InvoicePage({ me, id }: { me: Me; id: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const canWrite = canWriteInvoices(me.user.role);
+  const canWrite = canWriteInvoices(me.user);
   const invoice = loaded.data?.invoice ?? null;
 
   useEffect(() => {

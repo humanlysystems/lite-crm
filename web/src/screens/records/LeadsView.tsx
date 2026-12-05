@@ -64,7 +64,7 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
   const list = usePaged<Lead>(`/api/leads?view=${view}`, "leads");
   const counts = useLeadCounts();
   const close = useCallback(() => navigate("/leads"), []);
-  const canWrite = canWriteCrm(me.role);
+  const canWrite = canWriteCrm(me);
 
   return (
     <>

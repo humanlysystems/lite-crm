@@ -9,7 +9,7 @@ One organisation per install. Sign-in by passkey (required for Admins by default
 - **Pipeline board** with stages, close reasons, costs and cycle times; currencies kept apart, never summed
 - **Invoices and credit notes** with PDFs, approval steps, the company seal and optional Stripe payment links
 - **Documents** from templates (NDA, statement of work, proposal), approved in the app and signed by email code, with a signed PDF and an audit certificate anyone can check
-- **Roles**: Admin, Manager, Sales, Accounts, Viewer; optionally Sales see only their own records
+- **Roles**: Admin, Manager, Sales, Accounts, Viewer, and one person can hold several (Sales with Accounts on top, say); optionally Sales see only their own records
 - **Outgoing webhooks** (signed, retried, replayable) and notification email
 - **CSV import** (HubSpot and Pipedrive exports recognised; checked before anything is written) and **export**
 - **Reports** (win rate, days to win or lose, cost per won and lost deal, open pipeline) and an **audit log**

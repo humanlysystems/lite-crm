@@ -28,7 +28,7 @@ export function ContactPanel({ id, me, onClose, onChanged }: { id: string; me: S
   if (detail.error) return <p className="err">{detail.error}</p>;
   if (!detail.data) return null;
   const { contact, leads, timeline } = detail.data;
-  const canWrite = canWriteCrm(me.role);
+  const canWrite = canWriteCrm(me);
   const editable = canWrite && contact.archivedAt === null;
 
   return (
@@ -107,7 +107,7 @@ export function ContactPanel({ id, me, onClose, onChanged }: { id: string; me: S
         </>
       )}
 
-      <DocumentsBox subjectType="contact" subjectId={contact.id} canSend={canWriteInvoices(me.role) && contact.archivedAt === null} />
+      <DocumentsBox subjectType="contact" subjectId={contact.id} canSend={canWriteInvoices(me) && contact.archivedAt === null} />
 
       <p className="section-title">Activity</p>
       {editable && <Composer kind="contact" id={contact.id} onSaved={() => void detail.reload()} />}

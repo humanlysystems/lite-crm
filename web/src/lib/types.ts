@@ -2,20 +2,33 @@ export type Role = "admin" | "manager" | "sales" | "accounts" | "viewer";
 
 export const ROLE_LABEL: Record<Role, string> = { admin: "Admin", manager: "Manager", sales: "Sales", accounts: "Accounts", viewer: "Viewer" };
 
+/** Roles held on top of the main one; Admin is never an extra and Viewer adds nothing. */
+export const EXTRA_ROLES = ["manager", "sales", "accounts"] as const;
+export type ExtraRole = (typeof EXTRA_ROLES)[number];
+
+/** A person may do what any of their roles allows (server: src/auth/roles.ts). */
+export const hasAnyRole = (user: { roles: readonly Role[] }, ...allowed: Role[]) => user.roles.some((r) => allowed.includes(r));
+
+/** "Sales + Accounts": the main role first. */
+export const rolesLabel = (roles: readonly Role[]) => roles.map((r) => ROLE_LABEL[r]).join(" + ");
+
 /** Who may create and change leads, contacts, companies, deals and tasks. Accounts and Viewers read them. */
-export const canWriteCrm = (role: Role) => role === "admin" || role === "manager" || role === "sales";
+export const canWriteCrm = (user: { roles: readonly Role[] }) => hasAnyRole(user, "admin", "manager", "sales");
 
 /** Who may create, send and mark invoices paid (design §4). */
-export const canWriteInvoices = (role: Role) => role !== "viewer";
+export const canWriteInvoices = (user: { roles: readonly Role[] }) => hasAnyRole(user, "admin", "manager", "sales", "accounts");
 
 /** Who manages tax rates, bank accounts, payment links, invoice templates and numbering. */
-export const canManageBilling = (role: Role) => role === "admin" || role === "accounts";
+export const canManageBilling = (user: { roles: readonly Role[] }) => hasAnyRole(user, "admin", "accounts");
 
 export interface SessionUser {
   id: string;
   email: string;
   name: string;
+  /** Main role. */
   role: Role;
+  /** Main role plus extra roles. */
+  roles: Role[];
 }
 
 export interface Me {

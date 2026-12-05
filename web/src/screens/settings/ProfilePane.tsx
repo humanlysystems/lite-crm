@@ -7,7 +7,7 @@ import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
 import { addPasskey } from "../../lib/passkey";
 import { signOutAndGoToSignIn } from "../../lib/sign-out";
-import { ROLE_LABEL, type Me } from "../../lib/types";
+import { type Me, rolesLabel } from "../../lib/types";
 
 interface Passkey {
   id: string;
@@ -60,7 +60,7 @@ export function ProfilePane({ me }: { me: Me }) {
         <h3>Your profile</h3>
       </div>
       <p>
-        {me.user.name || me.user.email}, {me.user.email}. Role: {ROLE_LABEL[me.user.role]}.
+        {me.user.name || me.user.email}, {me.user.email}. Role: {rolesLabel(me.user.roles)}.
       </p>
 
       <ViewCurrency me={me} />

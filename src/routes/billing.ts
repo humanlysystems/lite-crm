@@ -1,3 +1,4 @@
+import { hasAnyRole } from "../auth/roles";
 import { type Context, Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
@@ -387,7 +388,7 @@ export const billingRoutes = new Hono<AppEnv>()
     const body = await parseJson(c, TaxIdBody);
     const owner = taxIdOwner(c.req.query("company"));
     const actor = c.get("user");
-    if (owner.type === "business" && actor.role !== "admin" && actor.role !== "accounts") throw new AppError(403, "forbidden", "You don't have access to this.");
+    if (owner.type === "business" && !hasAnyRole(actor, "admin", "accounts")) throw new AppError(403, "forbidden", "You don't have access to this.");
     if (owner.id) {
       const company = await c.env.DB.prepare("SELECT 1 AS yes FROM companies WHERE id = ? AND archived_at IS NULL").bind(owner.id).first();
       if (!company) throw notFound();
@@ -412,7 +413,7 @@ export const billingRoutes = new Hono<AppEnv>()
       .bind(id)
       .first<TaxIdRow & { owner_type: string; owner_id: string | null }>();
     if (!row) throw notFound();
-    if (row.owner_type === "business" && actor.role !== "admin" && actor.role !== "accounts") throw new AppError(403, "forbidden", "You don't have access to this.");
+    if (row.owner_type === "business" && !hasAnyRole(actor, "admin", "accounts")) throw new AppError(403, "forbidden", "You don't have access to this.");
     await assertTaxIdOwnerVisible(c, row.owner_type, row.owner_id);
     await c.env.DB.batch([
       c.env.DB.prepare("UPDATE tax_ids SET label = ?, value = ?, show_on_invoice = ?, updated_at = ? WHERE id = ?").bind(
@@ -432,7 +433,7 @@ export const billingRoutes = new Hono<AppEnv>()
     const actor = c.get("user");
     const row = await c.env.DB.prepare("SELECT owner_type, owner_id FROM tax_ids WHERE id = ?").bind(id).first<{ owner_type: string; owner_id: string | null }>();
     if (!row) throw notFound();
-    if (row.owner_type === "business" && actor.role !== "admin" && actor.role !== "accounts") throw new AppError(403, "forbidden", "You don't have access to this.");
+    if (row.owner_type === "business" && !hasAnyRole(actor, "admin", "accounts")) throw new AppError(403, "forbidden", "You don't have access to this.");
     await assertTaxIdOwnerVisible(c, row.owner_type, row.owner_id);
     await c.env.DB.batch([
       c.env.DB.prepare("DELETE FROM tax_ids WHERE id = ?").bind(id),

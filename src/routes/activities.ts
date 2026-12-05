@@ -1,3 +1,4 @@
+import { limitedSalespersonSql } from "../auth/roles";
 import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
@@ -129,8 +130,10 @@ export const activityRoutes = new Hono<AppEnv>()
     const scope = await ownerScope(c);
     const belongsTo = row.owner_id ?? row.created_by;
     if (scope && belongsTo && belongsTo !== scope) {
-      const other = await c.env.DB.prepare("SELECT role FROM users WHERE id = ?").bind(belongsTo).first<{ role: string }>();
-      if (other?.role === "sales") throw notFound();
+      const other = await c.env.DB.prepare(`SELECT ${limitedSalespersonSql("o")} AS limited FROM users o WHERE o.id = ?`)
+        .bind(belongsTo)
+        .first<{ limited: number }>();
+      if (other?.limited) throw notFound();
     }
     if (body.done !== undefined && row.type !== "task") throw new AppError(400, "invalid_input", "Only tasks can be marked done.");
     // Anyone who can write may tick a task off; only the author or an Admin may reword what someone wrote.

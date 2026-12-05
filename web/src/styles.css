@@ -148,6 +148,9 @@ dialog.sheet h2 { margin: 0 56px 4px 0; font-size: 1.125rem; letter-spacing: -.0
 dialog.sheet p.sub { margin: 0 0 16px; color: var(--ink-2); font-size: .8125rem; }
 .dlg-field { display: grid; gap: 6px; margin-bottom: 14px; font-size: .8125rem; }
 .dlg-field input, .dlg-field select { height: 34px; border: 1px solid var(--line-strong); border-radius: 8px; padding: 0 10px; background: var(--surface); }
+fieldset.dlg-field.plain { border: 0; padding: 0; min-inline-size: 0; gap: 2px; }
+fieldset.dlg-field.plain legend { padding: 0; margin-bottom: 6px; }
+.sheet-body .list + .section-title { margin-top: 16px; }
 .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 .sheet-links { display: grid; gap: 2px; margin: 0 0 14px; }
 .sheet-links a { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 8px; border-radius: var(--r-s); color: var(--ink); text-decoration: none; font-weight: 500; }

@@ -34,7 +34,7 @@ export function DocumentPage({ me, id }: { me: Me; id: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const canSend = canWriteInvoices(me.user.role); // Admin, Manager, Sales and Accounts send documents.
+  const canSend = canWriteInvoices(me.user); // Admin, Manager, Sales and Accounts send documents.
   const doc = loaded.data?.document ?? null;
 
   useEffect(() => {

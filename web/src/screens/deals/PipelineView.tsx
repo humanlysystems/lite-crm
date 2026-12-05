@@ -91,7 +91,7 @@ export function PipelineView({ me }: { me: Me }) {
   const [error, setError] = useState("");
   const drag = useRef<DragState | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const canWrite = canWriteCrm(me.user.role);
+  const canWrite = canWriteCrm(me.user);
 
   const stages = board.data?.stages ?? [];
   const deals = board.data?.deals ?? [];
