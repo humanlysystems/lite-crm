@@ -75,6 +75,25 @@ The deploy sets these. To change one by hand, edit `deploy.production.env` and d
 
 Everything else (company name, time zone, currencies, stages, close reasons, people, forms, API keys, webhooks, billing, document templates, privacy and terms text) is set in the app under **Settings**.
 
+## Leads from your website or other systems
+
+Four ways in; all end in the same lead, deduplicated by email (a repeat within 24 hours becomes a note on the open lead).
+
+- **Website form** (Settings › Websites and forms): add your site and a form, then paste the embed script, or point your own form at `POST /f/<formId>`. Only the site's own origins may post; Turnstile is optional.
+- **API** (Settings › API keys): for a server, such as your website's own backend. Send JSON with the key:
+
+  ```bash
+  curl https://crm.example.com/v1/leads \
+    -H "Authorization: Bearer lcrm_…" \
+    -H "Idempotency-Key: 6f1c0c9e-…" \
+    -H "Content-Type: application/json" \
+    -d '{"name":"Ravi K","email":"ravi@delta.example","company":"Delta","message":"Need a demo","site":"example.com","form":"contact","extra":{"subject":"Request a demo"}}'
+  ```
+
+  Fields with common names (`name`, `first_name`, `email`, `phone`, `company`, `title`, `message`, `utm_*`, `referrer`, `landing_page`) are matched; anything else goes to `extra`. `site` and `form` label the lead ("Received via example.com contact"); without them it shows the key's name. Answers 201 with `{"lead":{"id"},"deduped":false}`, or 200 when it joined an open lead. Retrying with the same `Idempotency-Key` never makes a second lead. Keep the key on the server: never put it in a web page.
+- **Inbound webhook** (Settings › Webhooks): a URL with its own secret for tools that post leads, with presets for Google Ads lead forms and a field mapping for anything else.
+- **Email** (Settings › Email to lead): mail to the addresses you choose becomes a lead from its sender.
+
 ## Email
 
 **Sending** (sign-in links, notifications, reminders, invoices, documents) uses Cloudflare Email Service through the `EMAIL` binding; no API key. Cloudflare adds the SPF and DKIM records when Email Sending is turned on. The deploy offers to add a DMARC record if the domain has none. Look in spam the first time.

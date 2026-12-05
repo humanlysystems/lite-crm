@@ -53,8 +53,8 @@ async function authenticateKey(c: Context<AppEnv>): Promise<ApiKeyRow> {
 }
 
 /** `form` (a label like "partner referral") and `extra` (an object) are API-only fields; the rest is mapped like a form. */
-function mapApiBody(body: Record<string, unknown>): { mapped: MappedSubmission; formLabel: string } {
-  const { form, extra, ...rest } = body;
+function mapApiBody(body: Record<string, unknown>): { mapped: MappedSubmission; formLabel: string; siteLabel: string } {
+  const { form, site, extra, ...rest } = body;
   const mapped = mapFields(rest);
   if (extra && typeof extra === "object" && !Array.isArray(extra)) {
     for (const [k, v] of Object.entries(extra).slice(0, 50)) {
@@ -62,7 +62,9 @@ function mapApiBody(body: Record<string, unknown>): { mapped: MappedSubmission; 
       if (value) mapped.extra[k.slice(0, 100)] = value;
     }
   }
-  return { mapped, formLabel: flatValue(form).trim().slice(0, 120) };
+  // Labels are shown as "Received via {site} {form}"; one line each, so a caller can't break the layout.
+  const label = (value: unknown, max: number) => flatValue(value).replace(/\s+/g, " ").trim().slice(0, max);
+  return { mapped, formLabel: label(form, 120), siteLabel: label(site, 100) };
 }
 
 type IdempotencyClaim = { kind: "new" } | { kind: "replay"; result: CreateLeadResult };
@@ -113,8 +115,11 @@ async function postLead(c: Context<AppEnv>): Promise<Response> {
   }
 
   try {
-    const { mapped, formLabel } = mapApiBody(body);
-    const result = await intakeLead(c.env, mapped, { site: "API", form: formLabel || apiKey.name, defaultOwnerId: apiKey.default_owner_id, ref: apiKey.id }, body);
+    const { mapped, formLabel, siteLabel } = mapApiBody(body);
+    // `site` lets a website's server name itself ("criuslogic.com") instead of the generic "API". It is only a
+    // label from an authenticated key: the lead's channel still comes from referrer and UTM fields.
+    const source = { site: siteLabel || "API", form: formLabel || apiKey.name, defaultOwnerId: apiKey.default_owner_id, ref: apiKey.id };
+    const result = await intakeLead(c.env, mapped, source, body);
     const statements = [c.env.DB.prepare("UPDATE api_keys SET last_used_at = ? WHERE id = ?").bind(nowIso(), apiKey.id)];
     if (idempotencyKey) {
       statements.push(

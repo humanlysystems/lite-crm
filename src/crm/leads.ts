@@ -184,8 +184,14 @@ async function appendResubmission(db: D1Database, leadId: string, input: NewLead
       `INSERT INTO activities (id, type, subject, body, lead_id, created_at, updated_at, created_by, updated_by)
        VALUES (?, 'note', ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .bind(newId(), via ? `Submitted again via ${via}` : "Submitted again", input.message, leadId, at, at, actorId, actorId)
+    .bind(newId(), via ? `Submitted again via ${via}` : "Submitted again", resubmissionBody(input), leadId, at, at, actorId, actorId)
     .run();
+}
+
+/** The repeat's message, then its extra fields (a form's subject, say), so a second enquiry loses nothing. */
+function resubmissionBody(input: NewLead): string {
+  const extras = Object.entries(input.extra ?? {}).map(([key, value]) => `${key}: ${value}`);
+  return [input.message, ...extras].filter(Boolean).join("\n");
 }
 
 /** Design §3 rule 3: a live company whose domain is the lead's email domain, unless it's a free-mail domain. */

@@ -44,6 +44,21 @@ describe("POST /v1/leads", () => {
     expect(used!.last_used_at).not.toBeNull();
   });
 
+  it("names the website when the caller gives one, and keeps a repeat's extra fields", async () => {
+    const { env, key } = await adminWithKey();
+    const body = { name: "Ravi K", email: "ravi@delta.example", message: "Need a demo", site: " criuslogic.com\n", form: "contact", extra: { subject: "Request a Demo" } };
+    const first = await postLead(env, key.secret, body);
+    expect(first.status).toBe(201);
+    const { lead } = (await first.json()) as { lead: { id: string } };
+    const row = await env.DB.prepare("SELECT source_site, source_form FROM leads WHERE id = ?").bind(lead.id).first();
+    expect(row).toEqual({ source_site: "criuslogic.com", source_form: "contact" });
+
+    const again = await postLead(env, key.secret, { ...body, message: "Following up", extra: { subject: "Security" } });
+    expect(again.status).toBe(200);
+    const note = await env.DB.prepare("SELECT subject, body FROM activities WHERE lead_id = ? AND type = 'note'").bind(lead.id).first();
+    expect(note).toEqual({ subject: "Submitted again via criuslogic.com contact", body: "Following up\nsubject: Security" });
+  });
+
   it("refuses a missing, wrong or revoked key", async () => {
     const { env, cookie, key } = await adminWithKey();
     expect((await postLead(env, null, { name: "A" })).status).toBe(401);
