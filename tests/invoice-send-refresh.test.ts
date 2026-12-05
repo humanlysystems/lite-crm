@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SENT_NOT_QUEUED as SERVER_CODE } from "../src/invoices/send";
+import { SENT_NOT_QUEUED as SERVER_CODE, SENT_NOT_SHOWN as SERVER_NOT_SHOWN } from "../src/invoices/send";
 import { type InvoiceCall, approveAndRefresh } from "../web/src/lib/invoice-approve";
 import { SENT_NOT_QUEUED, SENT_NOT_SHOWN, sendAndRefresh } from "../web/src/lib/invoice-send";
 
@@ -36,6 +36,7 @@ function server(error: Error) {
 describe("send and refresh", () => {
   it("uses the same error code as the server", () => {
     expect(SENT_NOT_QUEUED).toBe(SERVER_CODE);
+    expect(SENT_NOT_SHOWN).toBe(SERVER_NOT_SHOWN);
   });
 
   it("replaces the invoice with the send's result", async () => {

@@ -63,6 +63,25 @@ export class SendCommittedError extends Error {
 /** Shown when a committed send was queued (or marked failed) but the invoice could not be read back for the reply. */
 export const SENT_BUT_NOT_SHOWN = "The invoice was sent, but it could not be shown. Reload the page to see it.";
 
+/** The error code for SENT_BUT_NOT_SHOWN; the app reloads the invoice on it (web/src/lib/invoice-send.ts). */
+export const SENT_NOT_SHOWN = "sent_not_shown";
+
+/**
+ * Runs a step that only builds the reply for an invoice already numbered and sent (a reload, the response JSON).
+ * Any failure there is answered as SENT_NOT_SHOWN (503) rather than a generic 500, so the app knows the invoice
+ * was sent and reloads it instead of offering Send on a draft that no longer exists. A failure that already says
+ * the invoice was sent (SENT_NOT_QUEUED, SENT_NOT_SHOWN) passes through unchanged.
+ */
+export async function showSentInvoice<T>(invoiceId: string, buildReply: () => Promise<T>): Promise<T> {
+  try {
+    return await buildReply();
+  } catch (failure) {
+    if (failure instanceof AppError && (failure.code === SENT_NOT_QUEUED || failure.code === SENT_NOT_SHOWN)) throw failure;
+    console.error(JSON.stringify({ level: "error", invoiceId, message: failure instanceof Error ? failure.message : String(failure) }));
+    throw new AppError(503, SENT_NOT_SHOWN, SENT_BUT_NOT_SHOWN);
+  }
+}
+
 /**
  * The error code when an invoice is numbered and sent but neither its email job nor the record that the job is
  * missing could be written. The invoice stays 'pending' with no job until the cron's reconciler marks it failed
@@ -81,15 +100,9 @@ export const SENT_NOT_QUEUED_MESSAGE = "The invoice was sent, but its email coul
 export async function deliverCommittedSend(env: Env, committed: SendCommittedError): Promise<InvoiceRow> {
   console.error(JSON.stringify({ level: "error", message: committed.message }));
   await queueCommittedDelivery(env, committed.invoiceId, committed.viewToken);
-  let sent: InvoiceRow;
-  try {
-    sent = await loadInvoice(env.DB, committed.invoiceId);
-  } catch (reloadFailure) {
-    console.error(JSON.stringify({ level: "error", invoiceId: committed.invoiceId, message: reloadFailure instanceof Error ? reloadFailure.message : String(reloadFailure) }));
-    // Delivery is already queued, or marked failed so Email again shows once the page reloads. The invoice.sent
-    // event stays owed (sent_event_owed, set with the numbering) and the cron's reconciler emits it.
-    throw new AppError(503, "sent_not_shown", SENT_BUT_NOT_SHOWN);
-  }
+  // Delivery is already queued, or marked failed so Email again shows once the page reloads. If the reload fails,
+  // the invoice.sent event stays owed (sent_event_owed, set with the numbering) and the cron's reconciler emits it.
+  const sent = await showSentInvoice(committed.invoiceId, () => loadInvoice(env.DB, committed.invoiceId));
   await emitSentEvent(env, sent);
   return sent;
 }
@@ -238,9 +251,9 @@ export async function queueDelivery(env: Env, invoiceId: string, viewToken: stri
 /** Queues the email and the webhook event for a freshly sent invoice, and returns the invoice as it now stands. */
 export async function afterSend(env: Env, invoice: InvoiceRow, viewToken: string): Promise<InvoiceRow> {
   const queued = await queueCommittedDelivery(env, invoice.id, viewToken);
-  const current = queued ? invoice : await loadInvoice(env.DB, invoice.id);
   await emitSentEvent(env, invoice);
-  return current;
+  // After the numbering commit: a failed reload here is SENT_NOT_SHOWN, never a generic error.
+  return queued ? invoice : showSentInvoice(invoice.id, () => loadInvoice(env.DB, invoice.id));
 }
 
 /** The fixed id of an invoice's invoice.sent event, so a receiver can drop a repeat sent after a partial failure. */

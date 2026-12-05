@@ -28,7 +28,7 @@ import {
   replaceLinesStatements,
   todayIso,
 } from "../invoices/repo";
-import { EMAIL_NOT_QUEUED, SendCommittedError, afterSend, deliverCommittedSend, queueDelivery, sendInvoice, viewPath } from "../invoices/send";
+import { EMAIL_NOT_QUEUED, SendCommittedError, afterSend, deliverCommittedSend, queueDelivery, sendInvoice, showSentInvoice, viewPath } from "../invoices/send";
 import { randomToken, sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
@@ -448,7 +448,8 @@ export const invoiceRoutes = new Hono<AppEnv>()
       if (!(error instanceof SendCommittedError)) throw error;
       delivered = await deliverCommittedSend(c.env, error);
     }
-    return c.json({ invoice: await fullJson(c, delivered) });
+    // Numbered and sent by now: a failure building the reply is SENT_NOT_SHOWN, so the app reloads the invoice.
+    return c.json({ invoice: await showSentInvoice(delivered.id, () => fullJson(c, delivered)) });
   })
 
   // Approvers act on their step whatever their role; the permission is checked against the route.
@@ -456,7 +457,11 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const { note } = await parseJson(c, z.object({ note: z.string().trim().max(1000).default("") }));
     const invoice = await visibleInvoice(c);
     const user = c.get("user");
-    return c.json({ invoice: await fullJson(c, await approveInvoice(c.env, invoice.id, { id: user.id, name: user.name, email: user.email }, note)) });
+    const approved = await approveInvoice(c.env, invoice.id, { id: user.id, name: user.name, email: user.email }, note);
+    // An approval that completed the route has numbered and sent the invoice: a failure building that reply is
+    // SENT_NOT_SHOWN, as on Send. An approval that sent nothing answers as any other request.
+    if (approved.number === null) return c.json({ invoice: await fullJson(c, approved) });
+    return c.json({ invoice: await showSentInvoice(approved.id, () => fullJson(c, approved)) });
   })
   // The sender takes it back to a draft while it waits (the mock's Withdraw).
   .post("/:id/withdraw", INVOICE_WRITERS, async (c) => {

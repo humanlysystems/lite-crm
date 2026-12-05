@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { sendApprovedInvoice } from "../src/invoices/approvals";
-import { SENT_NOT_QUEUED, SendCommittedError, deliverCommittedSend, sentEventId } from "../src/invoices/send";
+import { SENT_NOT_QUEUED, SENT_NOT_SHOWN, SendCommittedError, deliverCommittedSend, sentEventId } from "../src/invoices/send";
 import { DELIVERY_STALE_AFTER_MS, OWED_EVENT_AFTER_MS, STRANDED_APPROVAL_AFTER_MS, reconcileInvoices } from "../src/jobs/invoice-reconciler";
 import { handleSchedule } from "../src/jobs/queue";
 import { MINUTE } from "../src/lib/time";
@@ -303,6 +303,44 @@ describe("invoice.sent events", () => {
     expect(credit.status).toBe(201);
     expect((await send(env, cookie, credit.body.invoice)).body.invoice.number).toMatch(/^CN-\d{4}$/);
     expect(await invoiceRow(env, credit.body.invoice.id)).toMatchObject({ status: "sent", sent_event_owed: 0 });
+  });
+});
+
+describe("a committed send whose reply can't be built", () => {
+  it("answers 503 sent_not_shown when the reload after a recorded queue failure fails", async () => {
+    const { env, cookie, user } = await sessionAs("sales");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const downQueue = { send: async () => Promise.reject(new Error("queue unavailable")), sendBatch: async () => undefined } as unknown as Queue;
+    // Reads of the invoice work until the queue failure has been recorded, then fail: the reload in afterSend.
+    let failureRecorded = false;
+    const reloadFails = failingDb(
+      env,
+      (sql) => {
+        if (sql.startsWith("UPDATE invoices SET delivery_status = 'failed'")) failureRecorded = true;
+        return failureRecorded && sql === "SELECT * FROM invoices WHERE id = ?";
+      },
+      { JOBS: downQueue },
+    );
+    const res = await send(reloadFails, cookie, inv);
+    quiet.mockRestore();
+    expect(failureRecorded).toBe(true);
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe(SENT_NOT_SHOWN);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ status: "sent", delivery_status: "failed" });
+  });
+
+  it("answers 503 sent_not_shown when building the response fails after Send", async () => {
+    const { env, cookie, user } = await sessionAs("sales");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    // A read only the response JSON makes (fullJson's "credited by" lookup).
+    const replyFails = failingDb(env, (sql) => sql.startsWith("SELECT id, number FROM invoices WHERE credits_invoice_id"));
+    const res = await send(replyFails, cookie, inv);
+    quiet.mockRestore();
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe(SENT_NOT_SHOWN);
+    expect((await invoiceRow(env, inv.id))!.number).toMatch(/^INV-\d{4}$/);
   });
 });
 
