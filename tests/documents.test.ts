@@ -636,10 +636,16 @@ describe("after completion, reminders and expiry", () => {
       .bind(doc.id)
       .all<{ detail: string }>();
     expect(own.results.map((r) => JSON.parse(r.detail).kind)).toEqual(["stage", "task"]);
-    // A copy completed before those rows existed lists the email only.
+    // A copy completed before those rows existed reads the deal's and the task's own rows instead.
     await s.env.DB.prepare("DELETE FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.on_complete'").bind(doc.id).run();
-    const older = await json<{ afterCompletion: { kind: string }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`);
-    expect(older.body.afterCompletion.map((i) => i.kind)).toEqual(["emailed"]);
+    const older = await json<{ afterCompletion: { kind: string; to?: string; from?: string | null; subject?: string }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`);
+    expect(older.body.afterCompletion).toEqual(detail.body.afterCompletion);
+    // Rows about another document on the same deal don't count.
+    await s.env.DB.prepare("UPDATE audit_log SET detail = json_set(detail, '$.documentId', 'other') WHERE action IN ('deal.stage_changed', 'activity.created') AND json_extract(detail, '$.documentId') = ?")
+      .bind(doc.id)
+      .run();
+    const unrelated = await json<{ afterCompletion: { kind: string }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`);
+    expect(unrelated.body.afterCompletion.map((i) => i.kind)).toEqual(["emailed"]);
   });
 
   it("the cron reminds open steps every N days and expires documents after 30 days", async () => {

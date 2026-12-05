@@ -194,7 +194,7 @@ type AfterCompletionItem =
 /**
  * "What happened next" on a completed copy: the final email, and what completion did to the deal, read from the
  * document's own `document.on_complete` audit rows (flow.ts runOnComplete). Copies completed before those rows
- * were written list the email only.
+ * were written fall back to the deal's and the task's own audit rows (legacyOnComplete).
  */
 async function afterCompletion(db: D1Database, doc: DocumentRow, route: DocRouteSummaryRow[]): Promise<AfterCompletionItem[]> {
   if (doc.status !== "completed" || !doc.final_sha256) return [];
@@ -204,7 +204,8 @@ async function afterCompletion(db: D1Database, doc: DocumentRow, route: DocRoute
     .prepare("SELECT at, detail FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.on_complete' ORDER BY at, id")
     .bind(doc.id)
     .all<{ at: string; detail: string }>();
-  const done = results.map((row) => ({ at: row.at, detail: JSON.parse(row.detail) as OnCompleteDetail }));
+  const recorded = results.map((row) => ({ at: row.at, detail: JSON.parse(row.detail) as OnCompleteDetail }));
+  const done = recorded.length > 0 ? recorded : await legacyOnComplete(db, doc);
   const stageIds = done.flatMap(({ detail }) => (detail.kind === "stage" ? [detail.fromStageId, detail.stageId] : []));
   const userIds = done.flatMap(({ detail }) => (detail.kind === "task" ? [detail.ownerId] : []));
   const [stages, users] = await Promise.all([namesById(db, "stages", stageIds), namesById(db, "users", userIds)]);
@@ -213,6 +214,39 @@ async function afterCompletion(db: D1Database, doc: DocumentRow, route: DocRoute
     else items.push({ kind: "task", owner: detail.ownerId ? (users.get(detail.ownerId) ?? null) : null, subject: detail.subject, at });
   }
   return items;
+}
+
+/** Completion does at most one stage move and one task, so a handful of rows is plenty. */
+const LEGACY_ON_COMPLETE_LIMIT = 10;
+
+/**
+ * What completion did, for copies completed before `document.on_complete` rows existed: the deal's
+ * `deal.stage_changed` row and the task's `activity.created` row that name this document. Read through the
+ * (object_type, object_id) index on the deal and on the deal's tasks (activities are never deleted), not by
+ * searching every audit row's detail. Only deals get these (runOnComplete).
+ */
+async function legacyOnComplete(db: D1Database, doc: DocumentRow): Promise<{ at: string; detail: OnCompleteDetail }[]> {
+  if (doc.subject_type !== "deal") return [];
+  const { results } = await db
+    .prepare(
+      `SELECT action, at, detail FROM audit_log
+        WHERE object_type = 'deal' AND object_id = ?1 AND action = 'deal.stage_changed' AND json_extract(detail, '$.documentId') = ?2
+       UNION ALL
+       SELECT action, at, detail FROM audit_log
+        WHERE object_type = 'activity' AND object_id IN (SELECT id FROM activities WHERE deal_id = ?1 AND type = 'task')
+          AND action = 'activity.created' AND json_extract(detail, '$.documentId') = ?2
+       ORDER BY at LIMIT ${LEGACY_ON_COMPLETE_LIMIT}`,
+    )
+    .bind(doc.subject_id, doc.id)
+    .all<{ action: string; at: string; detail: string }>();
+  return results.map((row) => {
+    const detail = JSON.parse(row.detail) as { stageId?: string; fromStageId?: string | null; ownerId?: string | null; subject?: string };
+    const mapped: OnCompleteDetail =
+      row.action === "deal.stage_changed"
+        ? { kind: "stage", fromStageId: detail.fromStageId ?? null, stageId: detail.stageId ?? "" }
+        : { kind: "task", ownerId: detail.ownerId ?? null, subject: detail.subject ?? "" };
+    return { at: row.at, detail: mapped };
+  });
 }
 
 /** Display names for a few stage or user ids in one query: a stage's name; a user's name, else their email. */
