@@ -88,10 +88,16 @@ export function PeoplePane({ me, tab }: { me: Me; tab: PeopleTab }) {
   const { run, errorNote } = usePaneActions(load);
   useLoadOnOpen(run);
 
+  // Invite person is the page's action on both tabs (R:722, 820; A:1823). The page is Admin-only (Settings.tsx),
+  // and only Admins may invite, so whoever sees either tab may use it.
+  const inviteAction = <PrimaryAdd label="Invite person" onClick={() => setInviting(true)} />;
+  const inviteSheet = <InviteSheet open={inviting} onClose={() => setInviting(false)} onInvite={(invite) => run(() => api("POST", "/api/users", invite))} />;
+
   if (tab === "roles") {
     return (
       <div className="pane">
-        <PaneHead />
+        <PaneHead>{inviteAction}</PaneHead>
+        {errorNote}
         <SectionTitle>What each role can do</SectionTitle>
         <div className="list">
           {ROLES.map((r) => (
@@ -103,6 +109,7 @@ export function PeoplePane({ me, tab }: { me: Me; tab: PeopleTab }) {
             </div>
           ))}
         </div>
+        {inviteSheet}
       </div>
     );
   }
@@ -112,9 +119,7 @@ export function PeoplePane({ me, tab }: { me: Me; tab: PeopleTab }) {
 
   return (
     <div className="pane">
-      <PaneHead>
-        <PrimaryAdd label="Invite person" onClick={() => setInviting(true)} />
-      </PaneHead>
+      <PaneHead>{inviteAction}</PaneHead>
       <p>Only people on this list can sign in. Roles set what they can do; permissions add approvals and the seal to any role.</p>
       {errorNote}
       {team && (
@@ -131,7 +136,7 @@ export function PeoplePane({ me, tab }: { me: Me; tab: PeopleTab }) {
         </div>
       )}
 
-      <InviteSheet open={inviting} onClose={() => setInviting(false)} onInvite={(invite) => run(() => api("POST", "/api/users", invite))} />
+      {inviteSheet}
       <PersonSheet person={openPerson} isMe={openPerson?.id === me.user.id} onClose={() => setOpenPersonId(null)} patch={patchPerson} run={run} />
     </div>
   );
