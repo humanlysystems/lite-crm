@@ -29,7 +29,7 @@ const LAYOUT_CSS: Partial<Record<TemplateLayout, string>> = {
 .watermark{top:36px;left:76px}
 .mark{border-radius:50%}
 h1{font-weight:400;color:#6B7385}
-th{border-bottom-color:var(--line)}
+th{border-bottom-color:#EDF0F4}
 td{border-bottom:0;padding:10px 6px}
 .sums{width:380px}
 .sums .tot{border-top:0;font-size:1.875rem;font-weight:500;letter-spacing:-.02em;padding-top:12px;white-space:nowrap}`,
@@ -37,7 +37,7 @@ td{border-bottom:0;padding:10px 6px}
   ledger: `th{background:#F3F5F8;padding:9px 10px;border-bottom:0}
 td{padding:10px;border-bottom:0}
 tbody tr:nth-child(even) td{background:#F8F9FB}
-td.r,.sums .r,.meta b{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:.95em}`,
+td.r,.sums .r,.meta b{font-family:"IBM Plex Mono",ui-monospace,monospace}`,
   // Centred head over a strong rule, seller details under it; the title in the mock's light 300.
   executive: `.ph{flex-direction:column;align-items:center;text-align:center;gap:12px;border-bottom:2px solid var(--ink);padding-bottom:22px;margin-bottom:16px}
 .ph .mark,.ph .logo-full{margin:0 auto}

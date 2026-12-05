@@ -57,12 +57,15 @@ describe("the ten paper layouts", () => {
     expect(html).toContain(".page{padding:72px 76px 56px}");
     expect(html).toContain("font-size:1.875rem");
     expect(html).toContain(".mark{border-radius:50%}");
+    // R:635: the head row's hairline is the mock's own #EDF0F4.
+    expect(html).toContain("th{border-bottom-color:#EDF0F4}");
   });
 
   it("Ledger shades its rows and sets figures in the self-hosted IBM Plex Mono", () => {
     const html = renderInvoiceHtml(view("ledger"));
     expect(html).toContain("tbody tr:nth-child(even) td{background:#F8F9FB}");
-    expect(html).toContain('td.r,.sums .r,.meta b{font-family:"IBM Plex Mono"');
+    // R:640 changes only the family: the figures keep the paper's size.
+    expect(html).toContain('td.r,.sums .r,.meta b{font-family:"IBM Plex Mono",ui-monospace,monospace}');
     expect(html).toContain('src:url("/fonts/ibm-plex-mono-latin-400-normal.woff2")');
     // No font host but our own.
     expect(html).not.toMatch(/url\("https?:/);
