@@ -92,7 +92,7 @@ export function Settings({ me, path, onCompanySaved }: { me: Me; path: string; o
         <h2>Settings</h2>
       </div>
       <div className="content">
-        <div className="settings">
+        <div className={nav.length > 0 ? "settings" : "settings no-nav"}>
           {/* People with no settings of their own (Sales, Viewers) get their profile without an empty nav. */}
           {nav.length > 0 && (
             <nav aria-label="Settings">

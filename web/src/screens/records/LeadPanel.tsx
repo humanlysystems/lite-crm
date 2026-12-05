@@ -58,7 +58,12 @@ function DuplicateNotice({ contact }: { contact: MatchedContact }) {
       <Icon name="alert" />
       {contact.canOpen ? (
         <div>
-          A contact with this email already exists. Converting will link to <b>{contact.name || "that contact"}</b>
+          {/* The mock bolds the name; it is also a link so the reader can check the contact before converting,
+              as the company suggestion below links to its company. */}
+          A contact with this email already exists. Converting will link to{" "}
+          <b>
+            <Link to={`/contacts/${contact.id}`}>{contact.name || "that contact"}</Link>
+          </b>
           {at} instead of creating a new one.
         </div>
       ) : (

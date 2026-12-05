@@ -178,7 +178,9 @@ export function copiesAtLastStep<T extends { role: RouteRole; step: number }>(ro
 /** Which shortcut the current steps match, if any, so the toggle shows it. */
 export function stepMode(rows: { role: RouteRole; step: number }[]): "in_order" | "all_at_once" | "custom" {
   const acting = rows.filter((r) => r.role !== "copy");
-  if (acting.every((r) => r.step === 1)) return "all_at_once";
+  // One after another is checked first: an empty or one-person route matches both shortcuts, and the mock
+  // starts a new draft in "One after another". Checking "All at once" first gave every added card step 1.
   if (acting.every((r, i) => r.step === i + 1)) return "in_order";
+  if (acting.every((r) => r.step === 1)) return "all_at_once";
   return "custom";
 }
