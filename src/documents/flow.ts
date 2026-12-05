@@ -537,6 +537,17 @@ export async function completeDocument(env: Env, documentId: string): Promise<vo
 /** The task "Create a task" makes once everyone has signed; the draft's checkbox shows the same words. */
 export const completionTaskSubject = (title: string) => `Follow up: ${title} is signed`;
 
+/** What completion did to the deal, as recorded on the document for its "What happened next" list. */
+export type OnCompleteDetail = { kind: "stage"; fromStageId: string | null; stageId: string } | { kind: "task"; ownerId: string | null; subject: string };
+
+/**
+ * A `document.on_complete` audit row on the document itself, beside the deal's and the task's own rows, so the
+ * document page reads it through the (object_type, object_id) index instead of searching every row's detail.
+ */
+function onCompleteAudit(db: D1Database, documentId: string, detail: OnCompleteDetail): D1PreparedStatement {
+  return auditStatement(db, { actorId: null, action: "document.on_complete", objectType: "document", objectId: documentId, detail });
+}
+
 /** Per-template actions after completion (design §8). Deals only; each is best-effort and audited. */
 async function runOnComplete(env: Env, doc: DocumentRow): Promise<void> {
   if (doc.subject_type !== "deal") return;
@@ -553,13 +564,17 @@ async function runOnComplete(env: Env, doc: DocumentRow): Promise<void> {
         .bind(onComplete.stageId, at, at, doc.subject_id, onComplete.stageId, onComplete.stageId)
         .run();
       if (moved.meta.changes === 1) {
-        await auditStatement(env.DB, {
-          actorId: null,
-          action: "deal.stage_changed",
-          objectType: "deal",
-          objectId: doc.subject_id,
-          detail: { stageId: onComplete.stageId, fromStageId: before?.stage_id ?? null, by: "document", documentId: doc.id },
-        }).run();
+        const fromStageId = before?.stage_id ?? null;
+        await env.DB.batch([
+          auditStatement(env.DB, {
+            actorId: null,
+            action: "deal.stage_changed",
+            objectType: "deal",
+            objectId: doc.subject_id,
+            detail: { stageId: onComplete.stageId, fromStageId, by: "document", documentId: doc.id },
+          }),
+          onCompleteAudit(env.DB, doc.id, { kind: "stage", fromStageId, stageId: onComplete.stageId }),
+        ]);
       }
     }
     if (onComplete.createTask) {
@@ -577,8 +592,8 @@ async function runOnComplete(env: Env, doc: DocumentRow): Promise<void> {
           at,
           at,
         ),
-        // Recorded so the document page can list it under "What happened next".
         auditStatement(env.DB, { actorId: null, action: "activity.created", objectType: "activity", objectId: taskId, detail: { by: "document", documentId: doc.id, ownerId, subject } }),
+        onCompleteAudit(env.DB, doc.id, { kind: "task", ownerId, subject }),
       ]);
     }
   } catch (error) {

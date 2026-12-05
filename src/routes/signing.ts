@@ -2,7 +2,7 @@ import { type Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { documentView } from "../documents/flow";
 import { DOCUMENT_CSS, MAX_SIGNATURE_IMAGE_LENGTH, paperBodyHtml } from "../documents/render";
-import { loadDocRoute } from "../documents/repo";
+import { loadDocRouteSummary } from "../documents/repo";
 import { codeDueOnOpen, decline, hasSession, requestCode, sign, type SignerContext, signerForToken, verifyCode } from "../documents/signer";
 import { getBusinessProfile } from "../invoices/billing-settings";
 import { dataUrl } from "../invoices/images";
@@ -121,7 +121,7 @@ async function signerFacts(env: Env, ctx: SignerContext): Promise<SignerFacts> {
     documentView(env, ctx.doc),
     getBusinessProfile(env.DB),
     ctx.doc.sender_id ? env.DB.prepare("SELECT name, email FROM users WHERE id = ?").bind(ctx.doc.sender_id).first<{ name: string; email: string }>() : null,
-    loadDocRoute(env.DB, ctx.doc.id),
+    loadDocRouteSummary(env.DB, ctx.doc.id),
     getTimeZone(env.DB),
   ]);
   return {

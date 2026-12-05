@@ -7,7 +7,7 @@ import { openRows } from "../routing/engine";
 import { emailSignerCode } from "./emails";
 import { advance, docEventStatement } from "./flow";
 import { isSignatureImage } from "./render";
-import { type DocRouteRow, type DocumentRow, documentJson, loadDocRoute, loadDocument } from "./repo";
+import { type DocRouteRow, type DocumentRow, documentJson, loadDocRouteSummary, loadDocument } from "./repo";
 
 // The external signer (design §8): their own link, a 6-digit code emailed to the same address, then the
 // document, then Sign or Decline. A forwarded link alone can't read or sign: both need the code session.
@@ -65,7 +65,7 @@ async function blockedReason(db: D1Database, doc: DocumentRow, row: DocRouteRow,
   if (doc.status !== "sent" && doc.status !== "partially_signed") return "This document is no longer out for signing.";
   if (doc.expires_at && doc.expires_at <= now.toISOString()) return "This link has expired. Ask the sender for a new one.";
   if (!doc.original_sha256) return "This document is still being prepared. Try again in a minute.";
-  const open = openRows(await loadDocRoute(db, doc.id));
+  const open = openRows(await loadDocRouteSummary(db, doc.id));
   if (!open.some((r) => r.id === row.id)) return "It isn't your turn to sign yet. We'll email you when it is.";
   return null;
 }

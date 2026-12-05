@@ -5,17 +5,28 @@ import { z } from "zod";
 import { auditStatement } from "../audit";
 import { requireRole, requireUser } from "../auth/require-user";
 import { canSee, ownerScope } from "../crm/visibility";
-import { actionableApproval, approveDocument, completionTaskSubject, documentView, remindDocument, returnDocument, sendDocument, voidDocument } from "../documents/flow";
+import {
+  type OnCompleteDetail,
+  actionableApproval,
+  approveDocument,
+  completionTaskSubject,
+  documentView,
+  remindDocument,
+  returnDocument,
+  sendDocument,
+  voidDocument,
+} from "../documents/flow";
 import { fillMergeFields, remainingPlaceholders } from "../documents/merge";
 import { paperBodyHtml, renderDocumentHtml } from "../documents/render";
 import {
-  type DocRouteRow,
+  type DocRouteSummaryRow,
   type DocumentRow,
   type RouteDraftRow,
   type SubjectType,
   documentJson,
   documentPhase,
-  loadDocRoute,
+  loadDocRouteSummaries,
+  loadDocRouteSummary,
   loadDocument,
   mergeValuesFor,
   subjectFacts,
@@ -103,7 +114,7 @@ async function routeFromTemplate(db: D1Database, raw: string, signer: { name: st
 }
 
 /** The live route for the tracker: each row with when it was emailed, opened and acted on. */
-async function trackerJson(db: D1Database, doc: DocumentRow, route: DocRouteRow[]) {
+async function trackerJson(db: D1Database, doc: DocumentRow, route: DocRouteSummaryRow[]) {
   const events = await db
     .prepare("SELECT recipient_id, kind, at FROM doc_events WHERE document_id = ? AND recipient_id IS NOT NULL AND at >= ?")
     .bind(doc.id, doc.sent_at ?? "")
@@ -140,7 +151,7 @@ async function templateIdOf(db: D1Database, doc: DocumentRow): Promise<string | 
 }
 
 /** On a draft an approver returned: who returned it and their note, for the side panel's notice. */
-async function returnedNote(db: D1Database, route: DocRouteRow[]): Promise<{ by: string; note: string } | null> {
+async function returnedNote(db: D1Database, route: DocRouteSummaryRow[]): Promise<{ by: string; note: string } | null> {
   const row = route.find((r) => r.status === "returned");
   if (!row) return null;
   return { by: (await userName(db, row.acted_by)) ?? (row.name || "An approver"), note: row.note };
@@ -169,27 +180,40 @@ type AfterCompletionItem =
   | { kind: "stage"; from: string | null; to: string; at: string }
   | { kind: "task"; owner: string | null; subject: string; at: string };
 
-/** "What happened next" on a completed copy: the final email, and what completion did to the deal (audited). */
-async function afterCompletion(db: D1Database, doc: DocumentRow, route: DocRouteRow[]): Promise<AfterCompletionItem[]> {
+/**
+ * "What happened next" on a completed copy: the final email, and what completion did to the deal, read from the
+ * document's own `document.on_complete` audit rows (flow.ts runOnComplete). Copies completed before those rows
+ * were written list the email only.
+ */
+async function afterCompletion(db: D1Database, doc: DocumentRow, route: DocRouteSummaryRow[]): Promise<AfterCompletionItem[]> {
   if (doc.status !== "completed" || !doc.final_sha256) return [];
-  const items: AfterCompletionItem[] = [];
   const names = [...new Set(route.filter((r) => r.role === "sign" || r.role === "copy").map((r) => r.name || r.email))];
-  items.push({ kind: "emailed", names, at: doc.completed_at ?? doc.updated_at });
+  const items: AfterCompletionItem[] = [{ kind: "emailed", names, at: doc.completed_at ?? doc.updated_at }];
   const { results } = await db
-    .prepare("SELECT action, at, detail FROM audit_log WHERE action IN ('deal.stage_changed', 'activity.created') AND json_extract(detail, '$.documentId') = ? ORDER BY at")
+    .prepare("SELECT at, detail FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.on_complete' ORDER BY at, id")
     .bind(doc.id)
-    .all<{ action: string; at: string; detail: string }>();
-  for (const row of results) {
-    const detail = JSON.parse(row.detail) as { stageId?: string; fromStageId?: string | null; ownerId?: string | null; subject?: string };
-    if (row.action === "deal.stage_changed") items.push({ kind: "stage", from: await stageName(db, detail.fromStageId ?? null), to: (await stageName(db, detail.stageId ?? null)) ?? "", at: row.at });
-    else items.push({ kind: "task", owner: await userName(db, detail.ownerId ?? null), subject: detail.subject ?? "", at: row.at });
+    .all<{ at: string; detail: string }>();
+  const done = results.map((row) => ({ at: row.at, detail: JSON.parse(row.detail) as OnCompleteDetail }));
+  const stageIds = done.flatMap(({ detail }) => (detail.kind === "stage" ? [detail.fromStageId, detail.stageId] : []));
+  const userIds = done.flatMap(({ detail }) => (detail.kind === "task" ? [detail.ownerId] : []));
+  const [stages, users] = await Promise.all([namesById(db, "stages", stageIds), namesById(db, "users", userIds)]);
+  for (const { at, detail } of done) {
+    if (detail.kind === "stage") items.push({ kind: "stage", from: detail.fromStageId ? (stages.get(detail.fromStageId) ?? null) : null, to: stages.get(detail.stageId) ?? "", at });
+    else items.push({ kind: "task", owner: detail.ownerId ? (users.get(detail.ownerId) ?? null) : null, subject: detail.subject, at });
   }
   return items;
 }
 
-async function stageName(db: D1Database, id: string | null): Promise<string | null> {
-  if (!id) return null;
-  return (await db.prepare("SELECT name FROM stages WHERE id = ?").bind(id).first<{ name: string }>())?.name ?? null;
+/** Display names for a few stage or user ids in one query: a stage's name; a user's name, else their email. */
+async function namesById(db: D1Database, table: "stages" | "users", ids: (string | null)[]): Promise<Map<string, string>> {
+  const wanted = [...new Set(ids.filter((id): id is string => id !== null))];
+  if (wanted.length === 0) return new Map();
+  const nameSql = table === "users" ? "CASE WHEN name != '' THEN name ELSE email END" : "name";
+  const { results } = await db
+    .prepare(`SELECT id, ${nameSql} AS name FROM ${table} WHERE id IN (SELECT value FROM json_each(?))`)
+    .bind(JSON.stringify(wanted))
+    .all<{ id: string; name: string }>();
+  return new Map(results.map((r) => [r.id, r.name]));
 }
 
 /** For the draft's "Create a task for X: …" line: the deal owner gets the task, else the sender. */
@@ -205,7 +229,7 @@ async function fullJson(c: Context<AppEnv>, doc: DocumentRow, facts: SubjectFact
   const isDraft = doc.status === "draft";
   const [senderName, route, templateId, canApprove] = await Promise.all([
     userName(db, doc.sender_id),
-    loadDocRoute(db, doc.id),
+    loadDocRouteSummary(db, doc.id),
     templateIdOf(db, doc),
     actionableApproval(db, doc, viewer.id).then((row) => row !== null),
   ]);
@@ -230,9 +254,8 @@ async function fullJson(c: Context<AppEnv>, doc: DocumentRow, facts: SubjectFact
  * step 2 of 3"). Null for drafts and finished documents. Steps are counted by position, so the numbers read
  * 1..N even if stored steps ever had gaps.
  */
-async function routeProgress(db: D1Database, doc: DocumentRow): Promise<{ waitingFor: string[]; step: number; steps: number } | null> {
+function routeProgress(doc: DocumentRow, route: readonly DocRouteSummaryRow[]): { waitingFor: string[]; step: number; steps: number } | null {
   if (doc.status !== "sent" && doc.status !== "partially_signed") return null;
-  const route = await loadDocRoute(db, doc.id);
   const current = currentStep(route);
   if (current === null) return null;
   const actingSteps = [...new Set(route.filter((r) => r.role !== "copy").map((r) => r.step))].sort((a, b) => a - b);
@@ -254,14 +277,15 @@ export const documentRoutes = new Hono<AppEnv>()
     if (!type.success || !id) throw new AppError(400, "invalid_input", "Say which record.");
     const facts = await assertSubjectVisible(c, type.data, id);
     const { results } = await c.env.DB.prepare("SELECT * FROM documents WHERE subject_type = ? AND subject_id = ? ORDER BY created_at DESC LIMIT 100").bind(type.data, id).all<DocumentRow>();
-    // Live copies need their route to tell "Waiting for approval" from "Signing" and to say whose turn it is.
-    const documents = await Promise.all(
-      results.map(async (d) => {
-        const live = d.status === "sent" || d.status === "partially_signed";
-        const phase = live ? documentPhase(d.status, await loadDocRoute(c.env.DB, d.id)) : null;
-        return { ...documentJson(d, { subjectName: facts.info.name, phase }), progress: await routeProgress(c.env.DB, d) };
-      }),
-    );
+    // Live copies need their route to tell "Waiting for approval" from "Signing" and to say whose turn it is:
+    // every live copy's route in one query, each read once for both.
+    const live = results.filter((d) => d.status === "sent" || d.status === "partially_signed");
+    const routes = await loadDocRouteSummaries(c.env.DB, live.map((d) => d.id));
+    const documents = results.map((d) => {
+      const route = routes.get(d.id);
+      const phase = route ? documentPhase(d.status, route) : null;
+      return { ...documentJson(d, { subjectName: facts.info.name, phase }), progress: route ? routeProgress(d, route) : null };
+    });
     return c.json({ documents });
   })
 

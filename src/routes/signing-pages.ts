@@ -1,4 +1,4 @@
-import type { DocRouteRow, DocumentRow } from "../documents/repo";
+import type { DocRouteSummaryRow, DocumentRow } from "../documents/repo";
 import { APP_FONT_FACES } from "../documents/render";
 import { escapeHtml as e } from "../invoices/render";
 
@@ -75,7 +75,7 @@ export interface SignerFacts {
   senderName: string | null;
   /** The business icon as a data URL, or null (a letter stands in). */
   iconDataUrl: string | null;
-  route: DocRouteRow[];
+  route: DocRouteSummaryRow[];
   timeZone: string;
 }
 
@@ -83,7 +83,7 @@ export interface SignerFacts {
 export const askerPhrase = (facts: SignerFacts) => (facts.senderName ? `${facts.senderName} at ${facts.companyName}` : facts.companyName);
 
 /** "Step 2 of 3": this signer's place among the route's steps (Copy rows are not a step of their own). */
-export function stepLabel(route: DocRouteRow[], row: DocRouteRow): string {
+export function stepLabel(route: DocRouteSummaryRow[], row: DocRouteSummaryRow): string {
   const steps = [...new Set(route.filter((r) => r.role !== "copy").map((r) => r.step))].sort((a, b) => a - b);
   const index = steps.indexOf(row.step);
   return index >= 0 && steps.length > 1 ? `Step ${index + 1} of ${steps.length}` : "";
@@ -121,7 +121,7 @@ function signedAtLabel(iso: string, timeZone: string): string {
  * One column per signer, in route order: the client's people "For the Customer", ours "For the Supplier", as the
  * mock words it. A signed column shows the typed name in the signature hand and when; others a blank line.
  */
-export function signatureBlockHtml(route: DocRouteRow[], timeZone: string): string {
+export function signatureBlockHtml(route: DocRouteSummaryRow[], timeZone: string): string {
   const signers = route.filter((r) => r.role === "sign");
   if (signers.length === 0) return "";
   const columns = signers.map((r) => {
@@ -138,7 +138,7 @@ export function signatureBlockHtml(route: DocRouteRow[], timeZone: string): stri
 const joinNames = (names: string[]) => (names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 /** The mock's "Next, Sriram at Acme Labs countersigns." line, from whoever's step is open now. */
-export function nextStepSentence(openRows: DocRouteRow[], companyName: string): string {
+export function nextStepSentence(openRows: DocRouteSummaryRow[], companyName: string): string {
   const after = "When everyone has signed, you'll get the signed PDF and a certificate by email.";
   const signers = openRows.filter((r) => r.role === "sign");
   if (signers.length === 0 && openRows.length === 0) return "Everyone has signed. You'll get the signed PDF and a certificate by email.";
@@ -149,7 +149,7 @@ export function nextStepSentence(openRows: DocRouteRow[], companyName: string): 
   return `Next, ${joinNames(signers.map((r) => r.name || r.email))}${ours ? ` at ${companyName}` : ""} ${verb}. ${after}`;
 }
 
-export function signedPanel(doc: DocumentRow, row: DocRouteRow, facts: SignerFacts, open: DocRouteRow[]): string {
+export function signedPanel(doc: DocumentRow, row: DocRouteSummaryRow, facts: SignerFacts, open: DocRouteSummaryRow[]): string {
   const name = row.typed_name || row.name;
   const next = doc.status === "completed" ? nextStepSentence([], facts.companyName) : nextStepSentence(open, facts.companyName);
   return gate(
@@ -213,7 +213,7 @@ document.getElementById("sign-form").addEventListener("submit",()=>{f.value=draw
 
 export interface SignViewInput {
   doc: DocumentRow;
-  row: DocRouteRow;
+  row: DocRouteSummaryRow;
   token: string;
   bodyHtml: string;
   facts: SignerFacts;

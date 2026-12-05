@@ -594,7 +594,16 @@ describe("after completion, reminders and expiry", () => {
     const kinds = detail.body.afterCompletion.map((i) => i.kind);
     expect(kinds).toEqual(["emailed", "stage", "task"]);
     expect(detail.body.afterCompletion[1]).toMatchObject({ kind: "stage", to: "Negotiation", from: "Proposal" });
-    expect(detail.body.afterCompletion[2]).toMatchObject({ kind: "task", subject: "Follow up: Mutual NDA is signed" });
+    expect(detail.body.afterCompletion[2]).toMatchObject({ kind: "task", subject: "Follow up: Mutual NDA is signed", owner: s.user.email });
+    // Read from the document's own rows (the object index), not by searching the deal's and task's details.
+    const own = await s.env.DB.prepare("SELECT detail FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.on_complete' ORDER BY at, id")
+      .bind(doc.id)
+      .all<{ detail: string }>();
+    expect(own.results.map((r) => JSON.parse(r.detail).kind)).toEqual(["stage", "task"]);
+    // A copy completed before those rows existed lists the email only.
+    await s.env.DB.prepare("DELETE FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.on_complete'").bind(doc.id).run();
+    const older = await json<{ afterCompletion: { kind: string }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`);
+    expect(older.body.afterCompletion.map((i) => i.kind)).toEqual(["emailed"]);
   });
 
   it("the cron reminds open steps every N days and expires documents after 30 days", async () => {
