@@ -299,9 +299,23 @@ function ToolbarActions({ invoice, me, canWrite, editing, busy, forApproval, onE
  * The server's HTML in a frame as wide as the mock's paper. Same-origin so the frame can be sized to its page
  * (no scrollbar inside the paper); scripts stay off, and the page itself has a no-script CSP.
  */
+/** Whether the window is at the mock's phone width (M:476): the framed paper can't measure the window itself. */
+function usePhoneWidth(): boolean {
+  const query = "(max-width: 760px)";
+  const [phone, setPhone] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const onChange = () => setPhone(media.matches);
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+  return phone;
+}
+
 function PaperFrame({ invoice }: { invoice: Invoice }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(1000);
+  const phone = usePhoneWidth();
 
   useEffect(() => {
     const element = frame.current;
@@ -329,7 +343,7 @@ function PaperFrame({ invoice }: { invoice: Invoice }) {
       title={`${invoiceTitle(invoice)} preview`}
       sandbox="allow-same-origin"
       style={{ height }}
-      src={`/api/invoices/${invoice.id}/preview?v=${invoice.version}`}
+      src={`/api/invoices/${invoice.id}/preview?v=${invoice.version}${phone ? "&phone=1" : ""}`}
     />
   );
 }

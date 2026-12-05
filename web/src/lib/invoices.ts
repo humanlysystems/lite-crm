@@ -262,6 +262,8 @@ export interface BillingLists {
   templates: InvoiceTemplate[];
   approval: ApprovalRule;
   seal: { mode: SealMode; hasSeal: boolean };
+  /** Stripe Checkout is set up and switched on in Settings: invoices offer "Pay online with Stripe". */
+  stripeOn: boolean;
 }
 
 /** Everything the invoice editor offers to pick from, in one go. */
@@ -272,8 +274,13 @@ export async function loadBillingLists(): Promise<BillingLists> {
     api<{ paymentLinks: PaymentLink[] }>("GET", "/api/billing/payment-links"),
     api<{ templates: InvoiceTemplate[] }>("GET", "/api/billing/templates"),
   ]);
-  const [approval, seal] = await Promise.all([api<ApprovalRule>("GET", "/api/billing/approval"), api<BillingLists["seal"]>("GET", "/api/billing/seal")]);
-  return { taxRates: taxRates.taxRates, archivedTaxRates: taxRates.archivedInUse ?? [], ...bankAccounts, ...paymentLinks, ...templates, approval, seal };
+  const [approval, seal, stripe] = await Promise.all([
+    api<ApprovalRule>("GET", "/api/billing/approval"),
+    api<BillingLists["seal"]>("GET", "/api/billing/seal"),
+    api<{ configured: boolean; enabled: boolean }>("GET", "/api/billing/stripe"),
+  ]);
+  const stripeOn = stripe.configured && stripe.enabled;
+  return { taxRates: taxRates.taxRates, archivedTaxRates: taxRates.archivedInUse ?? [], ...bankAccounts, ...paymentLinks, ...templates, approval, seal, stripeOn };
 }
 
 /** "INV-0007", or "Draft" / "Draft credit note" before Send gives it a number. */
@@ -306,6 +313,8 @@ export interface PaperView {
   creditsNumber: string | null;
   sealPending: boolean;
   approvalNeeded: boolean;
+  /** Who approves, for the seal placeholder: null is the default route, worded "Accounts" (see approverWords). */
+  approverNames: string[] | null;
   payOnline: boolean;
 }
 
@@ -319,4 +328,27 @@ export function paperDate(isoDay: string): string {
   const [y, m, d] = isoDay.slice(0, 10).split("-").map(Number);
   const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][(m ?? 1) - 1];
   return `${d} ${month} ${y}`;
+}
+
+/** "Nadia Saleh", "Nadia Saleh and Aisha Khan", "A, B and C". */
+function joinNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
+/**
+ * Who approves, in the mock's words (M:1449, 1467, 1482). The default route (any approver) reads "Accounts", the
+ * role that approves by default; named approvers read as their names. `plural` picks "approve" or "approves".
+ * Mirrors approverWords in src/invoices/render.ts.
+ */
+export function approverWords(names: string[] | null): { who: string; plural: boolean; possessive: string } {
+  if (!names || names.length === 0) return { who: "Accounts", plural: false, possessive: "Accounts" };
+  const who = joinNames(names);
+  return { who, plural: names.length > 1, possessive: `${who}'s` };
+}
+
+/** Named approvers from route cards; null when any card is the default "any approver" step. */
+export function namedApprovers(entries: { who: string }[]): string[] | null {
+  if (entries.length === 0 || entries.some((entry) => entry.who === "Any approver")) return null;
+  return [...new Set(entries.map((entry) => entry.who))];
 }

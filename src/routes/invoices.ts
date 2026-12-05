@@ -380,7 +380,9 @@ export const invoiceRoutes = new Hono<AppEnv>()
       "Cache-Control": "private, no-store",
     };
     // The seal shows here, as in the mock, to signed-in people who can open this invoice (visibleInvoice above).
-    return new Response(renderInvoiceHtml(await invoiceView(c.env, invoice, await loadLines(c.env.DB, invoice.id), { withSeal: true })), { headers });
+    // The app's frame is as wide as the paper, so it says whether the window is a phone (see PhoneRules).
+    const phoneRules = c.req.query("phone") === "1" ? "always" : "never";
+    return new Response(renderInvoiceHtml(await invoiceView(c.env, invoice, await loadLines(c.env.DB, invoice.id), { withSeal: true }), { phoneRules }), { headers });
   })
 
   // What the paper prints around the lines, for the in-paper editor of a draft: seller, bill-to, template. The seal

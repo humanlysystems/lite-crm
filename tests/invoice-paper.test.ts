@@ -32,6 +32,7 @@ function sentView(patch: Partial<InvoiceView> = {}, showApprover = true): Invoic
     seal: "data:image/png;base64,AAAA",
     sealPending: false,
     approvalNeeded: false,
+    approverNames: null,
     payOnline: false,
     ...patch,
   };

@@ -1,7 +1,17 @@
 import type { ReactNode } from "react";
 import { Icon, type IconName } from "../../components/Icon";
 import { dayOnly, longWhen, shortWhen } from "../../lib/format";
-import { type ApprovalEntry, type BillTo, type BillingLists, type HistoryEntry, type Invoice, invoiceMoney, paperDate } from "../../lib/invoices";
+import {
+  type ApprovalEntry,
+  type BillTo,
+  type BillingLists,
+  type HistoryEntry,
+  type Invoice,
+  approverWords,
+  invoiceMoney,
+  namedApprovers,
+  paperDate,
+} from "../../lib/invoices";
 import { Link } from "../../lib/router";
 import type { InvoiceDraft } from "./invoice-draft";
 
@@ -93,13 +103,23 @@ function approverSub(entry: ApprovalEntry, current: number | null): string {
   return entry.role ?? "Anyone who can approve invoices";
 }
 
+/**
+ * Who the rule names, as "Accounts approval" (the default any-approver route, M:1467) or "Nadia Saleh's approval".
+ * Named steps whose people this invoice doesn't list (a draft under the amount) fall back to plain "approval".
+ */
+function ruleApproval(lists: BillingLists, invoice: Invoice): string {
+  if (lists.approval.steps.every((step) => step.length === 0)) return `${approverWords(null).possessive} approval`;
+  const names = namedApprovers(invoice.status === "draft" ? (invoice.plannedApprovers ?? []) : (invoice.approval ?? []));
+  return names ? `${approverWords(names).possessive} approval` : "approval";
+}
+
 /** The rule in one faint line under the route, as the mock's "Invoices over AED 50,000 need Accounts approval". */
-function approvalRuleNote(lists: BillingLists, currency: string): string {
+function approvalRuleNote(lists: BillingLists, invoice: Invoice): string {
   const rule = lists.approval;
   const where = "Change it in Settings, Invoices.";
-  if (rule.mode === "all") return `Every invoice needs approval. ${where}`;
-  const threshold = rule.thresholds[currency];
-  if (rule.mode === "above" && threshold !== undefined) return `Invoices over ${invoiceMoney(threshold, currency)} need approval. ${where}`;
+  if (rule.mode === "all") return `Every invoice needs ${ruleApproval(lists, invoice)}. ${where}`;
+  const threshold = rule.thresholds[invoice.currency];
+  if (rule.mode === "above" && threshold !== undefined) return `Invoices over ${invoiceMoney(threshold, invoice.currency)} need ${ruleApproval(lists, invoice)}. ${where}`;
   return `Invoices go to the customer without approval. ${where}`;
 }
 
@@ -125,7 +145,7 @@ function ApprovalRoute({ invoice, lists }: { invoice: Invoice; lists: BillingLis
       </ol>
       {invoice.kind === "invoice" && (
         <p className="faint" style={{ fontSize: ".75rem", margin: "0 0 18px" }}>
-          {approvalRuleNote(lists, invoice.currency)}
+          {approvalRuleNote(lists, invoice)}
         </p>
       )}
     </>
@@ -208,13 +228,21 @@ function ShowOnInvoice({ invoice, lists, canWrite, draft, onDraft }: { invoice: 
             Bank transfer, {b.bankName || b.label} ({b.currency})
           </label>
         ))}
+        {/* The mock's Stripe line (M:1477). Invoices have no per-invoice Stripe choice: the Settings switch puts the
+            Pay button on every open invoice, so it shows ticked and fixed, like an "Always" seal. */}
+        {isInvoice && lists.stripeOn && (
+          <label className="check" title="On for every invoice. Switch it off in Settings, Payment methods.">
+            <input type="checkbox" disabled checked readOnly />
+            Pay online with Stripe
+          </label>
+        )}
         {links.map((l) => (
           <label key={l.id} className="check">
             <input type="checkbox" disabled={!canWrite} checked={draft.paymentLinkIds.includes(l.id)} onChange={(e) => onDraft({ ...draft, paymentLinkIds: toggle(draft.paymentLinkIds, l.id, e.target.checked) })} />
             Pay online with {l.name}
           </label>
         ))}
-        {isInvoice && banks.length === 0 && links.length === 0 && (
+        {isInvoice && banks.length === 0 && links.length === 0 && !lists.stripeOn && (
           <p className="faint" style={{ fontSize: ".8125rem", margin: "0 0 8px" }}>
             No {invoice.currency} bank account or payment link yet. An Admin or Accounts person adds them in Settings.
           </p>
@@ -310,8 +338,11 @@ function TaxIdsEditor({ taxIds, onChange }: { taxIds: BillTo["taxIds"]; onChange
 function WaitingSide({ invoice, lists, actions }: InvoiceSideProps) {
   const waiting = (invoice.approval ?? []).filter((a) => a.status === "waiting");
   const current = waiting.length ? Math.min(...waiting.map((a) => a.step)) : null;
-  const names = waiting.filter((a) => a.step === current).map((a) => a.who);
+  const currentEntries = waiting.filter((a) => a.step === current);
+  const names = currentEntries.map((a) => a.who);
   const named = names.length > 0 && !names.includes("Any approver");
+  // "Accounts checks the invoice…" (M:1482) for the default route; named approvers check it by name.
+  const checker = approverWords(namedApprovers(currentEntries));
   const lastStep = Math.max(0, ...waiting.map((a) => a.step));
   const finalStep = current !== null && current === lastStep;
   const recipient = invoice.billTo.contactName || invoice.billTo.name || "the customer";
@@ -319,7 +350,9 @@ function WaitingSide({ invoice, lists, actions }: InvoiceSideProps) {
   return (
     <>
       <h3>{named ? `Waiting for ${names.join(", ")}` : "Waiting for an approver"}</h3>
-      <p className="sub">{named ? `${names.join(", ")} ${names.length > 1 ? "check" : "checks"}` : "An approver checks"} the invoice before it reaches the customer.</p>
+      <p className="sub">
+        {checker.who} {checker.plural ? "check" : "checks"} the invoice before it reaches the customer.
+      </p>
       <ApprovalRoute invoice={invoice} lists={lists} />
       {invoice.canApprove && (
         <div className="box" style={{ borderStyle: "dashed" }}>

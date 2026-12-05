@@ -4,6 +4,7 @@ import {
   type BillingLists,
   type Invoice,
   type PaperView,
+  approverWords,
   daysBetween,
   draftTotals,
   invoiceMoney,
@@ -76,7 +77,7 @@ export function InvoicePaper({ invoice, paper, lists, draft, onChange }: Invoice
           <span style={{ whiteSpace: "pre-line" }}>{draft.notes}</span>
         </div>
       )}
-      {paper.sealPending && <SealPlaceholder approvalNeeded={paper.approvalNeeded} />}
+      {paper.sealPending && <SealPlaceholder approvalNeeded={paper.approvalNeeded} approverNames={paper.approverNames} />}
       {template.options.footer && <div className="foot" style={{ whiteSpace: "pre-line" }}>{template.options.footer}</div>}
     </div>
   );
@@ -293,7 +294,8 @@ function PaperPay({ draft, lists, payOnline, currency }: { draft: InvoiceDraft; 
 }
 
 /** Before approval: the dashed "Seal" slot and a faint note, exactly where the seal will go. */
-export function SealPlaceholder({ approvalNeeded }: { approvalNeeded: boolean }) {
+export function SealPlaceholder({ approvalNeeded, approverNames }: { approvalNeeded: boolean; approverNames: string[] | null }) {
+  const approver = approverWords(approverNames);
   return (
     <div className="approved">
       <div className="upload">
@@ -302,7 +304,9 @@ export function SealPlaceholder({ approvalNeeded }: { approvalNeeded: boolean })
         </span>
       </div>
       <div>
-        <span className="faint">{approvalNeeded ? "The company seal and approver name are added when it is approved." : "The company seal is added when it is sent."}</span>
+        <span className="faint">{approvalNeeded
+            ? `The company seal and approver name are added when ${approver.who} ${approver.plural ? "approve" : "approves"}.`
+            : "The company seal is added when it is sent."}</span>
       </div>
     </div>
   );

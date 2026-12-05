@@ -276,6 +276,22 @@ async function sealPendingFor(env: Env, invoice: InvoiceRow): Promise<boolean> {
   return sealApplies(await getSealMode(env.DB), invoice.apply_seal);
 }
 
+/**
+ * Who the seal placeholder names as approving: null for the default any-approver route (worded "Accounts"),
+ * else the people on the last step, which completes approval and applies the seal. Read from the live rule: a
+ * waiting invoice's route was made from it at Send, and this is only the placeholder's wording.
+ */
+async function finalApproverNames(db: D1Database): Promise<string[] | null> {
+  const steps = (await getInvoiceApproval(db)).steps.filter((step) => step.length > 0);
+  const lastStep = steps.at(-1);
+  if (!lastStep) return null;
+  const { results } = await db
+    .prepare(`SELECT name, email FROM users WHERE id IN (${lastStep.map(() => "?").join(", ")}) ORDER BY name, email`)
+    .bind(...lastStep)
+    .all<{ name: string; email: string }>();
+  return results.length ? results.map((u) => u.name || u.email) : null;
+}
+
 export interface InvoiceViewOptions {
   /**
    * Put the seal image in the view. Only for the signed-in preview (same access as the invoice), the invoice's
@@ -287,12 +303,13 @@ export interface InvoiceViewOptions {
 /** The HTML view of an invoice: from its frozen snapshot once sent, from live settings while a draft. */
 export async function invoiceView(env: Env, invoice: InvoiceRow, lineRows: LineRow[], options: InvoiceViewOptions = {}): Promise<InvoiceView> {
   const snapshot = invoice.snapshot ? (JSON.parse(invoice.snapshot) as InvoiceSnapshot) : await buildSnapshot(env, invoice);
-  const [seal, sealPending, approvalNeeded, stripeOn] = await Promise.all([
+  const [seal, sealPending, approvalNeeded, stripeOn, approverNames] = await Promise.all([
     options.withSeal ? sealDataUrlFor(env, invoice) : Promise.resolve(null),
     sealPendingFor(env, invoice),
     invoice.number ? Promise.resolve(false) : getInvoiceApproval(env.DB).then((rule) => needsApproval(rule, invoice)),
     // Settings' Stripe on/off switch, as the public page's Pay button follows it (stripe.ts canPayOnline).
     stripeConfigured(env) ? getStripeSwitch(env.DB) : Promise.resolve(false),
+    invoice.number ? Promise.resolve(null) : finalApproverNames(env.DB),
   ]);
   return {
     kind: invoice.kind,
@@ -322,6 +339,7 @@ export async function invoiceView(env: Env, invoice: InvoiceRow, lineRows: LineR
     seal,
     sealPending,
     approvalNeeded: approvalNeeded || invoice.status === "awaiting_approval",
+    approverNames,
     payOnline: stripeOn && invoice.kind === "invoice" && invoice.status !== "paid" && invoice.status !== "void",
   };
 }

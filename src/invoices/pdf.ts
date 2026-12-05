@@ -16,7 +16,7 @@ export const pdfKey = (invoice: Pick<InvoiceRow, "id" | "number">) => `invoices/
 export async function renderInvoicePdf(env: Env, invoice: InvoiceRow): Promise<ArrayBuffer> {
   if (!invoice.number || !invoice.snapshot) throw new PdfError("Only a sent invoice has a PDF.");
   const [view, fontCss] = await Promise.all([invoiceView(env, invoice, await loadLines(env.DB, invoice.id), { withSeal: true }), embeddedFontCss(env)]);
-  const html = renderInvoiceHtml(view, { fontCss });
+  const html = renderInvoiceHtml(view, { fontCss, phoneRules: "never" });
 
   const bytes = await htmlToPdf(env, html);
   const key = pdfKey(invoice);

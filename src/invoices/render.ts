@@ -68,13 +68,38 @@ export interface InvoiceView {
   sealPending: boolean;
   /** Whether the number (and seal) come with approval rather than with Send: changes the placeholder wording. */
   approvalNeeded: boolean;
+  /**
+   * Who approves, for the seal placeholder: null is the default any-approver route, which the mock words as
+   * "Accounts" (M:1449); otherwise the named approvers of the step that completes approval.
+   */
+  approverNames: string[] | null;
   /** Stripe Checkout is set up, so the paper says how to pay online from the invoice's page. */
   payOnline: boolean;
 }
 
+/**
+ * Where the mock's phone rules (M:476, 521-533) apply. "viewport": below 760px of window, for the customer's own
+ * page. The app frames the paper at its own width (at most 720px), so its frame can't use the window's width: the
+ * app asks for "always" on a phone and "never" otherwise. The PDF is never a phone.
+ */
+export type PhoneRules = "viewport" | "always" | "never";
+
 /** Options for one render: the PDF embeds its fonts instead of loading them from our origin. */
 export interface RenderOptions {
   fontCss?: string;
+  phoneRules?: PhoneRules;
+}
+
+/** "Nadia Saleh", "Nadia Saleh and Aisha Khan", "A, B and C". */
+function joinNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
+/** "Accounts" for the default route, else the approvers' names (mirrors approverWords in web/src/lib/invoices.ts). */
+export function approverWords(names: string[] | null): { who: string; plural: boolean } {
+  if (!names || names.length === 0) return { who: "Accounts", plural: false };
+  return { who: joinNames(names), plural: names.length > 1 };
 }
 
 export function escapeHtml(value: string): string {
@@ -119,7 +144,7 @@ export function lineTaxLabel(taxes: readonly Pick<TaxAmount, "name" | "rateBp">[
   return taxes.map((t) => `${t.name} ${formatRate(t.rateBp)}`).join(" + ");
 }
 
-const FONT_FACES = [400, 600]
+const FONT_FACES = [400, 600, 700]
   .map((w) => `@font-face{font-family:"IBM Plex Sans";font-weight:${w};src:url("/fonts/ibm-plex-sans-latin-${w}-normal.woff2") format("woff2")}`)
   .join("");
 
@@ -127,9 +152,18 @@ const FONT_FACES = [400, 600]
  * The mock's `.paper` rules with its colour tokens written out. The page is the paper: the app frames it on its
  * desk, the public page adds the desk itself, and the PDF prints it as is.
  */
-function paperStyle(layout: TemplateLayout, accent: string, fontCss = FONT_FACES): string {
+function paperStyle(layout: TemplateLayout, accent: string, fontCss = FONT_FACES, phoneRules: PhoneRules = "viewport"): string {
   const modern = layout === "modern";
   const compact = layout === "compact";
+  const phone = `.page{padding:28px 20px}
+.parties,.pay{grid-template-columns:1fr}
+table th:nth-child(4),table td:nth-child(4){display:none}
+th,td{padding:8px 3px}
+.sums{width:100%}
+.ph{flex-direction:column;gap:14px}
+h1,.meta{text-align:left}
+.watermark{position:static;margin-bottom:12px}
+${modern ? ".ph{margin:-28px -20px 24px;padding:24px 20px}" : ""}`;
   return `${fontCss}
 :root{color-scheme:light only;--accent:${accent};--ink:#0E1726;--ink-2:#5B6577;--ink-3:#8A93A3;--line:rgba(14,23,38,.08);--line-strong:rgba(14,23,38,.14)}
 *{box-sizing:border-box}
@@ -137,7 +171,7 @@ html,body{margin:0;background:#fff}
 body{color:var(--ink);font:13px/1.45 "IBM Plex Sans",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 .page{position:relative;width:100%;max-width:720px;margin:0 auto;background:#fff;padding:48px 52px 40px}
 .muted{color:var(--ink-2)}.faint{color:var(--ink-3)}
-b{font-weight:600}
+b{font-weight:700}
 .watermark{position:absolute;top:22px;left:52px;font-size:.72rem;color:var(--ink-3)}
 .ph{display:flex;justify-content:space-between;gap:24px;margin-bottom:36px}
 .mark{width:40px;height:40px;border-radius:8px;background:var(--ink);color:#fff;display:grid;place-items:center;font-weight:700;font-size:1.1rem;margin-bottom:10px}
@@ -185,19 +219,8 @@ td{padding:6px}
 .brand-compact .mark,.brand-compact .icon{margin:0;width:34px;height:34px;border-radius:8px;object-fit:contain}`
     : ""
 }
-/* The mock's phone rules. In the app this page sits in a frame as wide as the paper, so they apply below 600px
-   of paper (a phone) rather than below the app's 760px breakpoint. v3 differs: breakpoint, on purpose. */
-@media (max-width:600px){
-.page{padding:28px 20px}
-.parties,.pay{grid-template-columns:1fr}
-table th:nth-child(4),table td:nth-child(4){display:none}
-th,td{padding:8px 3px}
-.sums{width:100%}
-.ph{flex-direction:column;gap:14px}
-h1,.meta{text-align:left}
-.watermark{position:static;margin-bottom:12px}
-${modern ? ".ph{margin:-28px -20px 24px;padding:24px 20px}" : ""}
-}
+/* The mock's phone rules, at its 760px breakpoint (see PhoneRules). */
+${phoneRules === "always" ? phone : phoneRules === "viewport" ? `@media (max-width:760px){\n${phone}\n}` : ""}
 @media print{.page{max-width:none}}`;
 }
 
@@ -231,11 +254,13 @@ function metaBlock(view: InvoiceView): string {
   return `<div class="meta">${rows.join("<br>")}</div>`;
 }
 
-/** "Draft. Not sent yet." and the waiting line come from the mock; paid and void are app-only states written the same way. */
+/**
+ * "Draft. Not sent yet." and the waiting line come from the mock, which marks nothing else (M:1430): a paid
+ * invoice prints clean. Void is app-only and written the same way, so a voided copy can't pass as payable.
+ */
 function watermarkText(view: InvoiceView): string | null {
   if (view.status === "draft") return "Draft. Not sent yet.";
   if (view.status === "awaiting_approval") return "Waiting for approval. Not sent yet.";
-  if (view.status === "paid" && view.paidAt) return `Paid ${formatDate(view.paidAt)}.`;
   if (view.status === "void") return "Void. Credited in full.";
   return null;
 }
@@ -324,7 +349,10 @@ function approvalBlock(view: InvoiceView): string {
     return `<div class="approved"><img class="seal" src="${view.seal}" alt="Company seal"><div>${who}</div></div>`;
   }
   if (view.sealPending) {
-    const note = view.approvalNeeded ? "The company seal and approver name are added when it is approved." : "The company seal is added when it is sent.";
+    const approver = approverWords(view.approverNames);
+    const note = view.approvalNeeded
+      ? `The company seal and approver name are added when ${e(approver.who)} ${approver.plural ? "approve" : "approves"}.`
+      : "The company seal is added when it is sent.";
     return `<div class="approved"><span class="seal-slot">Seal</span><div><span class="faint">${note}</span></div></div>`;
   }
   // App-only: a template can print the approver without a seal.
@@ -344,7 +372,7 @@ export function renderInvoiceHtml(view: InvoiceView, options: RenderOptions = {}
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
 <title>${e(title)}${view.number ? ` ${e(view.number)}` : ""} · ${e(view.seller.name)}</title>
-<style>${paperStyle(template.layout, template.options.accent, options.fontCss)}</style></head>
+<style>${paperStyle(template.layout, template.options.accent, options.fontCss, options.phoneRules)}</style></head>
 <body><main class="page tpl-${template.layout}">
 ${watermark ? `<div class="watermark">${watermark}</div>` : ""}
 <div class="ph"><div>${brandBlock(view)}</div><div><h1>${e(title)}</h1>${metaBlock(view)}</div></div>

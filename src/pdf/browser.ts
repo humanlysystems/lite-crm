@@ -2,7 +2,8 @@ import { dataUrl } from "../invoices/images";
 
 // PDF rendering shared by invoices and documents (design §9): one Browser Run call per PDF, fonts inlined.
 
-const FONT_WEIGHTS = [400, 600] as const;
+// 700: the paper's bold (seller and customer names), as the mock's default bold.
+const FONT_WEIGHTS = [400, 600, 700] as const;
 
 /** Thrown when Browser Run can't make the PDF; callers record the message or retry the job. */
 export class PdfError extends Error {}
