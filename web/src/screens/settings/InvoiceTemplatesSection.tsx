@@ -1,19 +1,14 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type CSSProperties, type FormEvent, useEffect, useRef, useState } from "react";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
-import type { InvoiceTemplate } from "../../lib/invoices";
-import { DefaultPick, SectionTitle, SheetActions } from "./pane-bits";
+import { type InvoiceTemplate, TEMPLATE_LAYOUTS } from "../../lib/invoices";
+import { SheetActions } from "./pane-bits";
 
 type Draft = Omit<InvoiceTemplate, "id" | "isDefault">;
 // showSeal isn't offered: the PDF draws the seal from the seal rule and each invoice's choice, never from
 // the template, so a switch here would do nothing.
 type OptionSwitch = "showTaxIds" | "showPaymentMethods" | "showNotes" | "showApprover" | "useIcon";
 
-const LAYOUTS: { layout: InvoiceTemplate["layout"]; label: string }[] = [
-  { layout: "standard", label: "Standard" },
-  { layout: "modern", label: "Modern" },
-  { layout: "compact", label: "Compact" },
-];
 const SWITCHES: { key: OptionSwitch; label: string }[] = [
   { key: "showTaxIds", label: "Show tax registrations" },
   { key: "showPaymentMethods", label: "Show how to pay" },
@@ -21,62 +16,114 @@ const SWITCHES: { key: OptionSwitch; label: string }[] = [
   { key: "showApprover", label: "Show who approved it" },
   { key: "useIcon", label: "Use the square icon instead of the logo" },
 ];
-const NEW_TEMPLATE: Draft = {
-  name: "",
-  layout: "standard",
-  title: "Invoice",
-  options: { showTaxIds: true, showPaymentMethods: true, showNotes: true, showApprover: false, showSeal: false, useIcon: false, accent: "#2F86FF", footer: "" },
-};
-
-/** The mock's row descriptions, word for word (M:1878): each layout says what makes it look the way it does. */
-const LAYOUT_DESCRIPTION: Record<InvoiceTemplate["layout"], string> = {
-  standard: "Full logo, tax details, seal and approver line",
-  modern: "Dark header band with the logo in white, accent colour on totals",
-  compact: "Icon instead of logo, smaller type, fits more lines on a page",
-};
+// The mock's Templates tab has no "New template" button: a new template starts as "Copy and edit" of the card
+// that looks closest.
 
 export function templateDescription(t: Pick<InvoiceTemplate, "layout">): string {
-  return LAYOUT_DESCRIPTION[t.layout];
+  return TEMPLATE_LAYOUTS.find((l) => l.layout === t.layout)?.description ?? "";
 }
 
-/** The mock's page thumbnail: a dark band for Modern, a short heading line for the others (M:405-408). */
-function TemplateThumb({ layout }: { layout: InvoiceTemplate["layout"] }) {
+/** The built-in templates the migrations add have the id template-<layout>; the workspace's own get random ids. */
+const isBuiltIn = (t: Pick<InvoiceTemplate, "id" | "layout">) => t.id === `template-${t.layout}`;
+
+/** Built-ins in the mock's order, then the workspace's own templates by name (the server sends them by name). */
+function cardOrder(templates: InvoiceTemplate[]): InvoiceTemplate[] {
+  const rank = (t: InvoiceTemplate) => (isBuiltIn(t) ? TEMPLATE_LAYOUTS.findIndex((l) => l.layout === t.layout) : TEMPLATE_LAYOUTS.length);
+  return [...templates].sort((a, b) => rank(a) - rank(b));
+}
+
+/**
+ * The sample paper's address. The query changes whenever what the paper draws changes, so an edited template's
+ * card loads again instead of showing the browser's earlier copy.
+ */
+function sampleUrl(t: InvoiceTemplate): string {
+  const drawn = JSON.stringify([t.layout, t.title, t.options]);
+  let hash = 5381;
+  for (let i = 0; i < drawn.length; i++) hash = ((hash * 33) ^ drawn.charCodeAt(i)) >>> 0;
+  return `/api/billing/templates/${encodeURIComponent(t.id)}/sample?v=${hash.toString(36)}`;
+}
+
+// The sample paper is laid out at A4's 794px (96dpi), as the mock's .inv, and scaled to fit.
+const PAPER_WIDTH = 794;
+const PAPER_HEIGHT = 1123;
+
+/**
+ * The server's sample paper in a frame. sandbox="" gives it an opaque origin and no script; the server's own
+ * CSP allows none either. The frame takes no pointer or focus: the card around it is the control.
+ */
+function SamplePaper({ template, scaled }: { template: InvoiceTemplate; scaled: boolean }) {
   return (
-    <span className="tpl-thumb" aria-hidden="true">
-      {layout === "modern" ? <i className="band" /> : <i className="short" />}
-      <i />
-      <i />
-      <i className="short" />
-      <i />
-      <i />
+    <iframe
+      className="tpl-paper"
+      src={sampleUrl(template)}
+      sandbox=""
+      title={scaled ? "" : `${template.name} preview`}
+      aria-hidden={scaled || undefined}
+      tabIndex={-1}
+      loading="lazy"
+      width={PAPER_WIDTH}
+      height={PAPER_HEIGHT}
+    />
+  );
+}
+
+/** The card's thumbnail: the full-size paper, scaled to the card's width (the mock's fitThumbs). */
+function TemplateThumb({ template }: { template: InvoiceTemplate }) {
+  const wrap = useRef<HTMLSpanElement>(null);
+  const [scale, setScale] = useState(0.25);
+  useEffect(() => {
+    const element = wrap.current;
+    if (!element) return;
+    const fit = () => setScale(element.clientWidth / PAPER_WIDTH);
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <span className="tpl-thumbwrap" ref={wrap} style={{ "--tpl-scale": scale } as CSSProperties}>
+      <SamplePaper template={template} scaled />
     </span>
   );
 }
 
-/** Settings › Invoices › Templates (M:1879-1884). Admin and Accounts (the server checks). */
+/** Settings › Invoices › Templates: the mock's card grid (mocks/settings-regroup.html, tplGrid). Admin and Accounts (the server checks). */
 export function InvoiceTemplatesSection({ templates, run }: { templates: InvoiceTemplate[]; run: (action: () => Promise<unknown>) => Promise<boolean> }) {
   const [editing, setEditing] = useState<{ id: string | null; draft: Draft } | null>(null);
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  // Looked up on every render, so the sheet follows a reload (the Default pill after "Use as default").
+  const previewing = templates.find((t) => t.id === previewId) ?? null;
 
   return (
     <>
-      <SectionTitle addLabel="New template" onAdd={() => setEditing({ id: null, draft: NEW_TEMPLATE })}>
-        Templates
-      </SectionTitle>
-      <div className="list gap" aria-label="Templates">
-        {templates.map((t) => (
-          <div className="item tall" key={t.id}>
-            <TemplateThumb layout={t.layout} />
-            <span className="grow">
-              <b>{t.name}</b>
-              <span>{templateDescription(t)}</span>
+      <p>Pick how invoices look. Every template uses your logo, seal and payment details. The default is used for new invoices; you can change it on any draft.</p>
+      <div className="tpl-grid" aria-label="Invoice templates">
+        {cardOrder(templates).map((t) => (
+          <button key={t.id} type="button" className={t.isDefault ? "tpl-card is-default" : "tpl-card"} aria-label={`Preview ${t.name}`} onClick={() => setPreviewId(t.id)}>
+            <TemplateThumb template={t} />
+            <span className="tpl-meta">
+              <span className="grow">
+                <b>{t.name}</b>
+                <span className="d">{templateDescription(t)}</span>
+              </span>
+              {t.isDefault && <span className="pill">Default</span>}
             </span>
-            <DefaultPick group="default-template" checked={t.isDefault} onPick={() => void run(() => api("PATCH", `/api/billing/templates/${t.id}`, { isDefault: true }))} />
-            <button className="btn quiet" type="button" aria-label={`Edit ${t.name}`} onClick={() => setEditing({ id: t.id, draft: { name: t.name, layout: t.layout, title: t.title, options: t.options } })}>
-              Edit
-            </button>
-          </div>
+          </button>
         ))}
       </div>
+      <TemplatePreviewSheet
+        template={previewing}
+        onClose={() => setPreviewId(null)}
+        onUseAsDefault={(t) => void run(() => api("PATCH", `/api/billing/templates/${t.id}`, { isDefault: true })).then((ok) => ok && setPreviewId(null))}
+        onCopy={(t) => {
+          setPreviewId(null);
+          setEditing({ id: null, draft: { name: `${t.name} copy`, layout: t.layout, title: t.title, options: t.options } });
+        }}
+        onEdit={(t) => {
+          setPreviewId(null);
+          setEditing({ id: t.id, draft: { name: t.name, layout: t.layout, title: t.title, options: t.options } });
+        }}
+      />
       <TemplateSheet
         editing={editing}
         isDefault={templates.find((t) => t.id === editing?.id)?.isDefault ?? false}
@@ -85,6 +132,53 @@ export function InvoiceTemplatesSection({ templates, run }: { templates: Invoice
         onRemove={(id) => void run(() => api("DELETE", `/api/billing/templates/${id}`))}
       />
     </>
+  );
+}
+
+/**
+ * The mock's wide sheet: the template's paper at full size, then Close | Copy and edit | Use as default.
+ * A template the workspace made also has Edit, so it can still be changed or removed (built-ins are copied).
+ */
+function TemplatePreviewSheet({
+  template,
+  onClose,
+  onCopy,
+  onEdit,
+  onUseAsDefault,
+}: {
+  template: InvoiceTemplate | null;
+  onClose: () => void;
+  onCopy: (t: InvoiceTemplate) => void;
+  onEdit: (t: InvoiceTemplate) => void;
+  onUseAsDefault: (t: InvoiceTemplate) => void;
+}) {
+  return (
+    <Sheet open={template !== null} wide title={template?.name ?? ""} sub={template ? templateDescription(template) : undefined} onClose={onClose}>
+      {template && (
+        <>
+          <div className="tpl-big">
+            <SamplePaper template={template} scaled={false} />
+          </div>
+          <div className="dlg-actions">
+            {!isBuiltIn(template) && (
+              <button className="btn quiet" type="button" onClick={() => onEdit(template)}>
+                Edit
+              </button>
+            )}
+            <span className="grow" />
+            <button className="btn" type="button" onClick={onClose}>
+              Close
+            </button>
+            <button className="btn" type="button" onClick={() => onCopy(template)}>
+              Copy and edit
+            </button>
+            <button className="btn primary" type="button" disabled={template.isDefault} onClick={() => onUseAsDefault(template)}>
+              Use as default
+            </button>
+          </div>
+        </>
+      )}
+    </Sheet>
   );
 }
 
@@ -127,7 +221,7 @@ function TemplateSheet({
           <div className="dlg-field">
             <label htmlFor="template-layout">Layout</label>
             <select id="template-layout" value={draft.layout} onChange={(e) => set({ layout: e.target.value as Draft["layout"] })}>
-              {LAYOUTS.map((l) => (
+              {TEMPLATE_LAYOUTS.map((l) => (
                 <option key={l.layout} value={l.layout}>
                   {l.label}
                 </option>

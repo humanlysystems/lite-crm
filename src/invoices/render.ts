@@ -1,5 +1,8 @@
+import { type PhoneRules, paperStyle } from "./paper-css";
 import type { TemplateLayout, TemplateOptions } from "./templates";
 import type { TaxAmount } from "./totals";
+
+export type { PhoneRules };
 
 // One HTML document per invoice, used by the in-app preview, the public view and the PDF, so all three always
 // match (design §9). It draws the "paper" of the approved mock (mocks/app-logo.html, renderPaper). Every value
@@ -85,13 +88,6 @@ export interface InvoiceView {
   payOnline: boolean;
 }
 
-/**
- * Where the mock's phone rules (M:476, 521-533) apply. "viewport": below 760px of window, for the customer's own
- * page. The app frames the paper at its own width (at most 720px), so its frame can't use the window's width: the
- * app asks for "always" on a phone and "never" otherwise. The PDF is never a phone.
- */
-export type PhoneRules = "viewport" | "always" | "never";
-
 /** Options for one render: the PDF embeds its fonts instead of loading them from our origin. */
 export interface RenderOptions {
   fontCss?: string;
@@ -152,86 +148,6 @@ export function lineTaxLabel(taxes: readonly Pick<TaxAmount, "name" | "rateBp">[
   return taxes.map((t) => `${t.name} ${formatRate(t.rateBp)}`).join(" + ");
 }
 
-const FONT_FACES = [400, 500, 600, 700]
-  .map((w) => `@font-face{font-family:"IBM Plex Sans";font-weight:${w};src:url("/fonts/ibm-plex-sans-latin-${w}-normal.woff2") format("woff2")}`)
-  .join("");
-
-/**
- * The mock's `.paper` rules with its colour tokens written out. The page is the paper: the app frames it on its
- * desk, the public page adds the desk itself, and the PDF prints it as is.
- */
-function paperStyle(layout: TemplateLayout, accent: string, fontCss = FONT_FACES, phoneRules: PhoneRules = "viewport"): string {
-  const modern = layout === "modern";
-  const compact = layout === "compact";
-  const phone = `.page{padding:28px 20px}
-.parties,.pay{grid-template-columns:1fr}
-table th:nth-child(4),table td:nth-child(4){display:none}
-th,td{padding:8px 3px}
-.sums{width:100%}
-.ph{flex-direction:column;gap:14px}
-h1,.meta{text-align:left}
-.watermark{position:static;margin-bottom:12px}
-${modern ? ".ph{margin:-28px -20px 24px;padding:24px 20px}" : ""}`;
-  return `${fontCss}
-:root{color-scheme:light only;--accent:${accent};--ink:#0E1726;--ink-2:#5B6577;--ink-3:#8A93A3;--line:rgba(14,23,38,.08);--line-strong:rgba(14,23,38,.14)}
-*{box-sizing:border-box}
-html,body{margin:0;background:#fff}
-body{color:var(--ink);font:13px/1.45 "IBM Plex Sans",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
-.page{position:relative;width:100%;max-width:720px;margin:0 auto;background:#fff;padding:48px 52px 40px}
-.muted{color:var(--ink-2)}.faint{color:var(--ink-3)}
-b{font-weight:700}
-.watermark{position:absolute;top:22px;left:52px;font-size:.72rem;color:var(--ink-3)}
-.ph{display:flex;justify-content:space-between;gap:24px;margin-bottom:36px}
-.mark{width:40px;height:40px;border-radius:8px;background:var(--ink);color:#fff;display:grid;place-items:center;font-weight:700;font-size:1.1rem;margin-bottom:10px}
-.logo-full{display:block;max-width:200px;max-height:64px}
-.brand-text{margin-top:12px}
-h1{margin:0;font-size:1.5rem;letter-spacing:-.02em;font-weight:650;text-align:right}
-.meta{text-align:right;color:var(--ink-2);line-height:1.6}
-.meta b{color:var(--ink);font-weight:550}
-.parties{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-bottom:28px;line-height:1.55}
-.lbl{font-size:.72rem;color:var(--ink-3);margin-bottom:4px}
-table{width:100%;border-collapse:collapse;margin-bottom:16px}
-th{text-align:left;font-weight:500;font-size:.72rem;color:var(--ink-3);padding:8px 6px;border-bottom:1px solid var(--line-strong)}
-td{padding:10px 6px;border-bottom:1px solid var(--line);vertical-align:top}
-.r{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.sums{margin-left:auto;width:280px;display:grid;grid-template-columns:1fr auto;gap:6px 16px;font-variant-numeric:tabular-nums}
-.sums .tot{font-weight:650;font-size:1rem;border-top:1px solid var(--line-strong);padding-top:8px}
-.pay{margin-top:32px;padding-top:16px;border-top:1px solid var(--line);display:grid;grid-template-columns:1fr 1fr;gap:24px;line-height:1.6}
-.notes{margin-top:24px;line-height:1.6}
-.approved{display:flex;align-items:center;gap:14px;margin-top:24px;color:var(--ink-2)}
-.approved .seal{width:92px;height:92px;object-fit:contain;transform:rotate(-10deg);opacity:.9}
-.approved b{color:var(--ink)}
-.seal-slot{width:64px;height:64px;border-radius:10px;border:1px dashed var(--line-strong);display:grid;place-items:center;font-size:.7rem;color:var(--ink-3);flex:none}
-.foot{margin-top:28px;color:var(--ink-3);font-size:.72rem;line-height:1.6}
-a{color:var(--accent)}
-${
-  modern
-    ? `.ph{background:var(--ink);color:#fff;margin:-48px -52px 32px;padding:34px 52px 28px}
-.ph .muted,.meta,.meta .faint{color:rgba(255,255,255,.72)}
-.meta b,h1{color:#fff}
-.watermark{color:rgba(255,255,255,.6)}
-.ph .logo-full{filter:brightness(0) invert(1)}
-.ph .mark{background:#fff;color:var(--ink)}
-th{color:var(--accent);border-bottom-color:var(--accent)}
-.sums .tot{color:var(--accent)}`
-    : ""
-}
-${
-  compact
-    ? `.page{padding:30px 36px 28px;font-size:12px}
-.ph{margin-bottom:18px;align-items:center}
-h1{font-size:1.125rem}
-td{padding:6px}
-.parties{margin-bottom:16px}
-.brand-compact{display:flex;gap:10px;align-items:center}
-.brand-compact .mark,.brand-compact .icon{margin:0;width:34px;height:34px;border-radius:8px;object-fit:contain}`
-    : ""
-}
-/* The mock's phone rules, at its 760px breakpoint (see PhoneRules). */
-${phoneRules === "always" ? phone : phoneRules === "viewport" ? `@media (max-width:760px){\n${phone}\n}` : ""}
-@media print{.page{max-width:none}}`;
-}
-
 /** The brand block: the full logo (or a letter mark) with the seller's legal name, address and billing email. */
 function brandBlock(view: InvoiceView): string {
   const seller = view.seller;
@@ -243,10 +159,22 @@ function brandBlock(view: InvoiceView): string {
     const shortAddress = [seller.address.split("\n").filter(Boolean).at(-1), seller.country].filter(Boolean).join(", ");
     return `<div class="brand-compact">${icon}<div><b>${e(legalName || "—")}</b>${shortAddress ? `<br><span class="muted">${e(shortAddress)}</span>` : ""}</div></div>`;
   }
+  return `${brandMark(view)}${brandText(view)}`;
+}
+
+/** The full logo, the icon when the template asks for it, or a letter mark when neither was uploaded. */
+function brandMark(view: InvoiceView): string {
+  const seller = view.seller;
   const image = view.template.options.useIcon ? seller.icon : seller.logo;
-  const mark = image ? `<img class="logo-full" src="${image}" alt="${e(seller.name)}">` : `<div class="mark">${letter}</div>`;
+  return image ? `<img class="logo-full" src="${image}" alt="${e(seller.name)}">` : `<div class="mark">${e((seller.name.trim()[0] ?? "·").toUpperCase())}</div>`;
+}
+
+/** The seller's legal name, address, country and billing email. */
+function brandText(view: InvoiceView): string {
+  const seller = view.seller;
+  const legalName = seller.legalName || seller.name;
   const details = [seller.address ? lines(seller.address) : "", seller.country ? e(seller.country) : "", seller.email ? e(seller.email) : ""].filter(Boolean).join("<br>");
-  return `${mark}<div class="brand-text"><b>${e(legalName || "—")}</b>${details ? `<br><span class="muted">${details}</span>` : ""}</div>`;
+  return `<div class="brand-text"><b>${e(legalName || "—")}</b>${details ? `<br><span class="muted">${details}</span>` : ""}</div>`;
 }
 
 /** Number, Issued, Due "(30 days)"; a credit note names the invoice it credits and has no due date. */
@@ -370,11 +298,66 @@ function approvalBlock(view: InvoiceView): string {
   return "";
 }
 
+/**
+ * Amount first: the total and when it's due, in a band under the head. A credit note has no due date, so its
+ * band says what it is instead.
+ */
+function dueBand(view: InvoiceView): string {
+  const total = `${e(view.currency)} ${formatAmount(view.totalMinor, view.currency)}`;
+  const label = view.kind === "credit_note" ? "Total credit" : `Amount due by ${formatDate(view.dueDate)}`;
+  const which = view.kind === "credit_note" ? "Credit note" : "Invoice";
+  return `<div class="due-band"><div><div class="lbl">${label}</div><strong>${total}</strong></div><span class="muted">${which}${view.number ? ` ${e(view.number)}` : ""}</span></div>`;
+}
+
+/** Notes, seal and approver, footer: the same closing parts, in the same order, on every layout. */
+function closingBlocks(view: InvoiceView): string {
+  const footer = view.template.options.footer;
+  return `${notesBlock(view)}
+${approvalBlock(view)}
+${footer ? `<div class="foot">${lines(footer)}</div>` : ""}`;
+}
+
+type Money = (minor: number) => string;
+
+/** Every layout but Sidebar: the head across the top, then parties, lines, totals and the rest down the page. */
+function stackedBody(view: InvoiceView, title: string, watermark: string | null, money: Money): string {
+  const layout = view.template.layout;
+  // Executive centres the mark, title and dates over its rule; the seller's details follow under the rule.
+  const head =
+    layout === "executive"
+      ? `<div class="ph"><div>${brandMark(view)}</div><div><h1>${e(title)}</h1>${metaBlock(view)}</div></div>
+<div class="seller-line">${brandText(view)}</div>`
+      : `<div class="ph"><div>${brandBlock(view)}</div><div><h1>${e(title)}</h1>${metaBlock(view)}</div></div>`;
+  return [
+    watermark ? `<div class="watermark">${watermark}</div>` : "",
+    head,
+    ...(layout === "due" ? [dueBand(view)] : []),
+    partiesBlock(view),
+    linesTable(view, money),
+    sumsBlock(view),
+    payBlock(view),
+    closingBlocks(view),
+  ].join("\n");
+}
+
+/** Sidebar: seller, customer and how to pay in the tinted side column; the title, lines and totals beside it. */
+function sidebarBody(view: InvoiceView, title: string, watermark: string | null, money: Money): string {
+  return `<aside class="sidecol">${brandBlock(view)}
+${partiesBlock(view)}
+${payBlock(view)}</aside>
+<div class="maincol">${watermark ? `<div class="watermark">${watermark}</div>` : ""}
+<div class="ph"><h1>${e(title)}</h1>${metaBlock(view)}</div>
+${linesTable(view, money)}
+${sumsBlock(view)}
+${closingBlocks(view)}</div>`;
+}
+
 export function renderInvoiceHtml(view: InvoiceView, options: RenderOptions = {}): string {
   const { template, currency } = view;
   const title = view.kind === "credit_note" ? "Credit note" : template.title;
   const money = (minor: number) => formatAmount(minor, currency);
   const watermark = watermarkText(view);
+  const body = template.layout === "sidebar" ? sidebarBody(view, title, watermark, money) : stackedBody(view, title, watermark, money);
 
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -382,14 +365,6 @@ export function renderInvoiceHtml(view: InvoiceView, options: RenderOptions = {}
 <title>${e(title)}${view.number ? ` ${e(view.number)}` : ""} · ${e(view.seller.name)}</title>
 <style>${paperStyle(template.layout, template.options.accent, options.fontCss, options.phoneRules)}</style></head>
 <body><main class="page tpl-${template.layout}">
-${watermark ? `<div class="watermark">${watermark}</div>` : ""}
-<div class="ph"><div>${brandBlock(view)}</div><div><h1>${e(title)}</h1>${metaBlock(view)}</div></div>
-${partiesBlock(view)}
-${linesTable(view, money)}
-${sumsBlock(view)}
-${payBlock(view)}
-${notesBlock(view)}
-${approvalBlock(view)}
-${template.options.footer ? `<div class="foot">${lines(template.options.footer)}</div>` : ""}
+${body}
 </main></body></html>`;
 }

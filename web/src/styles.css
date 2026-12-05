@@ -593,24 +593,18 @@ button.link:hover { text-decoration: underline; }
 .paper .icon { width: 34px; height: 34px; border-radius: 8px; object-fit: contain; flex: none; }
 .paper .upload { display: flex; align-items: center; gap: 14px; }
 .paper .upload .thumb { width: 64px; height: 64px; border-radius: var(--r-m); border: 1px dashed var(--line-strong); display: grid; place-items: center; background: var(--surface); flex: none; }
-.paper .line-remove { border: 0; background: transparent; color: var(--ink-3); padding: 0 0 0 6px; vertical-align: middle; cursor: pointer; }
-.paper .line-remove:hover { color: var(--ink); }
-.paper .line-remove svg.i { width: 12px; height: 12px; }
-.paper.tpl-modern .ph { background: var(--ink); color: #fff; margin: -48px -52px 32px; padding: 34px 52px 28px; border-radius: 4px 4px 0 0; }
-.paper.tpl-modern .ph .muted, .paper.tpl-modern .meta, .paper.tpl-modern .meta .faint { color: rgba(255,255,255,.72); }
-.paper.tpl-modern .meta b, .paper.tpl-modern h1 { color: #fff; }
-.paper.tpl-modern .watermark { color: rgba(255,255,255,.6); }
-.paper.tpl-modern .ph .logo-full { filter: brightness(0) invert(1); }
-.paper.tpl-modern th { color: var(--accent); border-bottom-color: var(--accent); }
-.paper.tpl-modern .sums .tot { color: var(--accent); }
-.paper.tpl-compact { padding: 30px 36px 28px; font-size: .75rem; }
-.paper.tpl-compact .ph { margin-bottom: 18px; align-items: center; }
-.paper.tpl-compact h1 { font-size: 1.125rem; }
-.paper.tpl-compact td { padding: 6px; }
-.paper.tpl-compact .parties { grid-template-columns: 1fr 1fr; margin-bottom: 16px; }
-.paper.tpl-compact .mark { margin: 0; width: 34px; height: 34px; }
-.paper.editing { outline: 2px dashed color-mix(in srgb, var(--accent) 40%, transparent); outline-offset: 6px; }
-.watermark { position: absolute; top: 22px; left: 52px; font-size: .72rem; color: var(--ink-3); }
+/* The draft editor's paper (InvoicePaper.tsx). Its look comes from the server's own paper rules, scoped to
+   .invoice-sheet in a <style> of its own (src/invoices/paper-css.ts); these are only the sheet on the desk and
+   the editing controls, which the server's paper doesn't have. */
+.invoice-sheet { width: min(720px, 100%); margin: 0 auto; background: #fff; border-radius: 4px; overflow: clip; box-shadow: 0 1px 2px rgba(14,23,38,.06), 0 8px 28px rgba(14,23,38,.08); }
+.invoice-sheet.editing { outline: 2px dashed color-mix(in srgb, var(--accent) 40%, transparent); outline-offset: 6px; }
+.invoice-sheet input, .invoice-sheet select { width: 100%; border: 1px solid var(--line-strong); border-radius: 6px; height: 30px; padding: 0 8px; background: #fff; font: inherit; }
+.invoice-sheet input.r { text-align: right; }
+.invoice-sheet .add-line { margin: -6px 0 14px; }
+.invoice-sheet .tpl-boxed .add-line { margin: 8px 0; }
+.invoice-sheet .line-remove { border: 0; background: transparent; color: var(--ink-3); padding: 0 0 0 6px; vertical-align: middle; cursor: pointer; }
+.invoice-sheet .line-remove:hover { color: var(--ink); }
+.invoice-sheet .line-remove svg.i { width: 12px; height: 12px; }
 .route { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 6px; }
 .route li { display: grid; grid-template-columns: 26px 1fr auto; gap: 10px; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-m); padding: 8px 10px; font-size: .8125rem; }
 .route .step { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: .72rem; font-weight: 600; background: var(--hover); border: 1px solid var(--line-strong); font-variant-numeric: tabular-nums; }
@@ -632,9 +626,7 @@ button.link:hover { text-decoration: underline; }
   .paper .sums { width: 100%; }
   .paper .ph { flex-direction: column; gap: 14px; }
   .paper h1, .paper .meta { text-align: left; }
-  .watermark { position: static; margin-bottom: 12px; }
   .toolbar .btn { white-space: nowrap; }
-  .paper.tpl-modern .ph { margin: -28px -20px 24px; padding: 24px 20px; }
 }
 .approval-track { list-style: none; margin: 0 0 14px; padding: 0; display: grid; gap: 4px; font-size: .8125rem; }
 .approval-track li { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
@@ -689,10 +681,24 @@ textarea.doc-body { width: 100%; min-height: 320px; font: inherit; font-size: .8
 /* shared docview (mock ~361-434). Its 1240px rule sits with .docview above, before the phone rules, so the
    phone's 140px side and 24px desk padding (M:518-519) win, as in the mock. */
 .paper input, .paper select { width: 100%; border: 1px solid var(--line-strong); border-radius: 6px; height: 30px; padding: 0 8px; background: var(--surface); }
-.tpl-thumb { width: 54px; height: 70px; border-radius: 4px; border: 1px solid var(--line-strong); background: #fff; padding: 6px 5px; display: grid; gap: 3px; align-content: start; flex: none; }
-.tpl-thumb i { display: block; height: 3px; border-radius: 2px; background: var(--line-strong); }
-.tpl-thumb i.band { height: 12px; background: var(--ink); margin: -6px -5px 3px; border-radius: 3px 3px 0 0; }
-.tpl-thumb i.short { width: 55%; }
+/* Invoice template cards (mocks/settings-regroup.html, "invoice template cards"). The paper inside each card is
+   the server's sample page in a frame, laid out at 794 x 1123 and scaled by --tpl-scale (the mock's fitThumbs). */
+.tpl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px; margin-bottom: 22px; }
+.tpl-card { display: block; width: 100%; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--surface); overflow: hidden; cursor: pointer; text-align: left; padding: 0; font: inherit; color: inherit; transition: box-shadow 120ms, border-color 120ms; }
+.tpl-card:hover { border-color: var(--line-strong); box-shadow: 0 4px 14px rgba(14,23,38,.08); }
+.tpl-card.is-default { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.tpl-thumbwrap { display: block; aspect-ratio: 1 / 1.414; overflow: hidden; background: var(--surface-2); border-bottom: 1px solid var(--line); position: relative; }
+.tpl-thumbwrap .tpl-paper { position: absolute; left: 0; top: 0; transform-origin: 0 0; transform: scale(var(--tpl-scale, .25)); pointer-events: none; }
+.tpl-paper { display: block; border: 0; background: #fff; }
+.tpl-meta { padding: 10px 12px 12px; display: flex; gap: 8px; align-items: flex-start; }
+.tpl-meta .grow { flex: 1; min-width: 0; }
+.tpl-meta b { display: block; font-weight: 550; }
+.tpl-meta span.d { display: block; font-size: .75rem; color: var(--ink-2); }
+.tpl-meta .pill { flex: none; }
+dialog.sheet.wide { width: min(900px, calc(100% - 32px)); }
+.tpl-big { max-height: 70vh; overflow: auto; background: var(--surface-2); border-radius: var(--r-m); padding: 18px; display: flex; justify-content: safe center; }
+.tpl-big .tpl-paper { flex: none; box-shadow: 0 2px 12px rgba(14,23,38,.12); }
+.dlg-actions .grow { flex: 1; }
 .logo-box { width: 200px; height: 64px; border-radius: var(--r-m); border: 1px dashed var(--line-strong); display: grid; place-items: center; background: var(--surface); flex: none; overflow: hidden; }
 .logo-box img { max-width: 100%; max-height: 100%; display: block; }
 .upload { display: flex; align-items: center; gap: 14px; }
