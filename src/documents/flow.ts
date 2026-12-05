@@ -12,7 +12,7 @@ import { COMPANY_NAME_KEY, getSetting } from "../settings-repo";
 import { emailApprovalRequest, emailFinal, emailSender, emailSignRequest, signerToken } from "./emails";
 import { remainingPlaceholders } from "./merge";
 import { type CertificateEntry, type SignatureBlock, renderDocumentHtml } from "./render";
-import { type DocRouteRow, type DocumentRow, documentJson, loadDocRoute, loadDocument, parseOptions, parseRouteDraft } from "./repo";
+import { type DocRouteRow, type DocumentRow, type RouteDraftRow, documentJson, loadDocRoute, loadDocument, parseOptions, parseRouteDraft, subjectFacts } from "./repo";
 
 // The life of a sent document (design §8): Send freezes the copy and writes the route; a job renders the
 // original PDF and opens step 1; each approval or signature advances the route; the last one completes it and
@@ -95,10 +95,94 @@ async function usersById(db: D1Database, ids: string[]): Promise<Map<string, Use
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
- * Freezes the draft and writes its route, in one batch guarded by the draft version. Blocked while any
- * {{field}} is left, without a signer, or when a named approver can't approve.
+ * The approvals the document's template requires, which a sender who can't edit templates (Sales, Accounts)
+ * must keep: the draft's route is theirs to edit, but dropping or moving an approval would undo the rule only
+ * Admins and Managers may set. Checked at send, against the template's current route, one route row per
+ * template approval (a row can't stand in for two):
+ * - a named approver (user:<id>) or the record's owner must be in the route as an approver themself. A named
+ *   person who can no longer approve, or a record with no owner, drops out, as routeFromTemplate leaves them
+ *   out of the draft. When the one named is the sender, any other approver stands in (no self-approval).
+ * - any_approver is met by any approve row not already used for another step.
+ * - an approval the template places before its first signer must sit before the route's first signer, so the
+ *   signer never gets the document ahead of it.
  */
-export async function sendDocument(env: Env, documentId: string, version: number, actorId: string): Promise<DocumentRow> {
+interface RequiredApproval {
+  userId: string | null; // null: any approver
+  beforeSigning: boolean;
+}
+
+const firstSignStep = (rows: { role: string; step: number }[]) => Math.min(...rows.filter((r) => r.role === "sign").map((r) => r.step));
+
+async function requiredApprovals(db: D1Database, doc: DocumentRow, defaultRoute: { role: string; step: number; who: string }[], actorId: string): Promise<RequiredApproval[]> {
+  const templateFirstSign = firstSignStep(defaultRoute);
+  const approveRows = defaultRoute.filter((r) => r.role === "approve");
+  const ownerId = approveRows.some((r) => r.who === "record_owner") ? (await subjectFacts(db, doc.subject_type, doc.subject_id)).info.ownerId : null;
+  const named = (who: string) => (who === "record_owner" ? ownerId : who.startsWith("user:") ? who.slice(5) : null);
+  const ids = [...new Set(approveRows.map((r) => named(r.who)).filter((id): id is string => id !== null))];
+  const able = ids.length ? await usersById(db, ids) : new Map<string, UserFacts>();
+  const out: RequiredApproval[] = [];
+  for (const r of approveRows) {
+    const beforeSigning = r.step < templateFirstSign;
+    if (r.who === "any_approver") {
+      out.push({ userId: null, beforeSigning });
+      continue;
+    }
+    const id = named(r.who);
+    const user = id ? able.get(id) : undefined;
+    if (!id || !user || user.active !== 1 || user.can_approve_documents !== 1) continue;
+    out.push({ userId: id === actorId ? null : id, beforeSigning });
+  }
+  return out;
+}
+
+async function assertTemplateApprovals(db: D1Database, doc: DocumentRow, route: RouteDraftRow[], actorId: string): Promise<void> {
+  if (!doc.template_version_id) return;
+  const template = await db
+    .prepare("SELECT t.default_route FROM doc_template_versions v JOIN doc_templates t ON t.id = v.template_id WHERE v.id = ?")
+    .bind(doc.template_version_id)
+    .first<{ default_route: string }>();
+  const defaultRoute = JSON.parse(template?.default_route ?? "[]") as { role: string; step: number; who: string }[];
+  const required = await requiredApprovals(db, doc, defaultRoute, actorId);
+  if (required.length === 0) return;
+
+  const routeFirstSign = firstSignStep(route);
+  const rows = route.filter((r) => r.role === "approve");
+  const fits = (need: RequiredApproval, row: RouteDraftRow) =>
+    (need.userId === null || row.userId === need.userId) && (!need.beforeSigning || row.step < routeFirstSign);
+  if (!everyNeedGetsItsOwnRow(required, rows, fits)) {
+    throw new AppError(400, "approval_required", "This template needs its approval steps. Ask a Manager or Admin to change the template.");
+  }
+}
+
+/**
+ * Whether each requirement can be given a different row it fits (a bipartite matching, Kuhn's augmenting
+ * paths). Greedy picking is not enough: with "any approver, then sign, then Ana" and a route of "Ana, sign,
+ * Ana", taking the first Ana for the named step leaves nothing early for "any approver", though giving her
+ * second row to the named step meets both. Routes are a handful of rows, so the O(n·m²) search is nothing.
+ */
+function everyNeedGetsItsOwnRow<N, R>(needs: N[], rows: R[], fits: (need: N, row: R) => boolean): boolean {
+  const rowTakenBy: (number | null)[] = rows.map(() => null);
+  const place = (needIndex: number, seen: boolean[]): boolean => {
+    for (let r = 0; r < rows.length; r++) {
+      if (seen[r] || !fits(needs[needIndex]!, rows[r]!)) continue;
+      seen[r] = true;
+      const holder = rowTakenBy[r] ?? null;
+      if (holder === null || place(holder, seen)) {
+        rowTakenBy[r] = needIndex;
+        return true;
+      }
+    }
+    return false;
+  };
+  return needs.every((_, i) => place(i, rows.map(() => false)));
+}
+
+/**
+ * Freezes the draft and writes its route, in one batch guarded by the draft version. Blocked while any
+ * {{field}} is left, without a signer, when a named approver can't approve, or (for senders who can't edit
+ * templates) when the template's approval steps were taken out.
+ */
+export async function sendDocument(env: Env, documentId: string, version: number, actorId: string, mayChangeApproval = false): Promise<DocumentRow> {
   const doc = await loadDocument(env.DB, documentId);
   if (doc.status !== "draft") throw new AppError(409, "not_draft", "This document has already been sent.");
   if (doc.version !== version) throw new AppError(409, "stale", "This document changed since you opened it. Reload and try again.");
@@ -107,6 +191,7 @@ export async function sendDocument(env: Env, documentId: string, version: number
 
   const route = compactSteps(parseRouteDraft(doc.route_draft));
   if (!route.some((r) => r.role === "sign")) throw new AppError(400, "no_signer", "Add at least one person who signs.");
+  if (!mayChangeApproval) await assertTemplateApprovals(env.DB, doc, route, actorId);
   const users = await usersById(env.DB, [...new Set(route.map((r) => r.userId).filter((id): id is string => id !== null))]);
   for (const r of route) {
     const user = r.userId ? users.get(r.userId) : undefined;

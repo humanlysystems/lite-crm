@@ -1,16 +1,24 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
+import {
+  REQUIRE_PASSKEY_ADMINS_KEY,
+  REQUIRE_PASSKEY_EVERYONE_KEY,
+  getPasskeyPolicy,
+  type PasskeyPolicy,
+  passkeyRequiredFor,
+} from "../auth/passkey-policy";
+import { requireRecentSignIn } from "../auth/recent-sign-in";
 import { requireRole, requireUser } from "../auth/require-user";
 import { CURRENCIES_KEY, getCurrencies } from "../crm/currencies";
 import { isCurrencyCode } from "../crm/money";
 import { EMAIL_INTAKE_KEY, getEmailIntake } from "../intake/email-settings";
 import { AppError } from "../lib/errors";
 import { jsonCapForText, parseJson } from "../lib/validate";
-import { OWN_RECORDS_KEY } from "../crm/visibility";
+import { OWN_RECORDS_KEY, RELATED_RECORDS_KEY, getRelatedRecords } from "../crm/visibility";
 import { LEGAL_TEXT_KEY } from "../legal/pages";
 import { COMPANY_NAME_KEY, TIME_ZONE_KEY, getSetting, getTimeZone, isTimeZone, putSettingStatement } from "../settings-repo";
-import type { AppEnv } from "../types";
+import type { AppEnv, Role } from "../types";
 
 const CompanyBody = z.object({ name: z.string().trim().min(1).max(120) });
 
@@ -25,7 +33,10 @@ const CurrenciesBody = z
 const GeneralBody = z.object({
   timeZone: z.string().max(64).refine(isTimeZone, { message: "unknown time zone" }).optional(),
   ownRecordsOnly: z.boolean().optional(),
+  relatedRecordsOfOthers: z.enum(["hidden", "visible"]).optional(),
 });
+const SignInBody = z.object({ requirePasskeyAdmins: z.boolean().optional(), requirePasskeyEveryone: z.boolean().optional() });
+
 const LegalBody = z.object({ privacy: z.string().max(20_000), terms: z.string().max(20_000) });
 /** Two 20k-character texts can exceed the default 64 KB JSON cap. */
 const LEGAL_JSON_BYTES = jsonCapForText(40_000);
@@ -38,6 +49,50 @@ async function openDealCounts(db: D1Database): Promise<Record<string, number>> {
     .prepare("SELECT currency, COUNT(*) AS n FROM deals WHERE outcome = 'open' AND archived_at IS NULL GROUP BY currency")
     .all<{ currency: string; n: number }>();
   return Object.fromEntries(results.map((r) => [r.currency, r.n]));
+}
+
+/** The passkey requirement, plus how many active people it covers who have no passkey yet (they'll be asked to add one). */
+async function signInSettings(db: D1Database) {
+  const policy = await getPasskeyPolicy(db);
+  const row = await db
+    .prepare(
+      `SELECT SUM(role = 'admin') AS admins, COUNT(*) AS everyone FROM users u
+        WHERE u.active = 1 AND NOT EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = u.id)`,
+    )
+    .first<{ admins: number | null; everyone: number }>();
+  return {
+    requirePasskeyAdmins: policy.admins,
+    requirePasskeyEveryone: policy.everyone,
+    withoutPasskey: { admins: row?.admins ?? 0, everyone: row?.everyone ?? 0 },
+  };
+}
+
+async function generalSettings(db: D1Database) {
+  const [timeZone, ownRecords, relatedRecordsOfOthers] = await Promise.all([getTimeZone(db), getSetting(db, OWN_RECORDS_KEY), getRelatedRecords(db)]);
+  return { timeZone, ownRecordsOnly: ownRecords === "1", relatedRecordsOfOthers };
+}
+
+const ROLES: Role[] = ["admin", "manager", "sales", "accounts", "viewer"];
+
+/**
+ * When the requirement is turned on, people it newly covers who already have a passkey may still hold a session
+ * made by emailed link, which would otherwise last up to 24 hours. Their sessions end, so they sign in again
+ * with the passkey. Sessions don't record how they were made, so passkey sessions of those people end too: a
+ * rare setting change, one extra sign-in. The Admin making the change keeps the session they are using.
+ * (People with no passkey yet keep theirs: the enrolment gate already limits them to adding one.)
+ */
+async function endSessionsOfNewlyCovered(db: D1Database, before: PasskeyPolicy, after: PasskeyPolicy, keepSessionHash: string): Promise<void> {
+  const roles = ROLES.filter((role) => passkeyRequiredFor(after, role) && !passkeyRequiredFor(before, role));
+  if (roles.length === 0) return;
+  await db
+    .prepare(
+      `UPDATE sessions SET revoked_at = ?1
+        WHERE revoked_at IS NULL AND id_hash <> ?2
+          AND user_id IN (SELECT u.id FROM users u WHERE u.role IN (SELECT value FROM json_each(?3))
+                                AND EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = u.id))`,
+    )
+    .bind(new Date().toISOString(), keepSessionHash, JSON.stringify(roles))
+    .run();
 }
 
 export const settingsRoutes = new Hono<AppEnv>()
@@ -55,12 +110,8 @@ export const settingsRoutes = new Hono<AppEnv>()
 
   /** Workspace-wide choices besides currencies and stages (Settings → General). */
   .get("/general", requireRole("admin"), async (c) => {
-    const [name, timeZone, ownRecords] = await Promise.all([
-      getSetting(c.env.DB, COMPANY_NAME_KEY),
-      getTimeZone(c.env.DB),
-      getSetting(c.env.DB, OWN_RECORDS_KEY),
-    ]);
-    return c.json({ companyName: name ?? "", timeZone, ownRecordsOnly: ownRecords === "1" });
+    const [name, rest] = await Promise.all([getSetting(c.env.DB, COMPANY_NAME_KEY), generalSettings(c.env.DB)]);
+    return c.json({ companyName: name ?? "", ...rest });
   })
 
   .put("/general", requireRole("admin"), async (c) => {
@@ -70,11 +121,32 @@ export const settingsRoutes = new Hono<AppEnv>()
     const statements: D1PreparedStatement[] = [];
     if (body.timeZone !== undefined) statements.push(putSettingStatement(db, TIME_ZONE_KEY, body.timeZone, actor.id));
     if (body.ownRecordsOnly !== undefined) statements.push(putSettingStatement(db, OWN_RECORDS_KEY, body.ownRecordsOnly ? "1" : "0", actor.id));
+    if (body.relatedRecordsOfOthers !== undefined) statements.push(putSettingStatement(db, RELATED_RECORDS_KEY, body.relatedRecordsOfOthers, actor.id));
     if (statements.length) {
       statements.push(auditStatement(db, { actorId: actor.id, action: "settings.updated", objectType: "setting", objectId: "general", detail: body }));
       await db.batch(statements);
     }
-    return c.json({ timeZone: await getTimeZone(db), ownRecordsOnly: (await getSetting(db, OWN_RECORDS_KEY)) === "1" });
+    return c.json(await generalSettings(db));
+  })
+
+  /** Who must sign in with a passkey (passkey-policy.ts). */
+  .get("/sign-in", requireRole("admin"), async (c) => c.json(await signInSettings(c.env.DB)))
+
+  // A fresh sign-in, because switching the requirement off from a stolen session would reopen emailed links.
+  .put("/sign-in", requireRole("admin"), requireRecentSignIn(), async (c) => {
+    const body = await parseJson(c, SignInBody);
+    const actor = c.get("user");
+    const db = c.env.DB;
+    const statements: D1PreparedStatement[] = [];
+    if (body.requirePasskeyAdmins !== undefined) statements.push(putSettingStatement(db, REQUIRE_PASSKEY_ADMINS_KEY, body.requirePasskeyAdmins ? "1" : "0", actor.id));
+    if (body.requirePasskeyEveryone !== undefined) statements.push(putSettingStatement(db, REQUIRE_PASSKEY_EVERYONE_KEY, body.requirePasskeyEveryone ? "1" : "0", actor.id));
+    if (statements.length) {
+      const before = await getPasskeyPolicy(db);
+      statements.push(auditStatement(db, { actorId: actor.id, action: "settings.updated", objectType: "setting", objectId: "sign_in", detail: body }));
+      await db.batch(statements);
+      await endSessionsOfNewlyCovered(db, before, await getPasskeyPolicy(db), c.get("sessionHash"));
+    }
+    return c.json(await signInSettings(db));
   })
 
   /** The Admin's own privacy and terms text, as Markdown. Empty means the built-in default. */

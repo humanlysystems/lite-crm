@@ -35,7 +35,13 @@ export function ContactForm({ open, contact, company, onClose, onSaved }: Contac
     }
     setBusy(true);
     setError("");
-    const body = { ...form, companyId: pick?.id ?? null };
+    // On an edit, the company is sent only when the person changed it. The current link may be to a company they
+    // can't open (another rep's, hidden or shown read-only), which the server refuses to (re)assign; an unchanged
+    // link must not be sent back as a new choice, nor a hidden one as "no company".
+    const originalCompanyId = contact ? (contact.companyHidden ? undefined : (contact.company?.id ?? null)) : undefined;
+    const pickedCompanyId = pick?.id ?? null;
+    const companyChanged = !contact || (contact.companyHidden ? pick !== null : pickedCompanyId !== originalCompanyId);
+    const body = companyChanged ? { ...form, companyId: pickedCompanyId } : form;
     try {
       const { contact: saved } = contact
         ? await api<{ contact: Contact }>("PATCH", `/api/contacts/${contact.id}`, { ...body, version: contact.version })

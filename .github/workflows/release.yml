@@ -1,0 +1,98 @@
+# Publishes a release when a version tag (v1.2.0) is pushed, after the full Check passes on that commit.
+# The installers fetch the newest release (install.sh / install.ps1 resolve GitHub's /releases/latest), and
+# litecrm.org/install.sh redirects to /releases/latest/download/install.sh, so cutting a release is the whole
+# job: nothing on the site changes.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+# One run per tag: a re-push of the same tag waits for the first. Not one group for all releases: GitHub keeps
+# only the newest pending run in a group and cancels the others, so a third tag pushed during a release would
+# never publish. "latest" is set by its own job in one shared queue (see the end of this file).
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+
+  publish:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      # Only this job can write, and only to create the release.
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history, so the check below can tell whether the tagged commit is on master.
+          fetch-depth: 0
+
+      # Git allows shell syntax in tag names (v1.0.0-$(...) is a valid ref and matches v*.*.*), and the tag is
+      # written into install.sh inside double quotes, where bash would run it on every machine that installs.
+      # Only the shape the installers accept may be released.
+      - name: Tag is a version
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.]+)?$ ]] || { echo "::error::$GITHUB_REF_NAME is not a version tag"; exit 1; }
+
+      # A release must come from the main line, so a tag pushed on a side branch can't become "latest".
+      - name: Tag is on master
+        run: |
+          git fetch --no-tags origin master
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/master || { echo "::error::$GITHUB_REF_NAME is not on master"; exit 1; }
+
+      # Each attached installer installs its own release: the tag is written into the copy, so a script downloaded
+      # from release N never goes looking for a newer release it was never tested with. LITE_CRM_VERSION still
+      # overrides it. The check after each sed fails the job if the marker line ever changes shape.
+      - name: Pin the installers to this release
+        run: |
+          mkdir -p dist-installers
+          sed "s/^PINNED_VERSION=\"\"\$/PINNED_VERSION=\"$GITHUB_REF_NAME\"/" install.sh > dist-installers/install.sh
+          sed "s/^\\\$PinnedVersion = ''\$/\\\$PinnedVersion = '$GITHUB_REF_NAME'/" install.ps1 > dist-installers/install.ps1
+          grep -qxF "PINNED_VERSION=\"$GITHUB_REF_NAME\"" dist-installers/install.sh
+          grep -qxF "\$PinnedVersion = '$GITHUB_REF_NAME'" dist-installers/install.ps1
+
+      # Every release is created as not-latest, then the latest job picks latest from the releases that exist.
+      # Deciding it here, before publishing, raced: a v1.0.0 run that fetched tags before v1.1.0 was pushed
+      # would still choose latest, and if it published after v1.1.0 it rolled installs back.
+      - name: Publish the release with the installers attached
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=(--verify-tag --generate-notes --title "Lite CRM $GITHUB_REF_NAME" --latest=false)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist-installers/install.sh dist-installers/install.ps1 "${flags[@]}"
+
+  # Latest is the highest stable version among published releases, set after each publish. Its own job in one
+  # queue for every release run, so two runs never read and write latest at the same time (a run that read the
+  # releases, then paused while a newer run set latest, would roll it back). GitHub keeps only the newest
+  # waiting job in a queue and cancels older ones; that is safe here, because the one that runs reads every
+  # release published before it starts.
+  latest:
+    needs: publish
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-latest
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      # Only releases this workflow made exist (each passed the checks above), so a stray tag can't become
+      # latest, and a prerelease (v1.3.0-rc.1) never does. Tagging an old commit (a backport) can't roll installs
+      # back. --paginate reads every release: a capped list, newest-created first, could miss the highest
+      # version behind later backports. `|| true`: before the first stable release, nothing matches.
+      - name: Point latest at the highest stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          highest="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select((.prerelease or .draft) | not) | .tag_name' \
+            | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)"
+          if [[ -n "$highest" ]]; then gh release edit "$highest" --latest; fi

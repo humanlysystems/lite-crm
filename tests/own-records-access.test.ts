@@ -8,7 +8,7 @@ import { json, seedUser, sessionAs, signIn } from "./helpers";
  */
 afterEach(async () => {
   const { env } = await sessionAs("admin");
-  await env.DB.prepare("DELETE FROM settings WHERE key = 'own_records_only'").run();
+  await env.DB.prepare("DELETE FROM settings WHERE key IN ('own_records_only', 'related_records_of_others')").run();
 });
 
 const uniqueEmail = (label: string) => `${label}-${crypto.randomUUID().slice(0, 8)}@own.example`;
@@ -118,5 +118,151 @@ describe("own records only: a lead's related records", () => {
     const asAdmin = await json<{ matchedContact: { id: string } | null; suggestedCompany: { id: string } | null }>(env, admin.cookie, "GET", `/api/leads/${lead.body.lead.id}`);
     expect(asAdmin.body.matchedContact?.id).toBe(contact.body.contact.id);
     expect(asAdmin.body.suggestedCompany?.id).toBe(company.id);
+  });
+});
+
+describe("own records only: other reps' records on a rep's own pages", () => {
+  /** The rep's company, with one contact of theirs, one of the other rep's, and an activity by each person. */
+  async function companyWithMixedOwners() {
+    const setup = await twoRepsWithOwnRecordsOnly();
+    const { env, admin, otherRep, rep } = setup;
+    const company = (await json<{ company: { id: string } }>(env, admin.cookie, "POST", "/api/companies", { name: "Mixed Co", ownerId: rep.id })).body.company;
+    for (const [firstName, ownerId] of [["Mine", rep.id], ["Theirs", otherRep.id]] as const) {
+      expect((await json(env, admin.cookie, "POST", "/api/contacts", { firstName, companyId: company.id, ownerId })).status).toBe(201);
+    }
+    // Written directly: the other rep can't reach this company through the API, which is the point.
+    const now = new Date().toISOString();
+    await env.DB.prepare(
+      "INSERT INTO activities (id, type, subject, body, owner_id, company_id, created_at, updated_at, created_by) VALUES (?, 'note', 'theirs', '', ?, ?, ?, ?, ?)",
+    )
+      .bind(crypto.randomUUID(), otherRep.id, company.id, now, now, otherRep.id)
+      .run();
+    // A note the other rep wrote before the company was reassigned: notes have no owner, only an author.
+    await env.DB.prepare(
+      "INSERT INTO activities (id, type, subject, body, owner_id, company_id, created_at, updated_at, created_by) VALUES (?, 'note', 'their note', '', NULL, ?, ?, ?, ?)",
+    )
+      .bind(crypto.randomUUID(), company.id, now, now, otherRep.id)
+      .run();
+    expect((await json(env, admin.cookie, "POST", "/api/activities", { type: "note", body: "from the admin", companyId: company.id })).status).toBe(201);
+    return { ...setup, company };
+  }
+
+  type CompanyDetail = { contacts: { firstName: string; canOpen: boolean }[]; timeline: { kind: string; subject?: string; body?: string }[] };
+  const notes = (d: CompanyDetail) => d.timeline.filter((e) => e.kind === "activity").map((e) => e.subject || e.body);
+
+  it("hides them by default, keeping an Admin's note", async () => {
+    const { env, rep, company } = await companyWithMixedOwners();
+    const page = (await json<CompanyDetail>(env, rep.cookie, "GET", `/api/companies/${company.id}`)).body;
+    expect(page.contacts.map((p) => p.firstName)).toEqual(["Mine"]);
+    expect(notes(page)).toEqual(["from the admin"]);
+  });
+
+  it("lists them, not openable, when the Admin sets them to visible", async () => {
+    const { env, admin, rep, company } = await companyWithMixedOwners();
+    const saved = await json<{ relatedRecordsOfOthers: string }>(env, admin.cookie, "PUT", "/api/settings/general", { relatedRecordsOfOthers: "visible" });
+    expect(saved.body.relatedRecordsOfOthers).toBe("visible");
+    const page = (await json<CompanyDetail>(env, rep.cookie, "GET", `/api/companies/${company.id}`)).body;
+    expect(page.contacts.map((p) => [p.firstName, p.canOpen]).sort()).toEqual([
+      ["Mine", true],
+      ["Theirs", false],
+    ]);
+    expect(notes(page).sort()).toEqual(["from the admin", "their note", "theirs"]);
+  });
+});
+
+describe("own records only: a rep's contact linked to another rep's company", () => {
+  it("doesn't name the company while hidden, and saving the contact keeps the link", async () => {
+    const { env, admin, otherRep, rep } = await twoRepsWithOwnRecordsOnly();
+    const theirCompany = (await json<{ company: { id: string } }>(env, admin.cookie, "POST", "/api/companies", { name: "Their Secret Co", ownerId: otherRep.id })).body.company;
+    const contact = (await json<{ contact: { id: string } }>(env, admin.cookie, "POST", "/api/contacts", { firstName: "Mo", companyId: theirCompany.id, ownerId: rep.id })).body.contact;
+
+    type ContactOut = { company: { name: string } | null; companyHidden: boolean; version: number };
+    const detail = await json<{ contact: ContactOut }>(env, rep.cookie, "GET", `/api/contacts/${contact.id}`);
+    expect(detail.body.contact).toMatchObject({ company: null, companyHidden: true });
+    const list = await json<{ contacts: (ContactOut & { id: string })[] }>(env, rep.cookie, "GET", "/api/contacts");
+    expect(list.body.contacts.find((p) => p.id === contact.id)).toMatchObject({ company: null, companyHidden: true });
+
+    // The form leaves companyId out for a hidden company; the edit goes through and the link stays.
+    const saved = await json<{ contact: ContactOut }>(env, rep.cookie, "PATCH", `/api/contacts/${contact.id}`, { title: "CTO", version: detail.body.contact.version });
+    expect(saved.status).toBe(200);
+    expect(saved.body.contact).toMatchObject({ company: null, companyHidden: true });
+    const row = await env.DB.prepare("SELECT company_id FROM contacts WHERE id = ?").bind(contact.id).first<{ company_id: string }>();
+    expect(row?.company_id).toBe(theirCompany.id);
+  });
+});
+
+describe("own records only: a rep's deal", () => {
+  it("hides another rep's contacts and notes on it, and their tasks can't be ticked even when shown", async () => {
+    const { env, admin, otherRep, rep } = await twoRepsWithOwnRecordsOnly();
+    const deal = (await json<{ deal: { id: string } }>(env, admin.cookie, "POST", "/api/deals", { name: "Shared history", ownerId: rep.id })).body.deal;
+    const theirContact = (await json<{ contact: { id: string } }>(env, admin.cookie, "POST", "/api/contacts", { firstName: "Theirs", ownerId: otherRep.id })).body.contact;
+    expect((await json(env, admin.cookie, "PUT", `/api/deals/${deal.id}/contacts/${theirContact.id}`, { role: "champion" })).status).toBe(200);
+    const now = new Date().toISOString();
+    const taskId = crypto.randomUUID();
+    await env.DB.prepare(
+      "INSERT INTO activities (id, type, subject, body, owner_id, deal_id, created_at, updated_at, created_by) VALUES (?, 'task', 'their task', '', ?, ?, ?, ?, ?)",
+    )
+      .bind(taskId, otherRep.id, deal.id, now, now, otherRep.id)
+      .run();
+
+    type DealDetail = { contacts: { id: string; canOpen: boolean }[]; timeline: { kind: string; subject?: string }[] };
+    const hidden = (await json<DealDetail>(env, rep.cookie, "GET", `/api/deals/${deal.id}`)).body;
+    expect(hidden.contacts).toEqual([]);
+    expect(hidden.timeline.filter((e) => e.kind === "activity")).toEqual([]);
+
+    await json(env, admin.cookie, "PUT", "/api/settings/general", { relatedRecordsOfOthers: "visible" });
+    const shown = (await json<DealDetail>(env, rep.cookie, "GET", `/api/deals/${deal.id}`)).body;
+    expect(shown.contacts).toEqual([expect.objectContaining({ id: theirContact.id, canOpen: false })]);
+    expect(shown.timeline.some((e) => e.subject === "their task")).toBe(true);
+    expect((await json(env, rep.cookie, "PATCH", `/api/activities/${taskId}`, { done: true })).status).toBe(404);
+  });
+});
+
+describe("own records only: a rep's deal linked to another rep's company and contact", () => {
+  it("doesn't name them while hidden, and saving the deal keeps the links in either mode", async () => {
+    const { env, admin, otherRep, rep } = await twoRepsWithOwnRecordsOnly();
+    const theirCompany = (await json<{ company: { id: string } }>(env, admin.cookie, "POST", "/api/companies", { name: "Their Secret Co", ownerId: otherRep.id })).body.company;
+    const theirContact = (await json<{ contact: { id: string } }>(env, admin.cookie, "POST", "/api/contacts", { firstName: "Secret", companyId: theirCompany.id, ownerId: otherRep.id })).body
+      .contact;
+    const created = await json<{ deal: { id: string } }>(env, admin.cookie, "POST", "/api/deals", {
+      name: "Linked across",
+      ownerId: rep.id,
+      companyId: theirCompany.id,
+      primaryContactId: theirContact.id,
+    });
+    expect(created.status).toBe(201);
+    const dealId = created.body.deal.id;
+
+    type DealOut = { id: string; company: { name: string } | null; companyHidden: boolean; primaryContact: { name: string } | null; primaryContactHidden: boolean; version: number };
+    const hiddenShape = { company: null, companyHidden: true, primaryContact: null, primaryContactHidden: true };
+    const detail = await json<{ deal: DealOut }>(env, rep.cookie, "GET", `/api/deals/${dealId}`);
+    expect(detail.body.deal).toMatchObject(hiddenShape);
+    const list = await json<{ deals: DealOut[] }>(env, rep.cookie, "GET", "/api/deals");
+    expect(list.body.deals.find((d) => d.id === dealId)).toMatchObject(hiddenShape);
+    const board = await json<{ deals: DealOut[] }>(env, rep.cookie, "GET", "/api/deals/board");
+    expect(board.body.deals.find((d) => d.id === dealId)).toMatchObject(hiddenShape);
+
+    // The form leaves hidden links out; the edit goes through and the links stay.
+    const saved = await json<{ deal: DealOut }>(env, rep.cookie, "PATCH", `/api/deals/${dealId}`, { nextStep: "Call", version: detail.body.deal.version });
+    expect(saved.status).toBe(200);
+    expect(saved.body.deal).toMatchObject(hiddenShape);
+
+    // Hidden: sending the linked company's id answers like any other hidden id, so it can't confirm a guess.
+    const guess = await json(env, rep.cookie, "PATCH", `/api/deals/${dealId}`, { companyId: theirCompany.id, version: saved.body.deal.version });
+    expect(guess.status).toBe(404);
+
+    // Visible: named, and sending the same links back (as the form does when unchanged) is not a new choice.
+    await json(env, admin.cookie, "PUT", "/api/settings/general", { relatedRecordsOfOthers: "visible" });
+    const shown = await json<{ deal: DealOut }>(env, rep.cookie, "GET", `/api/deals/${dealId}`);
+    expect(shown.body.deal).toMatchObject({ company: { name: "Their Secret Co" }, primaryContact: { name: "Secret" } });
+    const resent = await json(env, rep.cookie, "PATCH", `/api/deals/${dealId}`, {
+      nextStep: "Call again",
+      companyId: theirCompany.id,
+      primaryContactId: theirContact.id,
+      version: shown.body.deal.version,
+    });
+    expect(resent.status).toBe(200);
+    const row = await env.DB.prepare("SELECT company_id, primary_contact_id FROM deals WHERE id = ?").bind(dealId).first<{ company_id: string; primary_contact_id: string }>();
+    expect(row).toEqual({ company_id: theirCompany.id, primary_contact_id: theirContact.id });
   });
 });

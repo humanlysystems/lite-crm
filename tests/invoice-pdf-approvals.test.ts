@@ -174,6 +174,8 @@ describe("approval before delivery", () => {
     const saved = await json(admin.env, admin.cookie, "PUT", "/api/billing/approval", { mode: "all", thresholds: {}, steps: [[first.user.id], [second.user.id]] });
     expect(saved.status).toBe(200);
     expect((await json<Err>(admin.env, admin.cookie, "PUT", "/api/billing/approval", { mode: "all", steps: [[user.id]] })).body.error.code).toBe("not_an_approver");
+    // Accounts write invoices, so they can't switch off the approval that checks them.
+    expect((await json(second.env, second.cookie, "PUT", "/api/billing/approval", { mode: "off", thresholds: {}, steps: [] })).status).toBe(403);
 
     const { dealId } = await wonDeal(env, user.id);
     const inv = await newInvoice(env, cookie, dealId);

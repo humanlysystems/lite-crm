@@ -3,6 +3,7 @@ import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { DAY } from "../lib/time";
 import { type OwnerColumns, notFound, ownerJson } from "./common";
+import { canSee } from "./visibility";
 import { assertEnabledCurrency } from "./currencies";
 import { MAX_MINOR } from "./money";
 import { type Guard, guardedAuditStatement } from "./versioned-write";
@@ -12,9 +13,11 @@ export interface DealRow extends OwnerColumns {
   name: string;
   company_id: string | null;
   company_name: string | null;
+  company_owner_id: string | null;
   primary_contact_id: string | null;
   primary_first: string | null;
   primary_last: string | null;
+  primary_owner_id: string | null;
   stage_id: string;
   stage_name: string;
   stage_probability: number;
@@ -40,7 +43,8 @@ export interface DealRow extends OwnerColumns {
 }
 
 const DEAL_COLUMNS = `d.*, o.name AS owner_name, o.email AS owner_email,
-  co.name AS company_name, p.first_name AS primary_first, p.last_name AS primary_last,
+  co.name AS company_name, co.owner_id AS company_owner_id,
+  p.first_name AS primary_first, p.last_name AS primary_last, p.owner_id AS primary_owner_id,
   s.name AS stage_name, s.probability AS stage_probability, r.label AS close_reason_label`;
 
 const DEAL_FROM = `FROM deals d
@@ -60,14 +64,24 @@ export const BOARD_SELECT = `SELECT ${DEAL_COLUMNS},
     ORDER BY a.due_at IS NULL, a.due_at, a.created_at LIMIT 1) AS next_task_due
   ${DEAL_FROM}`;
 
-export function dealJson(row: DealRow) {
+/**
+ * `related` is relatedScope() of the reader (null: no limit, as for webhooks). An Admin can link a rep's deal to
+ * another rep's company or contact; with other reps' records hidden, those aren't named, and companyHidden /
+ * primaryContactHidden tell the deal form to leave the links alone rather than send them back as "none".
+ */
+export function dealJson(row: DealRow, related: string | null = null) {
+  const companyHidden = row.company_id !== null && !canSee(related, row.company_owner_id);
+  const primaryContactHidden = row.primary_contact_id !== null && !canSee(related, row.primary_owner_id);
   return {
     id: row.id,
     name: row.name,
-    company: row.company_id ? { id: row.company_id, name: row.company_name ?? "" } : null,
-    primaryContact: row.primary_contact_id
-      ? { id: row.primary_contact_id, name: `${row.primary_first ?? ""} ${row.primary_last ?? ""}`.trim() }
-      : null,
+    company: row.company_id && !companyHidden ? { id: row.company_id, name: row.company_name ?? "" } : null,
+    companyHidden,
+    primaryContact:
+      row.primary_contact_id && !primaryContactHidden
+        ? { id: row.primary_contact_id, name: `${row.primary_first ?? ""} ${row.primary_last ?? ""}`.trim() }
+        : null,
+    primaryContactHidden,
     owner: ownerJson(row),
     stage: { id: row.stage_id, name: row.stage_name, probability: row.stage_probability },
     stageEnteredAt: row.stage_entered_at,

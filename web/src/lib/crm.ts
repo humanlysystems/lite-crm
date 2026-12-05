@@ -64,6 +64,8 @@ export interface Contact {
   title: string;
   linkedinUrl: string;
   company: { id: string; name: string } | null;
+  /** Linked to a company this reader may not see (another rep's): `company` is null but the link is kept. */
+  companyHidden: boolean;
   owner: Owner | null;
   version: number;
   createdAt: string;

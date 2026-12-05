@@ -1,7 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import { freshIpHeader, seedUser, setCompanyName, signInLink, sql } from "./support";
 
-async function signInAs(page: Page, role: "admin" | "sales" | "accounts", name: string) {
+async function signInAs(page: Page, role: "admin" | "manager" | "sales" | "accounts", name: string) {
   const user = seedUser(role, name);
   await page.setExtraHTTPHeaders(freshIpHeader());
   await page.goto(signInLink(user.id));
@@ -141,8 +141,9 @@ test("a won deal becomes an invoice: edit the draft, send it, share the link, ma
 });
 
 test("an invoice waits for approval, and gets its number when the approver approves it", async ({ page }) => {
-  // The approver holds Accounts plus the Can approve invoices permission, and turns approval on.
-  const approver = await signInAs(page, "accounts", "Ada Approver");
+  // The approver is a Manager with the Can approve invoices permission, and turns approval on (Accounts can't:
+  // they write invoices, so they don't set the rule that checks them).
+  const approver = await signInAs(page, "manager", "Ada Approver");
   sql(`UPDATE users SET can_approve_invoices = 1 WHERE id = '${approver.id}'`);
   await page.goto("/settings/approval");
   await page.getByLabel("Every invoice and credit note").check();

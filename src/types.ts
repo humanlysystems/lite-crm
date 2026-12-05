@@ -16,6 +16,8 @@ export interface AppEnv {
     sessionHash: string;
     // ISO time the current session was created (the sign-in moment). Set by requireUser.
     sessionCreatedAt: string;
+    // Set by requireUser: the passkey policy covers this person and they have none yet.
+    mustAddPasskey: boolean;
     // Set lazily by ownerScope (src/crm/visibility.ts): undefined until first read this request.
     ownerScope: string | null | undefined;
   };

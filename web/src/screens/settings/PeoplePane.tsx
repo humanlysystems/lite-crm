@@ -52,6 +52,7 @@ export function PeoplePane({ me }: { me: Me }) {
   const [invite, setInvite] = useState({ email: "", name: "", role: "sales" as Role });
   const [deactivating, setDeactivating] = useState<Person | null>(null);
   const [granting, setGranting] = useState<Person | null>(null);
+  const [resetting, setResetting] = useState<Person | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -129,6 +130,11 @@ export function PeoplePane({ me }: { me: Me }) {
             <button className="btn quiet" type="button" aria-label={`Permissions for ${label(p)}`} onClick={() => setGranting(p)}>
               {permissionNote(p)}
             </button>
+            {p.active && p.passkeys > 0 ? (
+              <button className="btn quiet" type="button" onClick={() => setResetting(p)}>
+                Reset passkeys
+              </button>
+            ) : null}
             {p.active ? (
               <button className="btn quiet" type="button" onClick={() => setDeactivating(p)}>
                 Deactivate
@@ -230,6 +236,30 @@ export function PeoplePane({ me }: { me: Me }) {
             }}
           >
             Deactivate {deactivating ? label(deactivating) : ""}
+          </button>
+        </div>
+      </Sheet>
+
+      <Sheet
+        open={resetting !== null}
+        title={`Reset passkeys for ${resetting ? label(resetting) : ""}?`}
+        sub="For a lost or replaced device. All their passkeys are removed and they're signed out everywhere. They sign in once with an emailed link and add a new passkey. They're emailed about it."
+        onClose={() => setResetting(null)}
+      >
+        <div className="dlg-actions">
+          <button className="btn" type="button" onClick={() => setResetting(null)}>
+            Cancel
+          </button>
+          <button
+            className="btn danger"
+            type="button"
+            onClick={() => {
+              const target = resetting!;
+              setResetting(null);
+              void run(() => api("POST", `/api/users/${target.id}/reset-passkeys`));
+            }}
+          >
+            Reset passkeys
           </button>
         </div>
       </Sheet>

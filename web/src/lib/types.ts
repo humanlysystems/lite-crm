@@ -28,4 +28,6 @@ export interface Me {
   notifyEmail: boolean;
   /** Granted by an Admin on top of the role (design §4). */
   permissions: { approveInvoices: boolean; approveDocuments: boolean; applySeal: boolean };
+  /** The organisation requires a passkey for this person and they have none yet: only adding one is allowed. */
+  mustAddPasskey: boolean;
 }

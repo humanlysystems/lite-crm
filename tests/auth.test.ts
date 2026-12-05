@@ -89,12 +89,50 @@ describe("sessions", () => {
     expect((await call(env, "GET", "/api/me")).status).toBe(401);
   });
 
-  it("an idle session older than 7 days is rejected", async () => {
+  it("a session ends after 15 minutes without use", async () => {
     const { env, sent } = testEnv();
-    const { email } = await seedUser(env);
+    const { id, email } = await seedUser(env);
     const cookie = await signIn(env, sent, email);
-    await env.DB.prepare("UPDATE sessions SET last_seen_at = '2000-01-01T00:00:00.000Z'").run();
+    const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+    await env.DB.prepare("UPDATE sessions SET last_seen_at = ? WHERE user_id = ?").bind(minutesAgo(14), id).run();
+    expect((await call(env, "GET", "/api/me", { cookie })).status).toBe(200);
+    // That request counted as use; now leave it idle past the limit.
+    await env.DB.prepare("UPDATE sessions SET last_seen_at = ? WHERE user_id = ?").bind(minutesAgo(16), id).run();
     expect((await call(env, "GET", "/api/me", { cookie })).status).toBe(401);
+  });
+
+  it("a session ends 24 hours after sign-in however busy it is", async () => {
+    const { env, sent } = testEnv();
+    const { id, email } = await seedUser(env);
+    const cookie = await signIn(env, sent, email);
+    const row = await env.DB.prepare("SELECT created_at, expires_at FROM sessions WHERE user_id = ?").bind(id).first<{ created_at: string; expires_at: string }>();
+    expect(Date.parse(row!.expires_at) - Date.parse(row!.created_at)).toBe(24 * 60 * 60_000);
+    await env.DB.prepare("UPDATE sessions SET expires_at = ? WHERE user_id = ?").bind(new Date(Date.now() - 1000).toISOString(), id).run();
+    expect((await call(env, "GET", "/api/me", { cookie })).status).toBe(401);
+  });
+
+  it("a session made under the old 30-day limit still ends 24 hours after sign-in", async () => {
+    const { env, sent } = testEnv();
+    const { id, email } = await seedUser(env);
+    const cookie = await signIn(env, sent, email);
+    const daysAgo = (d: number) => new Date(Date.now() + d * 86_400_000).toISOString();
+    await env.DB.prepare("UPDATE sessions SET created_at = ?, expires_at = ? WHERE user_id = ?").bind(daysAgo(-2), daysAgo(28), id).run();
+    expect((await call(env, "GET", "/api/me", { cookie })).status).toBe(401);
+  });
+
+  it("the idle probe says whether a session is live without renewing it", async () => {
+    const { env, sent } = testEnv();
+    const { id, email } = await seedUser(env);
+    const cookie = await signIn(env, sent, email);
+    const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+    const seen = minutesAgo(10);
+    await env.DB.prepare("UPDATE sessions SET last_seen_at = ? WHERE user_id = ?").bind(seen, id).run();
+    expect((await call(env, "GET", "/api/auth/session", { cookie })).status).toBe(204);
+    const row = await env.DB.prepare("SELECT last_seen_at FROM sessions WHERE user_id = ?").bind(id).first<{ last_seen_at: string }>();
+    expect(row!.last_seen_at).toBe(seen);
+    await env.DB.prepare("UPDATE sessions SET last_seen_at = ? WHERE user_id = ?").bind(minutesAgo(16), id).run();
+    expect((await call(env, "GET", "/api/auth/session", { cookie })).status).toBe(401);
+    expect((await call(env, "GET", "/api/auth/session")).status).toBe(401);
   });
 
   it("logout ends this session only", async () => {

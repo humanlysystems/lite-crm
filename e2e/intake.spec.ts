@@ -124,8 +124,8 @@ test("an API key is shown once and can be revoked", async ({ page, request }) =>
 
 test("an old session is asked to sign in again before making an API key", async ({ page }) => {
   const admin = await signInAsAdmin(page);
-  // Older than the 15-minute fresh-sign-in window; the session itself is still alive.
-  sql(`UPDATE sessions SET created_at = '2000-01-01T00:00:00.000Z' WHERE user_id = '${admin.id}'`);
+  // An hour old: past the 15-minute fresh-sign-in window, inside the 24-hour session limit, so still alive.
+  sql(`UPDATE sessions SET created_at = '${new Date(Date.now() - 60 * 60_000).toISOString()}' WHERE user_id = '${admin.id}'`);
   await page.goto("/settings/api-keys");
   await page.getByRole("button", { name: "New key" }).click();
   const sheet = page.getByRole("dialog", { name: "New API key" });

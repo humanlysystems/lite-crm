@@ -8,7 +8,7 @@ import { LEAD_SELECT, type LeadRow, OPEN_STATUS_SQL, createLead, leadJson, sugge
 import { normaliseEmail } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
-import { canSee, guardRecord, ownerScope, scopeFilter } from "../crm/visibility";
+import { canSee, guardRecord, ownerScope, relatedScope, scopeFilter } from "../crm/visibility";
 import { type ColumnValues, changeDetail, changedFields, versionedUpdate } from "../crm/versioned-write";
 import { dealEventData, emitSafely, leadEventData } from "../events";
 import { announceNewLead } from "../intake/pipeline";
@@ -115,7 +115,7 @@ export const leadRoutes = new Hono<AppEnv>()
   .get("/:id", async (c) => {
     const id = c.req.param("id");
     const row = await loadLead(c.env.DB, id);
-    const scope = await ownerScope(c);
+    const [scope, related] = [await ownerScope(c), await relatedScope(c)];
     const found = row.matched_contact_id
       ? await c.env.DB.prepare(
           `SELECT p.id, p.first_name, p.last_name, p.owner_id, co.name AS company_name, co.owner_id AS company_owner_id
@@ -125,17 +125,20 @@ export const leadRoutes = new Hono<AppEnv>()
           .first<{ id: string; first_name: string; last_name: string; owner_id: string | null; company_name: string | null; company_owner_id: string | null }>()
       : null;
     // Under "own records only" a rep's own lead can match another rep's contact (same email). The match is
-    // shown only when the rep could open that contact, and its company name only when they could open the company.
-    const matchedContact = found && canSee(scope, found.owner_id) ? found : null;
+    // shown only when the Admin set other reps' records to visible or the rep could open that contact; the same
+    // goes for its company name. canOpen tells the page whether to link it.
+    const matchedContact = found && canSee(related, found.owner_id) ? found : null;
     return c.json({
       lead: { ...leadJson(row), matchedContactId: matchedContact ? row.matched_contact_id : null },
       matchedContact: matchedContact && {
         id: matchedContact.id,
         name: `${matchedContact.first_name} ${matchedContact.last_name}`.trim(),
-        companyName: canSee(scope, matchedContact.company_owner_id) ? matchedContact.company_name : null,
+        companyName: canSee(related, matchedContact.company_owner_id) ? matchedContact.company_name : null,
+        canOpen: canSee(scope, matchedContact.owner_id),
       },
+      // The suggestion feeds conversion, which may only attach a company the rep can open: always the strict scope.
       suggestedCompany: await suggestedCompanyFor(c.env.DB, row.email, scope),
-      timeline: await loadTimeline(c.env.DB, "lead", id),
+      timeline: await loadTimeline(c.env.DB, "lead", id, related),
     });
   })
 

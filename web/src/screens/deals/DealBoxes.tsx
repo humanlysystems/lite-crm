@@ -255,9 +255,13 @@ export function PeopleBox({ dealId, people, canWrite, onChanged }: { dealId: str
                 {initials(p.name, p.email ?? "")}
               </span>
               <div style={{ minWidth: 0 }}>
-                <Link to={`/contacts/${p.id}`} style={{ color: "inherit", textDecoration: "none" }}>
-                  {p.name}
-                </Link>
+                {p.canOpen ? (
+                  <Link to={`/contacts/${p.id}`} style={{ color: "inherit", textDecoration: "none" }}>
+                    {p.name}
+                  </Link>
+                ) : (
+                  <span>{p.name}</span>
+                )}
                 <div className="faint" style={{ fontSize: ".75rem" }}>
                   {p.primary ? "Primary contact" : p.title}
                 </div>

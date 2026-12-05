@@ -1,6 +1,7 @@
 import type { MiddlewareHandler } from "hono";
 import { AppError } from "../lib/errors";
 import type { AppEnv, Role } from "../types";
+import { PASSKEY_REQUIRED_CODE, allowedWhileEnrolling } from "./passkey-policy";
 import { readSession, readSessionCookie } from "./sessions";
 
 export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
@@ -10,6 +11,10 @@ export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   c.set("user", session.user);
   c.set("sessionHash", session.hash);
   c.set("sessionCreatedAt", session.createdAt);
+  c.set("mustAddPasskey", session.mustAddPasskey);
+  if (session.mustAddPasskey && !allowedWhileEnrolling(c.req.method, c.req.path)) {
+    throw new AppError(403, PASSKEY_REQUIRED_CODE, "Add a passkey to continue.");
+  }
   await next();
 };
 

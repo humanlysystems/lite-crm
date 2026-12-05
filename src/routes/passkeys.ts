@@ -9,6 +9,7 @@ import { type Context, Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
 import { consumeChallenge, storeChallenge } from "../auth/challenges";
+import { getPasskeyPolicy, passkeyCount, passkeyRequiredFor } from "../auth/passkey-policy";
 import { requireRecentSignIn } from "../auth/recent-sign-in";
 import { requireUser } from "../auth/require-user";
 import { createSession, setSessionCookie } from "../auth/sessions";
@@ -17,6 +18,7 @@ import { findActiveUserByEmail, findActiveUserById } from "../auth/users-repo";
 import { type PasskeyChange, sendPasskeyChangeEmail } from "../email/passkey-change-email";
 import { base64url, hmacWithAuthSecret, requireAuthSecret } from "../lib/crypto";
 import { AppError } from "../lib/errors";
+import { newId } from "../lib/ids";
 import { clientIp, enforceLimit } from "../lib/rate-limit";
 import { nowIso } from "../lib/time";
 import { parseJson } from "../lib/validate";
@@ -200,13 +202,32 @@ export const passkeyManageRoutes = new Hono<AppEnv>()
   .delete("/:id", async (c) => {
     const user = c.get("user");
     const id = c.req.param("id");
+    // Under the passkey requirement the last passkey stays: without one, the account would drop back to emailed
+    // links. Losing a device is handled by an Admin's reset instead (users.ts). The "another one is left" check
+    // sits inside the DELETE itself, so two removals at the same moment can't both see two passkeys and take both.
+    const keepLast = passkeyRequiredFor(await getPasskeyPolicy(c.env.DB), user.role) ? 1 : 0;
     const [del] = await c.env.DB.batch<{ name: string }>([
       // RETURNING name: the notice email says which passkey went.
-      c.env.DB.prepare("DELETE FROM passkeys WHERE id = ? AND user_id = ? RETURNING name").bind(id, user.id),
-      auditStatement(c.env.DB, { actorId: user.id, action: "passkey.removed", objectType: "passkey", objectId: id }),
+      c.env.DB.prepare(
+        `DELETE FROM passkeys WHERE id = ?1 AND user_id = ?2
+           AND (?3 = 0 OR (SELECT COUNT(*) FROM passkeys WHERE user_id = ?2) > 1)
+         RETURNING name`,
+      ).bind(id, user.id, keepLast),
+      // Written unless the passkey is still there: a removal the keep-last rule refused isn't logged as done.
+      // (An id that never existed is still logged, as before: it records the attempt.)
+      c.env.DB.prepare(
+        `INSERT INTO audit_log (id, at, actor_id, action, object_type, object_id, detail)
+         SELECT ?1, ?2, ?3, 'passkey.removed', 'passkey', ?4, '{}' WHERE NOT EXISTS (SELECT 1 FROM passkeys WHERE id = ?4 AND user_id = ?3)`,
+      ).bind(newId(), nowIso(), user.id, id),
     ]);
     const removedPasskey = del!.results[0];
-    if (!removedPasskey) throw new AppError(404, "not_found", "Not found.");
+    if (!removedPasskey) {
+      // Nothing removed: either no such passkey, or it is the last one the requirement keeps.
+      if (keepLast && (await passkeyCount(c.env.DB, user.id)) > 0) {
+        throw new AppError(409, "last_passkey", "Your account needs a passkey. Add another one before removing this one.");
+      }
+      throw new AppError(404, "not_found", "Not found.");
+    }
     notifyPasskeyChangeInBackground(c, user, "removed", removedPasskey.name);
     return c.json({ ok: true });
   });

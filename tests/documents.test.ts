@@ -55,8 +55,10 @@ async function person(s: Session, role: "admin" | "sales" | "accounts" | "viewer
   return { ...user, cookie: await signIn(s.env, s.sent, user.email) };
 }
 
-async function template(s: Session, cookie: string, body: string, extra: Record<string, unknown> = {}) {
-  const res = await json<{ template: Template }>(s.env, cookie, "POST", "/api/doc-templates", { name: `NDA ${crypto.randomUUID().slice(0, 6)}`, typeLabel: "NDA", body, ...extra });
+/** Made by a Manager: Sales, who make most documents, don't edit templates (they carry the approval route). */
+async function template(s: Session, body: string, extra: Record<string, unknown> = {}) {
+  const manager = await person(s, "manager");
+  const res = await json<{ template: Template }>(s.env, manager.cookie, "POST", "/api/doc-templates", { name: `NDA ${crypto.randomUUID().slice(0, 6)}`, typeLabel: "NDA", body, ...extra });
   expect(res.status).toBe(201);
   return res.body.template;
 }
@@ -107,9 +109,9 @@ const NDA = "Between {{company.legal_name}} and {{client.company}} ({{client.add
 
 describe("document templates", () => {
   it("versions the text: a document keeps the version it was made from", async () => {
-    const s = await sessionAs("sales");
+    const s = await sessionAs("manager");
     const { dealId } = await openDeal(s.env, s.user.id);
-    const t = await template(s, s.cookie, "Version one for {{client.company}}.");
+    const t = await template(s, "Version one for {{client.company}}.");
     const first = await newDoc(s, s.cookie, t.id, dealId);
     const updated = await json<{ template: Template }>(s.env, s.cookie, "PUT", `/api/doc-templates/${t.id}`, { version: 1, name: "NDA", body: "Version two." });
     expect(updated.body.template.version).toBe(2);
@@ -124,10 +126,12 @@ describe("document templates", () => {
     expect(rows.results.map((r) => r.version)).toEqual([1, 2]);
   });
 
-  it("role matrix: Accounts and Viewer don't edit templates; Viewer can't make documents but reads them", async () => {
+  it("role matrix: Sales, Accounts and Viewer don't edit templates; Viewer can't make documents but reads them", async () => {
     const s = await sessionAs("sales");
     const { dealId } = await openDeal(s.env, s.user.id);
-    const t = await template(s, s.cookie, "Hello.");
+    const t = await template(s, "Hello.");
+    expect((await json(s.env, s.cookie, "POST", "/api/doc-templates", { name: "X", body: "x" })).status).toBe(403);
+    expect((await json(s.env, s.cookie, "PUT", `/api/doc-templates/${t.id}`, { version: 1, name: "X", body: "x" })).status).toBe(403);
     const accounts = await person(s, "accounts");
     const viewer = await person(s, "viewer");
     expect((await json(s.env, accounts.cookie, "POST", "/api/doc-templates", { name: "X", body: "x" })).status).toBe(403);
@@ -150,7 +154,7 @@ describe("drafts and merge fields", () => {
   it("fills fields from the record, lists what's left, and blocks Send until it's filled", async () => {
     const s = await sessionAs("sales");
     const { dealId, tag } = await openDeal(s.env, s.user.id);
-    const t = await template(s, s.cookie, `${NDA} Pilot {{poc.start}}.`);
+    const t = await template(s, `${NDA} Pilot {{poc.start}}.`);
     let doc = await newDoc(s, s.cookie, t.id, dealId);
     expect(doc.body).toContain(`Globex ${tag}`);
     expect(doc.body).toContain("Hank Scorpio");
@@ -172,7 +176,7 @@ describe("drafts and merge fields", () => {
   it("needs a signer with an email, and named approvers must be able to approve", async () => {
     const s = await sessionAs("sales");
     const { dealId } = await openDeal(s.env, s.user.id);
-    const t = await template(s, s.cookie, "Plain text.");
+    const t = await template(s, "Plain text.");
     const notApprover = await person(s, "sales");
     let doc = await newDoc(s, s.cookie, t.id, dealId);
     doc = await saveDraft(s, s.cookie, doc, { route: [{ role: "copy", step: 1, userId: null, email: "a@b.example", name: "A" }] });
@@ -195,7 +199,7 @@ async function sentNda(s: Session, options: Record<string, unknown> = {}) {
   const { dealId } = await openDeal(s.env, s.user.id);
   const approver = await person(s, "accounts", { approve: true }, "Lee Legal");
   const director = await person(s, "admin", { seal: true }, "Dana Director");
-  const t = await template(s, s.cookie, "Mutual NDA for {{client.company}}.", { options: { remindEveryDays: 3, needsSeal: true, onComplete: {}, ...options } });
+  const t = await template(s, "Mutual NDA for {{client.company}}.", { options: { remindEveryDays: 3, needsSeal: true, onComplete: {}, ...options } });
   let doc = await newDoc(s, s.cookie, t.id, dealId);
   doc = await saveDraft(s, s.cookie, doc, {
     route: [
@@ -299,7 +303,7 @@ describe("the route and the signer", () => {
     const s = await sessionAs("sales");
     htmlDependentBrowser(s);
     const { dealId } = await openDeal(s.env, s.user.id);
-    const t = await template(s, s.cookie, "Two signers at once.");
+    const t = await template(s, "Two signers at once.");
     let doc = await newDoc(s, s.cookie, t.id, dealId);
     doc = await saveDraft(s, s.cookie, doc, {
       route: [
@@ -337,7 +341,7 @@ describe("the route and the signer", () => {
     const s = await sessionAs("sales");
     htmlDependentBrowser(s);
     const { dealId } = await openDeal(s.env, s.user.id);
-    const t = await template(s, s.cookie, "One signer.");
+    const t = await template(s, "One signer.");
     let doc = await newDoc(s, s.cookie, t.id, dealId);
     doc = await saveDraft(s, s.cookie, doc, { route: [{ role: "sign", step: 1, userId: null, email: "c@globex.example", name: "C" }] });
     await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version });
@@ -373,7 +377,7 @@ describe("the route and the signer", () => {
     const s = await sessionAs("sales");
     htmlDependentBrowser(s);
     const { dealId } = await openDeal(s.env, s.user.id);
-    const t = await template(s, s.cookie, "One signer.");
+    const t = await template(s, "One signer.");
     let doc = await newDoc(s, s.cookie, t.id, dealId);
     doc = await saveDraft(s, s.cookie, doc, { route: [{ role: "sign", step: 1, userId: null, email: "d@globex.example", name: "D" }] });
     await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version });
@@ -431,7 +435,7 @@ describe("after completion, reminders and expiry", () => {
     const s = await sessionAs("sales");
     htmlDependentBrowser(s);
     const { dealId } = await openDeal(s.env, s.user.id);
-    const t = await template(s, s.cookie, "SOW.", { options: { remindEveryDays: 0, needsSeal: false, onComplete: { stageId: "stage-negotiation", createTask: true, offerInvoice: true } } });
+    const t = await template(s, "SOW.", { options: { remindEveryDays: 0, needsSeal: false, onComplete: { stageId: "stage-negotiation", createTask: true, offerInvoice: true } } });
     let doc = await newDoc(s, s.cookie, t.id, dealId);
     doc = await saveDraft(s, s.cookie, doc, { route: [{ role: "sign", step: 1, userId: null, email: "hank@globex.example", name: "Hank" }] });
     // Before signing, an open deal can't be invoiced.
@@ -469,5 +473,109 @@ describe("after completion, reminders and expiry", () => {
     const { approver, docId } = await sentNda(s);
     const list = await json<{ documents: { mine: { id: string }[] } }>(s.env, approver.cookie, "GET", "/api/approvals");
     expect(list.body.documents.mine.map((d) => d.id)).toContain(docId);
+  });
+});
+
+describe("a template's approval steps", () => {
+  it("Sales can't send without them; a Manager may change them on one document", async () => {
+    const s = await sessionAs("sales");
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const approver = await person(s, "accounts", { approve: true }, "Lee Legal");
+    const t = await template(s, "Needs approval.", {
+      defaultRoute: [
+        { role: "approve", step: 1, who: `user:${approver.id}` },
+        { role: "sign", step: 2, who: "primary_contact" },
+      ],
+    });
+    const signOnly = [{ role: "sign", step: 1, userId: null, email: "hank@globex.example", name: "Hank Scorpio" }];
+
+    // Sales took the approver out: refused at send.
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    doc = await saveDraft(s, s.cookie, doc, { route: signOnly });
+    const refused = await json<Err>(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version });
+    expect(refused.status).toBe(400);
+    expect(refused.body.error.code).toBe("approval_required");
+
+    // Sales moved the approval after the signer: also refused.
+    doc = await saveDraft(s, s.cookie, doc, {
+      route: [
+        { role: "sign", step: 1, userId: null, email: "hank@globex.example", name: "Hank Scorpio" },
+        { role: "approve", step: 2, userId: approver.id, email: "", name: "" },
+      ],
+    });
+    expect((await json<Err>(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).body.error.code).toBe("approval_required");
+
+    // A Manager sends the same kind of draft without approval.
+    const manager = await person(s, "manager");
+    let theirs = await newDoc(s, manager.cookie, t.id, dealId);
+    theirs = await saveDraft(s, manager.cookie, theirs, { route: signOnly });
+    expect((await json(s.env, manager.cookie, "POST", `/api/documents/${theirs.id}/send`, { version: theirs.version })).status).toBe(200);
+  });
+
+  it("one approver can't stand in for another, and a kept approver can't be moved behind the signer", async () => {
+    const s = await sessionAs("sales");
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const required = await person(s, "accounts", { approve: true }, "Lee Legal");
+    const other = await person(s, "accounts", { approve: true }, "Ola Other");
+    const t = await template(s, "Needs Lee first.", {
+      defaultRoute: [
+        { role: "approve", step: 1, who: `user:${required.id}` },
+        { role: "sign", step: 2, who: "primary_contact" },
+      ],
+    });
+    const hank = { role: "sign", userId: null, email: "hank@globex.example", name: "Hank Scorpio" };
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    // Someone else approves first and Lee only after Hank has signed: Hank would get it before Lee approved.
+    doc = await saveDraft(s, s.cookie, doc, {
+      route: [
+        { role: "approve", step: 1, userId: other.id, email: "", name: "" },
+        { ...hank, step: 2 },
+        { role: "approve", step: 3, userId: required.id, email: "", name: "" },
+      ],
+    });
+    expect((await json<Err>(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).body.error.code).toBe("approval_required");
+  });
+
+  it("accepts a route that meets every step, however the rows are paired", async () => {
+    const s = await sessionAs("sales");
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const ana = await person(s, "accounts", { approve: true }, "Ana Approver");
+    const t = await template(s, "Anyone first, Ana after.", {
+      defaultRoute: [
+        { role: "approve", step: 1, who: "any_approver" },
+        { role: "sign", step: 2, who: "primary_contact" },
+        { role: "approve", step: 3, who: `user:${ana.id}` },
+      ],
+    });
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    // Ana's first row can only be the early "any approver" step; her second meets the named one.
+    doc = await saveDraft(s, s.cookie, doc, {
+      route: [
+        { role: "approve", step: 1, userId: ana.id, email: "", name: "" },
+        { role: "sign", step: 2, userId: null, email: "hank@globex.example", name: "Hank Scorpio" },
+        { role: "approve", step: 3, userId: ana.id, email: "", name: "" },
+      ],
+    });
+    expect((await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).status).toBe(200);
+  });
+
+  it("the record's owner must approve in person when the template says so", async () => {
+    const s = await sessionAs("sales");
+    await s.env.DB.prepare("UPDATE users SET can_approve_documents = 1 WHERE id = ?").bind(s.user.id).run();
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const sender = await person(s, "accounts");
+    const anyone = await person(s, "accounts", { approve: true }, "Ola Other");
+    const t = await template(s, "Owner approves.", {
+      defaultRoute: [
+        { role: "approve", step: 1, who: "record_owner" },
+        { role: "sign", step: 2, who: "primary_contact" },
+      ],
+    });
+    const hank = { role: "sign", step: 2, userId: null, email: "hank@globex.example", name: "Hank Scorpio" };
+    let doc = await newDoc(s, sender.cookie, t.id, dealId);
+    doc = await saveDraft(s, sender.cookie, doc, { route: [{ role: "approve", step: 1, userId: anyone.id, email: "", name: "" }, hank] });
+    expect((await json<Err>(s.env, sender.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).body.error.code).toBe("approval_required");
+    doc = await saveDraft(s, sender.cookie, doc, { route: [{ role: "approve", step: 1, userId: s.user.id, email: "", name: "" }, hank] });
+    expect((await json(s.env, sender.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).status).toBe(200);
   });
 });

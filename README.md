@@ -2,7 +2,7 @@
 
 A small CRM that runs entirely on your own Cloudflare account: Workers, D1, R2, Queues, Email Service and Browser Run. No servers to look after, no third-party SaaS in the path of your customer data.
 
-One organisation per install. Sign-in by emailed link or passkey; only people an Admin invites can get in. Each install has its own `/privacy`, `/terms` and `/security` pages.
+One organisation per install. Sign-in by passkey (required for Admins by default, optionally for everyone) or emailed link; only people an Admin invites can get in. Each install has its own `/privacy`, `/terms` and `/security` pages.
 
 - **Leads** from website forms (embed script), an API, inbound webhooks (generic, Google Ads) and email
 - **Contacts, companies and deals** with activity timelines, tasks and reminders, duplicate checks and search
@@ -32,14 +32,14 @@ Windows (PowerShell):
 irm https://litecrm.org/install.ps1 | iex
 ```
 
-This downloads Lite CRM into `./lite-crm` and deploys it. Along the way it:
+This downloads the newest Lite CRM release into `./lite-crm` and deploys it. Set `LITE_CRM_VERSION=v1.2.0` (PowerShell: `$env:LITE_CRM_VERSION`) to install a particular release instead. Along the way it:
 
 1. Signs you in to Cloudflare (opens the browser) if Wrangler isn't signed in yet, and asks which account if you have more than one.
 2. Asks where Lite CRM should run: on workers.dev, on a subdomain of one of your domains (`crm.acme.example`), or on the domain itself.
 3. Asks which address sign-in email comes from, and turns on Cloudflare Email Sending for that domain.
 4. Asks for the first Admin's email, and the address that takes security reports (shown on the install's `/security` page and `/.well-known/security.txt`).
 5. Creates an invisible Turnstile widget for the address, the D1 database, a private R2 bucket (and turns off its public `r2.dev` URL if someone turned it on) and the job queues; applies the migrations; deploys; sets the secrets.
-6. Emails the first Admin a sign-in link (and shows it in the terminal if the email can't be sent).
+6. Emails the first Admin a sign-in link (and shows it in the terminal if the email can't be sent). Admins must use a passkey by default, so the first sign-in asks them to add one before anything else.
 7. Checks the Cloudflare settings around the CRM: Always Use HTTPS, minimum TLS 1.2, DNSSEC, a DMARC record on the mail domain, and Bot Fight Mode off. It offers to fix each one that is missing and asks first, because each applies to the whole domain. An existing DMARC record is never replaced. Then it runs a smoke test and lists what is left for the dashboard: the WAF managed rules (with an exception for `/hooks/stripe`, `/v1/` and `/f/`) and two-factor sign-in on your Cloudflare login.
 
 The answers are kept in `deploy.production.env` and `.admin-email` (both untracked), so running it again only updates and deploys.
@@ -87,12 +87,30 @@ Everything else (company name, time zone, currencies, stages, close reasons, peo
 
 Messages are kept in the private R2 bucket and parsed in the background; senders are rate limited.
 
-## Updating
+## Signing in
 
-Run the install command again, or from the clone:
+People sign in with a passkey, or with a single-use link emailed to them. Sessions end after 15 minutes without use and 24 hours after sign-in.
+
+In **Settings → General → Signing in**, an Admin chooses who must use a passkey:
+
+- **Require a passkey for Admins** is on for new installs.
+- **Require a passkey for everyone** covers all roles, Admins included.
+
+Someone the requirement covers can't use emailed links once they have a passkey. Someone without one yet (a new invitee) signs in once by link and must add a passkey before they can do anything else. They can't remove their last passkey.
+
+**Lost device:** an Admin opens **Settings → People** and chooses **Reset passkeys** for that person. Their passkeys are removed, they're signed out everywhere and emailed, and they sign in once by link to add a new one. If the only Admin has lost theirs, run this from the install's folder:
 
 ```bash
-git pull
+npm run reset:passkeys -- you@company.example --remote
+```
+
+## Updating
+
+Run the install command again: it moves the copy to the newest release and deploys. From a clone:
+
+```bash
+git fetch --tags
+git checkout v1.2.0                      # the release you want
 ./deploy.sh
 ```
 
@@ -113,6 +131,17 @@ npm run dev                              # builds the web app, then http://local
 While working on the web app, run `npm run web:watch` in a second terminal and reload after each rebuild.
 
 Locally no email is sent: Wrangler writes each one under `.wrangler/tmp/email/` and prints the path. Turnstile uses Cloudflare's always-pass test keys.
+
+## Releasing
+
+Push a version tag from `master`:
+
+```bash
+git tag v1.2.0
+git push origin v1.2.0
+```
+
+The Release workflow runs every check on that commit, then publishes the GitHub release with `install.sh` and `install.ps1` attached. The installers and `litecrm.org/install.sh` follow GitHub's newest release, so nothing else changes.
 
 ## Checks
 

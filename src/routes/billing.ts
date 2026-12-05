@@ -34,6 +34,9 @@ import type { AppEnv } from "../types";
 const ADMIN_ONLY = requireRole("admin");
 const BILLING_MANAGERS = requireRole("admin", "accounts");
 const INVOICE_WRITERS = requireRole("admin", "manager", "sales", "accounts");
+// Who sets when invoices need approval. Not Accounts: they write invoices, and whoever is subject to an
+// approval rule shouldn't be able to switch it off (separation of duties).
+const APPROVAL_SETUP = requireRole("admin", "manager");
 
 const text = (max: number) => z.string().trim().max(max);
 const notFound = () => new AppError(404, "not_found", "Not found.");
@@ -275,7 +278,7 @@ export const billingRoutes = new Hono<AppEnv>()
 
   // --- Approval before delivery and the seal (Plan 9b) -----------------------------------------
   .get("/approval", async (c) => c.json(await getInvoiceApproval(c.env.DB)))
-  .put("/approval", BILLING_MANAGERS, async (c) => {
+  .put("/approval", APPROVAL_SETUP, async (c) => {
     const body = await parseJson(c, ApprovalBody);
     for (const code of Object.keys(body.thresholds)) if (!isCurrencyCode(code)) throw new AppError(400, "bad_currency", `${code} isn't a currency code.`);
     // Every named approver must hold the permission now; otherwise a step could never finish.

@@ -69,8 +69,10 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
       currency,
       expectedClose: expectedClose || null,
       nextStep: nextStep.trim(),
-      companyId: company?.id ?? null,
-      primaryContactId: contact?.id ?? null,
+      // On an edit, a link is sent only when the person changed it: the deal may be linked to another rep's
+      // company or contact that is hidden from them (shown as empty), which must not go back as "none".
+      ...(linkChanged(deal?.company, deal?.companyHidden, company) ? { companyId: company?.id ?? null } : {}),
+      ...(linkChanged(deal?.primaryContact, deal?.primaryContactHidden, contact) ? { primaryContactId: contact?.id ?? null } : {}),
     };
     try {
       const result = deal
@@ -157,4 +159,11 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
       </form>
     </Sheet>
   );
+}
+
+/** Whether the picked link differs from the deal's own. No deal yet (a new one): always send it. */
+function linkChanged(original: { id: string } | null | undefined, hidden: boolean | undefined, picked: { id: string } | null): boolean {
+  if (original === undefined) return true;
+  if (hidden) return picked !== null;
+  return (picked?.id ?? null) !== (original?.id ?? null);
 }

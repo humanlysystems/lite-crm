@@ -17,7 +17,7 @@ import { LeadForm } from "./LeadForm";
 
 interface LeadDetail {
   lead: Lead;
-  matchedContact: { id: string; name: string; companyName: string | null } | null;
+  matchedContact: { id: string; name: string; companyName: string | null; canOpen: boolean } | null;
   suggestedCompany: { id: string; name: string } | null;
   timeline: TimelineEntry[];
 }
@@ -97,7 +97,12 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
         <div className="notice">
           <Icon name="alert" />
           <div>
-            A contact with this email already exists: <Link to={`/contacts/${matchedContact.id}`}>{matchedContact.name || "open contact"}</Link>
+            A contact with this email already exists:{" "}
+            {matchedContact.canOpen ? (
+              <Link to={`/contacts/${matchedContact.id}`}>{matchedContact.name || "open contact"}</Link>
+            ) : (
+              <>{matchedContact.name || "a contact"}, owned by someone else</>
+            )}
             {matchedContact.companyName ? ` at ${matchedContact.companyName}` : ""}.
           </div>
         </div>
@@ -218,7 +223,8 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
         <ConvertSheet
           open={converting}
           lead={lead}
-          matchedContact={matchedContact}
+          // A contact the rep can't open can't be attached on conversion; they convert to a new contact instead.
+          matchedContact={matchedContact?.canOpen ? matchedContact : null}
           suggestedCompany={suggestedCompany}
           onClose={() => setConverting(false)}
         />
