@@ -651,7 +651,6 @@ textarea.doc-body { width: 100%; min-height: 320px; font: inherit; font-size: .8
 }
 .list button.item { width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); font: inherit; color: inherit; cursor: pointer; }
 .list button.item:hover { background: var(--hover); }
-.list .item .grow b, .list .item .grow span { display: block; }
 
 /* Settings panes, as in the approved mock (M:330-358, 405-436) */
 .pane > h3 { margin: 0 0 4px; font-size: 1.25rem; letter-spacing: -.018em; font-weight: 700; }
