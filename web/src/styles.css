@@ -701,6 +701,8 @@ dialog.sheet.wide { width: min(900px, calc(100% - 32px)); }
 .tpl-big { max-height: 70vh; overflow: auto; background: var(--surface-2); border-radius: var(--r-m); padding: 18px; display: flex; justify-content: safe center; }
 .tpl-big .tpl-paper { flex: none; box-shadow: 0 2px 12px rgba(14,23,38,.12); }
 .dlg-actions .grow { flex: 1; }
+/* R:797: the preview sheet's actions sit 16px under the paper (other sheets keep 6px under their fields). */
+.tpl-big + .dlg-actions { margin-top: 16px; }
 .logo-box { width: 200px; height: 64px; border-radius: var(--r-m); border: 1px dashed var(--line-strong); display: grid; place-items: center; background: var(--surface); flex: none; overflow: hidden; }
 .logo-box img { max-width: 100%; max-height: 100%; display: block; }
 .upload { display: flex; align-items: center; gap: 14px; }
@@ -719,7 +721,8 @@ dialog.sheet.wide { width: min(900px, calc(100% - 32px)); }
 .pane .list .field input, .pane .list .field select { height: 32px; border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 10px; font: inherit; background: #fff; max-width: 320px; min-width: 0; }
 .section-title select.site-pick { margin-left: 6px; font-weight: 500; }
 @media (max-width: 760px) {
-  .pane .field-row, .field-row.sheet-rows { grid-template-columns: 1fr; gap: 6px; }
+  /* Stacked, each label and field keep the desktop's 10px row gap (A:356, 511 only narrow the columns). */
+  .pane .field-row, .field-row.sheet-rows { grid-template-columns: 1fr; }
   /* .pane .list .field keeps its 200px label column on a phone: the mock's later .field rule (R:574-577) is not narrowed. */
   .pane .hide-m { display: none; }
   .logo-box { width: 140px; }

@@ -1,4 +1,5 @@
 import { type CSSProperties, type FormEvent, useEffect, useRef, useState } from "react";
+import { Icon } from "../../components/Icon";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { type InvoiceTemplate, TEMPLATE_LAYOUTS } from "../../lib/invoices";
@@ -172,9 +173,18 @@ function TemplatePreviewSheet({
             <button className="btn" type="button" onClick={() => onCopy(template)}>
               Copy and edit
             </button>
-            <button className="btn primary" type="button" disabled={template.isDefault} onClick={() => onUseAsDefault(template)}>
-              Use as default
-            </button>
+            {/* The mock keeps this a full primary button on every template (R:797), never a faded disabled one.
+                On the default it says so, and pressing it just closes: there is nothing to change. */}
+            {template.isDefault ? (
+              <button className="btn primary" type="button" onClick={onClose}>
+                <Icon name="check" />
+                Already the default
+              </button>
+            ) : (
+              <button className="btn primary" type="button" onClick={() => onUseAsDefault(template)}>
+                Use as default
+              </button>
+            )}
           </div>
         </>
       )}
