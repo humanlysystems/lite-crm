@@ -27,6 +27,7 @@ import {
   notFound,
   replaceLinesStatements,
   latestTodayIso,
+  todayInZone,
   todayIso,
 } from "../invoices/repo";
 import {
@@ -46,6 +47,7 @@ import { randomToken, sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
+import { getTimeZone } from "../settings-repo";
 import { jsonCapForText, parseJson } from "../lib/validate";
 import type { AppEnv, Role } from "../types";
 
@@ -239,7 +241,7 @@ async function draftFromDeal(c: Context<AppEnv>, dealId: string) {
     throw new AppError(409, "deal_not_won", "Invoices are created from won deals. Mark the deal won first.");
   }
 
-  const [company, contact, companyTaxIds, settings, template, defaultRate, bank, links] = await Promise.all([
+  const [company, contact, companyTaxIds, settings, template, defaultRate, bank, links, timeZone] = await Promise.all([
     deal.company_id ? db.prepare("SELECT name, address, country FROM companies WHERE id = ?").bind(deal.company_id).first<{ name: string; address: string; country: string }>() : null,
     deal.primary_contact_id ? db.prepare("SELECT first_name, last_name, email FROM contacts WHERE id = ?").bind(deal.primary_contact_id).first<{ first_name: string; last_name: string; email: string | null }>() : null,
     deal.company_id
@@ -250,6 +252,7 @@ async function draftFromDeal(c: Context<AppEnv>, dealId: string) {
     db.prepare("SELECT id FROM tax_rates WHERE is_default = 1 AND archived_at IS NULL").first<{ id: string }>(),
     db.prepare("SELECT id FROM bank_accounts WHERE currency = ? AND is_default = 1 AND enabled = 1 AND archived_at IS NULL").bind(deal.currency).first<{ id: string }>(),
     db.prepare("SELECT id FROM payment_links WHERE enabled = 1 AND archived_at IS NULL ORDER BY name").all<{ id: string }>(),
+    getTimeZone(db),
   ]);
   const billTo: BillTo = {
     name: company?.name ?? [contact?.first_name, contact?.last_name].filter(Boolean).join(" "),
@@ -259,7 +262,8 @@ async function draftFromDeal(c: Context<AppEnv>, dealId: string) {
     taxIds: companyTaxIds?.results ?? [],
   };
   const payment: PaymentMethodChoice = { bankAccountIds: bank ? [bank.id] : [], paymentLinkIds: links.results.map((l) => l.id) };
-  const today = todayIso();
+  // v3 differs: draft dates use the workspace's day, as send does, so a draft sent at once never falls due before its issue date.
+  const today = todayInZone(timeZone);
   return {
     deal,
     templateId: template?.id ?? "template-standard",
@@ -624,7 +628,8 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const actor = c.get("user");
     const id = newId();
     const now = nowIso();
-    const today = todayIso();
+    // The workspace's day, matching the issue date send gives it.
+    const today = todayInZone(await getTimeZone(c.env.DB));
     await c.env.DB.batch([
       c.env.DB.prepare(
         `INSERT INTO invoices (id, kind, status, template_id, deal_id, company_id, contact_id, credits_invoice_id, currency, issue_date, due_date, bill_to, payment_methods, notes, created_at, updated_at, created_by, updated_by)

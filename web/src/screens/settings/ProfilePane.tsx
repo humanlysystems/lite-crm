@@ -226,17 +226,23 @@ function ViewCurrency({ me, onError, onMeChanged }: RowProps) {
   if (enabled.length < 2 && own === null) return null;
 
   async function choose(value: string) {
+    const userId = me.user.id;
     const currency = value === "" ? null : value;
     onError("");
     try {
       await track(api("PUT", "/api/me/view-currency", { currency }));
       setOwn(currency);
       // The same rule /api/me uses (src/routes/auth.ts): an own pick that's enabled, else the organisation default.
-      onMeChanged((current) => ({
-        ...current,
-        ownViewCurrency: currency,
-        viewCurrency: currency !== null && current.currencies.enabled.includes(currency) ? currency : current.currencies.default,
-      }));
+      // Only for the person who chose it: another may have signed in here while the save was on its way.
+      onMeChanged((current) =>
+        current.user.id === userId
+          ? {
+              ...current,
+              ownViewCurrency: currency,
+              viewCurrency: currency !== null && current.currencies.enabled.includes(currency) ? currency : current.currencies.default,
+            }
+          : current,
+      );
     } catch (e) {
       onError(errorMessage(e));
     }
@@ -267,6 +273,7 @@ function NameField({ me, onError, onMeChanged }: RowProps) {
   const { track } = useSaveTracker();
 
   async function save() {
+    const userId = me.user.id;
     const next = name.trim();
     if (next === saved) return;
     if (!next) {
@@ -279,7 +286,8 @@ function NameField({ me, onError, onMeChanged }: RowProps) {
       await track(api("PUT", "/api/me/name", { name: next }));
       setSaved(next);
       setName(next);
-      onMeChanged((current) => ({ ...current, user: { ...current.user, name: next } }));
+      // Only for the person who saved it: another may have signed in here while the save was on its way.
+      onMeChanged((current) => (current.user.id === userId ? { ...current, user: { ...current.user, name: next } } : current));
     } catch (e) {
       onError(errorMessage(e));
     }
@@ -305,50 +313,63 @@ function NameField({ me, onError, onMeChanged }: RowProps) {
  * write is reported to the switches mounted when it fails (`errorHandlers`), never to one already unmounted: each
  * mount removes its handler on unmount, so one failure is shown once, where the person is looking.
  */
-const notifyWrites = {
-  chain: Promise.resolve() as Promise<void>,
-  newest: 0,
-  settled: 0,
-  saved: null as boolean | null,
-  choice: false,
+interface NotifyWrites {
+  chain: Promise<void>;
+  newest: number;
+  settled: number;
+  saved: boolean | null;
+  choice: boolean;
   // Every write queued since nothing was last on its way, failed or not: a remount tracks them as one group.
-  outstanding: [] as Promise<void>[],
-  listeners: new Set<(on: boolean) => void>(),
-  errorHandlers: new Set<(message: string) => void>(),
-};
-const showNotify = (on: boolean) => notifyWrites.listeners.forEach((listener) => listener(on));
-const notifyWritePending = () => notifyWrites.newest > notifyWrites.settled;
+  outstanding: Promise<void>[];
+  listeners: Set<(on: boolean) => void>;
+  errorHandlers: Set<(message: string) => void>;
+}
+
+// Kept per person: a write still on its way for someone who has since signed out must never reach the switch,
+// baseline or error line of whoever signed in after them in this tab.
+const notifyWritesByUser = new Map<string, NotifyWrites>();
+function notifyWritesFor(userId: string): NotifyWrites {
+  let state = notifyWritesByUser.get(userId);
+  if (!state) {
+    state = { chain: Promise.resolve(), newest: 0, settled: 0, saved: null, choice: false, outstanding: [], listeners: new Set(), errorHandlers: new Set() };
+    notifyWritesByUser.set(userId, state);
+  }
+  return state;
+}
+const showNotify = (state: NotifyWrites, on: boolean) => state.listeners.forEach((listener) => listener(on));
+const notifyWritePending = (state: NotifyWrites) => state.newest > state.settled;
 
 /**
- * Queues the write of `next` behind any earlier one and settles it at module level, so its outcome reaches
- * whichever switch is mounted when it lands, not only the one that started it.
+ * Queues the write of `next` behind any earlier one for the same person and settles it at module level, so its
+ * outcome reaches whichever of their switches is mounted when it lands, not only the one that started it.
  */
 function queueNotifyWrite(next: boolean, userId: string, onMeChanged: MeChange): Promise<void> {
-  const ticket = ++notifyWrites.newest;
-  const write = notifyWrites.chain.then(async () => {
+  const state = notifyWritesFor(userId);
+  const ticket = ++state.newest;
+  const write = state.chain.then(async () => {
     // A newer choice is already queued behind this one: only the newest needs sending.
-    if (ticket !== notifyWrites.newest) return;
+    if (ticket !== state.newest) return;
     // Sent as this person's: the server refuses it if the session now belongs to someone else.
     await api("PUT", "/api/me/notify-email", { on: next, userId });
-    notifyWrites.saved = next;
+    state.saved = next;
     // App-level state, alive whichever tab is open.
     onMeChanged((current) => (current.user.id === userId ? { ...current, notifyEmail: next } : current));
   });
-  notifyWrites.chain = write.catch(() => undefined);
-  notifyWrites.outstanding.push(write);
+  state.chain = write.catch(() => undefined);
+  state.outstanding.push(write);
   write
     .catch((e: unknown) => {
       const message = errorMessage(e);
-      notifyWrites.errorHandlers.forEach((report) => report(message));
+      state.errorHandlers.forEach((report) => report(message));
       // Back to what the server holds, unless a newer choice is now on its way (it decides).
-      if (ticket === notifyWrites.newest) showNotify(notifyWrites.saved ?? !next);
+      if (ticket === state.newest) showNotify(state, state.saved ?? !next);
     })
     .finally(() => {
-      notifyWrites.settled = Math.max(notifyWrites.settled, ticket);
+      state.settled = Math.max(state.settled, ticket);
       // Nothing left on its way: the next toggle reads the baseline afresh from `me`, which now holds it.
-      if (!notifyWritePending()) {
-        notifyWrites.saved = null;
-        notifyWrites.outstanding = [];
+      if (!notifyWritePending(state)) {
+        state.saved = null;
+        state.outstanding = [];
       }
     });
   return write;
@@ -357,39 +378,47 @@ function queueNotifyWrite(next: boolean, userId: string, onMeChanged: MeChange):
 /** "New lead" and "Due now" emails. Saves at once, like the other switches. */
 function NotifyEmail({ me, onError, onMeChanged }: RowProps) {
   // A choice still being saved (made before this mount) shows as made; otherwise the persisted preference.
-  const [on, setOn] = useState(() => (notifyWritePending() ? notifyWrites.choice : me.notifyEmail));
+  const userId = me.user.id;
+  const [on, setOn] = useState(() => {
+    const state = notifyWritesFor(userId);
+    return notifyWritePending(state) ? state.choice : me.notifyEmail;
+  });
   const { track } = useSaveTracker();
   useEffect(() => {
-    notifyWrites.listeners.add(setOn);
-    return () => void notifyWrites.listeners.delete(setOn);
-  }, []);
+    const state = notifyWritesFor(userId);
+    state.listeners.add(setOn);
+    return () => void state.listeners.delete(setOn);
+  }, [userId]);
   useEffect(() => {
-    notifyWrites.errorHandlers.add(onError);
-    return () => void notifyWrites.errorHandlers.delete(onError);
-  }, [onError]);
+    const state = notifyWritesFor(userId);
+    state.errorHandlers.add(onError);
+    return () => void state.errorHandlers.delete(onError);
+  }, [userId, onError]);
   useEffect(() => {
     // Remounted while a write started by an earlier mount is still on its way: this page's Saving… covers it, so
     // a save made here meanwhile (a name, say) can't show Saved while the switch may still fail and revert. Its
     // failure is reported through errorHandlers above; the tracked copy's rejection is only the indicator's.
     // The whole outstanding group, so an earlier write that fails is not hidden by a later one that lands.
-    if (notifyWritePending() && notifyWrites.outstanding.length > 0) {
-      const group = Promise.allSettled([...notifyWrites.outstanding]).then((results) => {
+    const state = notifyWritesFor(userId);
+    if (notifyWritePending(state) && state.outstanding.length > 0) {
+      const group = Promise.allSettled([...state.outstanding]).then((results) => {
         const failed = results.find((result) => result.status === "rejected");
         if (failed) throw failed.reason;
       });
       void track(group).catch(() => undefined);
     }
-  }, [track]);
+  }, [track, userId]);
 
   function toggle(next: boolean) {
     onError("");
-    if (notifyWrites.saved === null) notifyWrites.saved = me.notifyEmail;
-    notifyWrites.choice = next;
-    showNotify(next);
+    const state = notifyWritesFor(userId);
+    if (state.saved === null) state.saved = me.notifyEmail;
+    state.choice = next;
+    showNotify(state, next);
     // Tracked from the moment it is queued, not when it starts: the page's Saving… covers the wait too, so a save
     // that fails meanwhile (a name, say) stays in the same group and can't be followed by a "Saved" for this one.
     // Its failure is reported by queueNotifyWrite to the mounted switch.
-    void track(queueNotifyWrite(next, me.user.id, onMeChanged)).catch(() => undefined);
+    void track(queueNotifyWrite(next, userId, onMeChanged)).catch(() => undefined);
   }
 
   return (
