@@ -130,12 +130,12 @@ svg.i { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-widt
 
 /* settings */
 .settings { display: grid; grid-template-columns: 220px 1fr; height: 100%; }
-.settings nav { border-right: 1px solid var(--line); padding: 16px 10px; background: var(--surface-2); display: flex; flex-direction: column; }
-.settings nav .spacer-v { flex: 1; }
-.settings nav .rail-foot { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
-.settings nav a { display: flex; align-items: center; height: 30px; padding: 0 10px; border-radius: 6px; font-weight: 500; color: inherit; text-decoration: none; }
-.settings nav a:hover { background: var(--hover); }
-.settings nav a[aria-current="page"] { background: var(--selected); color: var(--accent); }
+.settings > nav { border-right: 1px solid var(--line); padding: 16px 10px; background: var(--surface-2); display: flex; flex-direction: column; }
+.settings > nav .spacer-v { flex: 1; }
+.settings > nav .rail-foot { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
+.settings > nav a { display: flex; align-items: center; height: 30px; padding: 0 10px; border-radius: 6px; font-weight: 500; color: inherit; text-decoration: none; }
+.settings > nav a:hover { background: var(--hover); }
+.settings > nav a[aria-current="page"] { background: var(--selected); color: var(--accent); }
 /* Sales and Viewers have no settings nav, only their profile: without this the pane fell into the 220px nav column. */
 .settings.no-nav { grid-template-columns: 1fr; grid-template-rows: 1fr; }
 .pane { padding: 28px 36px; max-width: 760px; }
@@ -473,10 +473,10 @@ dl.cycle dd { margin: 0; font-weight: 600; letter-spacing: -.01em; }
   .tabbar [aria-current="page"] { color: var(--accent); }
   .toolbar { padding: 0 14px; }
   .settings { grid-template-columns: 1fr; grid-template-rows: max-content 1fr; }
-  .settings nav { display: flex; flex-direction: row; overflow: auto; gap: 4px; padding: 8px; border-right: 0; border-bottom: 1px solid var(--line); }
-  .settings nav a { white-space: nowrap; flex: none; }
-  .settings nav .spacer-v { display: none; }
-  .settings nav .rail-foot { display: flex; gap: 4px; margin: 0; padding: 0 0 0 4px; border-top: 0; border-left: 1px solid var(--line); }
+  /* settings-regroup mock R:506-509 then its later R:568-570: on a phone the rail stays a vertical list above the
+     pane, and Your profile keeps its place after the spacer under a horizontal rule. */
+  .settings > nav { overflow: auto; gap: 4px; padding: 8px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .settings > nav a { white-space: nowrap; }
   .pane { padding: 20px 16px 96px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -513,10 +513,10 @@ pre.snippet .k { color: #8CB8FF; } pre.snippet .s { color: #9BE3B4; }
 .list button.item { width: 100%; border: 0; border-bottom: 1px solid var(--line); background: transparent; text-align: left; font: inherit; color: inherit; cursor: pointer; }
 .list button.item:last-child { border-bottom: 0; }
 .extra-fields dd { overflow-wrap: anywhere; }
-.settings nav .group { font-size: .72rem; color: var(--ink-3); padding: 14px 10px 4px; }
+.settings > nav .group { font-size: .72rem; color: var(--ink-3); padding: 14px 10px 4px; }
 button.link { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left; }
 button.link:hover { text-decoration: underline; }
-@media (max-width: 760px) { .settings nav .group { display: none; } }
+@media (max-width: 760px) { .settings > nav .group { display: none; } }
 /* A wide code block must scroll inside the pane, not widen the grid column past the screen. */
 .settings > div, .pane { min-width: 0; }
 .section-title:has(.row-actions) { flex-wrap: wrap; gap: 8px; }
@@ -718,7 +718,7 @@ dialog.sheet.wide { width: min(900px, calc(100% - 32px)); }
 .section-title select.site-pick { margin-left: 6px; font-weight: 500; }
 @media (max-width: 760px) {
   .pane .field-row, .field-row.sheet-rows { grid-template-columns: 1fr; gap: 6px; }
-  .pane .list .field { grid-template-columns: 1fr; gap: 6px; }
+  /* .pane .list .field keeps its 200px label column on a phone: the mock's later .field rule (R:574-577) is not narrowed. */
   .pane .hide-m { display: none; }
   .logo-box { width: 140px; }
 }
