@@ -14,10 +14,12 @@ import { fillMergeFields, remainingPlaceholders } from "./merge";
 import { type CertificateEntry, type SignatureBlock, renderDocumentHtml } from "./render";
 import {
   type DocRouteRow,
+  type DocRouteSummaryRow,
   type DocumentRow,
   type RouteDraftRow,
   documentJson,
   loadDocRoute,
+  loadDocRouteSummary,
   loadDocument,
   mergeValuesFor,
   parseOptions,
@@ -359,12 +361,22 @@ async function canApproveDocuments(db: D1Database, userId: string): Promise<bool
   return row?.can_approve_documents === 1;
 }
 
+/**
+ * The open approve row this person may act on, or null, from a route and approver flag already read: lists that
+ * check many documents for one person (the Approvals page) read both once. The sender never approves their own.
+ */
+export function actionableApprovalIn<Row extends DocRouteSummaryRow>(doc: DocumentRow, route: readonly Row[], userId: string, userCanApprove: boolean): Row | null {
+  if (doc.status !== "sent" && doc.status !== "partially_signed") return null;
+  if (doc.sender_id === userId || !userCanApprove) return null;
+  const open = openRows(route).filter((r) => r.role === "approve");
+  return open.find((r) => r.user_id === userId) ?? open.find((r) => r.user_id === null) ?? null;
+}
+
 /** The open approve row this person may act on, or null. The sender never approves their own document. */
-export async function actionableApproval(db: D1Database, doc: DocumentRow, userId: string): Promise<DocRouteRow | null> {
+export async function actionableApproval(db: D1Database, doc: DocumentRow, userId: string): Promise<DocRouteSummaryRow | null> {
   if (doc.status !== "sent" && doc.status !== "partially_signed") return null;
   if (doc.sender_id === userId || !(await canApproveDocuments(db, userId))) return null;
-  const open = openRows(await loadDocRoute(db, doc.id)).filter((r) => r.role === "approve");
-  return open.find((r) => r.user_id === userId) ?? open.find((r) => r.user_id === null) ?? null;
+  return actionableApprovalIn(doc, await loadDocRouteSummary(db, doc.id), userId, true);
 }
 
 export async function approveDocument(env: Env, documentId: string, actor: { id: string; email: string }, note: string): Promise<DocumentRow> {

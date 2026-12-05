@@ -104,6 +104,39 @@ export async function loadDocRoute(db: D1Database, documentId: string): Promise<
   return results;
 }
 
+/**
+ * A route row without the drawn signature (a data URL of up to hundreds of KB) and the signer's link hash.
+ * Lists, status lines and the signer's pages only need who, what and when; only the final PDF needs the image.
+ */
+export type DocRouteSummaryRow = Omit<DocRouteRow, "signature_image" | "token_hash">;
+
+const ROUTE_SUMMARY_COLUMNS = "r.id, r.step, r.role, r.user_id, r.email, r.name, r.status, r.acted_by, r.note, r.acted_at, r.typed_name, r.created_at";
+
+/** loadDocRoute's live rows, light: see DocRouteSummaryRow. */
+export async function loadDocRouteSummary(db: D1Database, documentId: string): Promise<DocRouteSummaryRow[]> {
+  return (await loadDocRouteSummaries(db, [documentId])).get(documentId) ?? [];
+}
+
+/**
+ * The live route of many documents in one query, keyed by document id (every id is in the map, empty when it has
+ * no rows). The ids go in as one JSON array, so a long list never runs into D1's limit on bound parameters.
+ */
+export async function loadDocRouteSummaries(db: D1Database, documentIds: readonly string[]): Promise<Map<string, DocRouteSummaryRow[]>> {
+  const byDocument = new Map<string, DocRouteSummaryRow[]>(documentIds.map((id) => [id, []]));
+  if (documentIds.length === 0) return byDocument;
+  const { results } = await db
+    .prepare(
+      `SELECT r.subject_id, ${ROUTE_SUMMARY_COLUMNS}
+         FROM route_recipients r JOIN documents d ON d.id = r.subject_id
+        WHERE r.subject_type = 'document' AND r.subject_id IN (SELECT value FROM json_each(?)) AND r.created_at >= COALESCE(d.sent_at, '')
+        ORDER BY r.subject_id, r.step, r.created_at, r.id`,
+    )
+    .bind(JSON.stringify(documentIds))
+    .all<DocRouteSummaryRow & { subject_id: string }>();
+  for (const { subject_id, ...row } of results) byDocument.get(subject_id)?.push(row);
+  return byDocument;
+}
+
 export interface SubjectInfo {
   type: SubjectType;
   id: string;
@@ -223,7 +256,7 @@ export function parseRouteDraft(raw: string): RouteDraftRow[] {
  */
 export type DocumentPhase = "approval" | "signing" | null;
 
-export function documentPhase(status: DocumentStatus, route: readonly DocRouteRow[]): DocumentPhase {
+export function documentPhase(status: DocumentStatus, route: readonly DocRouteSummaryRow[]): DocumentPhase {
   if (status !== "sent" && status !== "partially_signed") return null;
   return openRows(route).some((r) => r.role === "approve") ? "approval" : "signing";
 }

@@ -71,9 +71,17 @@ async function stepRecipients(db: D1Database, route: RouteRow[], step: number, e
  * open to anyone who can approve. The person who submitted never approves their own invoice.
  */
 async function actionableRow(db: D1Database, invoice: InvoiceRow, route: RouteRow[], userId: string): Promise<RouteRow | null> {
+  if (currentStep(route) === null || invoice.submitted_by === userId) return null;
+  return actionableRowIn(invoice, route, userId, await canApprove(db, userId));
+}
+
+/**
+ * actionableRow over a route and approver flag already read, for lists that check many invoices for one person
+ * (the Approvals page reads every route in one query and the person's flag once).
+ */
+export function actionableRowIn(invoice: Pick<InvoiceRow, "submitted_by">, route: readonly RouteRow[], userId: string, userCanApprove: boolean): RouteRow | null {
   const step = currentStep(route);
-  if (step === null || invoice.submitted_by === userId) return null;
-  if (!(await canApprove(db, userId))) return null;
+  if (step === null || invoice.submitted_by === userId || !userCanApprove) return null;
   const waiting = route.filter((r) => r.step === step && r.status === "waiting");
   return waiting.find((r) => r.user_id === userId) ?? waiting.find((r) => r.user_id === null) ?? null;
 }
@@ -81,6 +89,22 @@ async function actionableRow(db: D1Database, invoice: InvoiceRow, route: RouteRo
 export async function canActOn(db: D1Database, invoice: InvoiceRow, userId: string): Promise<boolean> {
   if (invoice.status !== "awaiting_approval") return false;
   return (await actionableRow(db, invoice, await loadRoute(db, invoice.id), userId)) !== null;
+}
+
+/** Every route row of many invoices in one query, keyed by invoice id (each id present, empty if it has none). */
+export async function loadRoutes(db: D1Database, invoiceIds: readonly string[]): Promise<Map<string, RouteRow[]>> {
+  const byInvoice = new Map<string, RouteRow[]>(invoiceIds.map((id) => [id, []]));
+  if (invoiceIds.length === 0) return byInvoice;
+  // One JSON array bind instead of one "?" per id: D1 caps bound parameters per statement.
+  const { results } = await db
+    .prepare(
+      `SELECT subject_id, id, step, role, user_id, status, acted_by, note, acted_at, created_at FROM route_recipients
+        WHERE subject_type = 'invoice' AND subject_id IN (SELECT value FROM json_each(?)) ORDER BY subject_id, step, created_at`,
+    )
+    .bind(JSON.stringify(invoiceIds))
+    .all<RouteRow & { subject_id: string }>();
+  for (const { subject_id, ...row } of results) byInvoice.get(subject_id)?.push(row);
+  return byInvoice;
 }
 
 /** Whether Send should go to approval instead of straight out. */
