@@ -135,4 +135,73 @@ describe("the Approvals list", () => {
     expect(done[0]!.actedAt).toBe(new Date(start + 5 * 60_000).toISOString());
     expect(done.at(-1)!.actedAt).toBe(new Date(start + 204 * 60_000).toISOString());
   });
+  it("applies the owner scope before the list limit, so hidden records can't crowd out visible ones", async () => {
+    const rep = await sessionAs("sales", { name: "Rita Rep" });
+    await approverOfBoth(rep.env, rep.user.id);
+    const otherRep = await seedUser(rep.env, { role: "sales", name: "Otto Other" });
+    const manager = await seedUser(rep.env, { role: "manager", name: "Mona Manager" });
+    const db = rep.env.DB;
+    const HIDDEN = 205;
+    const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
+
+    // Team: 205 older items on another rep's records, waiting for the manager, then one newer on the rep's own.
+    const hiddenInvoice = await waitingInvoice(rep, otherRep.id, manager.id);
+    const columns = (await db.prepare("SELECT name FROM pragma_table_info('invoices')").all<{ name: string }>()).results.map((c) => c.name);
+    const copyStatements = Array.from({ length: HIDDEN }, (_, i) => {
+      const id = `hidden-inv-${i}`;
+      const values = columns.map((c) => (c === "id" ? "?1" : c === "updated_at" ? "?2" : c));
+      return [
+        db.prepare(`INSERT INTO invoices (${columns.join(", ")}) SELECT ${values.join(", ")} FROM invoices WHERE id = ?3`).bind(id, minutesAgo(1000 + i), hiddenInvoice),
+        db.prepare("INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, created_at) VALUES (?, 'invoice', ?, 1, 'approve', ?, ?)").bind(
+          `rr-${id}`,
+          id,
+          manager.id,
+          minutesAgo(1000 + i),
+        ),
+      ];
+    }).flat();
+    await db.batch(copyStatements);
+    const leadId = `lead-hidden-${crypto.randomUUID()}`;
+    await db.prepare("INSERT INTO leads (id, name, owner_id, created_at, updated_at) VALUES (?, 'Hidden lead', ?, ?, ?)").bind(leadId, otherRep.id, now(), now()).run();
+    await db.batch(
+      Array.from({ length: HIDDEN }, (_, i) => {
+        const id = `hidden-doc-${i}`;
+        const at = minutesAgo(1000 + i);
+        return [
+          db.prepare(
+            "INSERT INTO documents (id, subject_type, subject_id, title, status, body_markdown, sender_id, sent_at, created_at, updated_at) VALUES (?, 'lead', ?, 'NDA', 'sent', 'Text', ?, ?, ?, ?)",
+          ).bind(id, leadId, manager.id, at, at, at),
+          db.prepare("INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, created_at) VALUES (?, 'document', ?, 1, 'approve', ?, ?)").bind(`rr-${id}`, id, manager.id, at),
+        ];
+      }).flat(),
+    );
+    const visibleInvoice = await waitingInvoice(rep, rep.user.id, manager.id);
+    const visibleDocument = await waitingDocument(rep.env, rep.user.id, manager.id, manager.id);
+
+    // Done: one older step on the rep's record, then 205 newer on another rep's.
+    const doneVisible = await waitingDocument(rep.env, rep.user.id, null, manager.id);
+    await doneStep(rep.env, "document", doneVisible, manager.id, minutesAgo(500));
+    await doneStep(rep.env, "invoice", visibleInvoice, manager.id, minutesAgo(500));
+    await db.batch(
+      Array.from({ length: HIDDEN }, (_, i) => [
+        db.prepare(
+          "INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, status, acted_by, acted_at, created_at) VALUES (?, 'document', 'hidden-doc-0', 1, 'approve', ?, 'approved', ?, ?, '2000-01-01T00:00:00.000Z')",
+        ).bind(`done-hidden-doc-${i}`, manager.id, manager.id, minutesAgo(400 - i)),
+        db.prepare(
+          "INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, status, acted_by, acted_at, created_at) VALUES (?, 'invoice', ?, 1, 'approve', ?, 'approved', ?, ?, '2000-01-01T00:00:00.000Z')",
+        ).bind(`done-hidden-inv-${i}`, hiddenInvoice, manager.id, manager.id, minutesAgo(400 - i)),
+      ]).flat(),
+    );
+
+    await ownRecordsOnly(rep.env, true);
+    const scoped = (await json<ApprovalList>(rep.env, rep.cookie, "GET", "/api/approvals")).body;
+    expect(scoped.others.map((i) => i.id)).toContain(visibleInvoice);
+    expect(scoped.others.map((i) => i.id)).not.toContain(hiddenInvoice);
+    expect(scoped.documents.others.map((i) => i.id)).toContain(visibleDocument);
+    expect(scoped.documents.others.map((i) => i.id).filter((id) => id.startsWith("hidden-doc-"))).toEqual([]);
+    const doneIds = scoped.done.map((d) => d.id);
+    expect(doneIds).toEqual(expect.arrayContaining([doneVisible, visibleInvoice]));
+    expect(doneIds).not.toContain(hiddenInvoice);
+    expect(doneIds).not.toContain("hidden-doc-0");
+  });
 });

@@ -117,19 +117,28 @@ type WaitingInvoiceRow = InvoiceRow & { deal_name: string | null; deal_owner_id:
 
 /** Invoices waiting for approval, split into the ones I may act on now and the rest. */
 async function waitingInvoices(db: D1Database, approver: Approver) {
+  // The scope is applied before LIMIT, so records the person can't see never crowd out ones they can. An
+  // invoice with no deal has no owner, so a limited person never sees it, as on the Invoices list.
+  const scoped = approver.scope
+    ? {
+        sql: ` AND (d.owner_id = ?2 OR (COALESCE(i.submitted_by, '') != ?1 AND ${waitingApproveRowFor("invoice", "i.id")}))`,
+        binds: [approver.id, approver.scope],
+      }
+    : { sql: "", binds: [] };
   const { results } = await db
     .prepare(
       `SELECT i.*, d.name AS deal_name, d.owner_id AS deal_owner_id, u.name AS submitter_name, u.email AS submitter_email
          FROM invoices i LEFT JOIN deals d ON d.id = i.deal_id LEFT JOIN users u ON u.id = i.submitted_by
-        WHERE i.status = 'awaiting_approval' ORDER BY i.updated_at LIMIT ${LIST_LIMIT}`,
+        WHERE i.status = 'awaiting_approval'${scoped.sql} ORDER BY i.updated_at LIMIT ${LIST_LIMIT}`,
     )
+    .bind(...scoped.binds)
     .all<WaitingInvoiceRow>();
   const routes = await loadRoutes(db, results.map((r) => r.id));
   const pending: PendingItem<WaitingInvoiceRow>[] = [];
   for (const row of results) {
     const fullRoute = routes.get(row.id) ?? [];
     const isMine = actionableRowIn(row, fullRoute, approver.id, approver.canApproveInvoices) !== null;
-    // An invoice with no deal has no owner, so a limited person never sees it, as on the Invoices list.
+    // The SQL let through anything with a waiting row I might act on; only the current step's is actually mine.
     if (!isMine && !canSee(approver.scope, row.deal_owner_id)) continue;
     const route = fullRoute.filter((r: RouteRow) => r.status !== "cancelled");
     const latestRound = route.reduce((max, r) => (r.created_at > max ? r.created_at : max), "");
@@ -148,14 +157,22 @@ type WaitingDocumentRow = DocumentRow & { sender_name: string | null; sender_ema
 
 /** Documents whose open step has an approve row. Mine: the ones I may act on now (never my own sends). */
 async function waitingDocuments(db: D1Database, approver: Approver) {
+  // As for invoices: the scope is applied before LIMIT, keeping anything I may be asked to approve.
+  const scoped = approver.scope
+    ? {
+        sql: ` AND ((${SUBJECT_OWNER_SQL}) = ?2 OR (COALESCE(d.sender_id, '') != ?1 AND ${waitingApproveRowFor("document", "d.id")}))`,
+        binds: [approver.id, approver.scope],
+      }
+    : { sql: "", binds: [] };
   const { results } = await db
     .prepare(
       `SELECT d.*, u.name AS sender_name, u.email AS sender_email, ${SUBJECT_NAME_SQL} AS subject_name, ${SUBJECT_OWNER_SQL} AS subject_owner_id
          FROM documents d LEFT JOIN users u ON u.id = d.sender_id
         WHERE d.status IN ('sent', 'partially_signed') AND EXISTS (
-              SELECT 1 FROM route_recipients r WHERE r.subject_type = 'document' AND r.subject_id = d.id AND r.role = 'approve' AND r.status = 'waiting')
+              SELECT 1 FROM route_recipients r WHERE r.subject_type = 'document' AND r.subject_id = d.id AND r.role = 'approve' AND r.status = 'waiting')${scoped.sql}
         ORDER BY d.sent_at LIMIT ${LIST_LIMIT}`,
     )
+    .bind(...scoped.binds)
     .all<WaitingDocumentRow>();
   const routes = await loadDocRouteSummaries(db, results.map((r) => r.id));
   const pending: PendingItem<WaitingDocumentRow>[] = [];
@@ -174,6 +191,16 @@ async function waitingDocuments(db: D1Database, approver: Approver) {
     waitingSince: row.sent_at,
     stepLabel: label,
   }));
+}
+
+/**
+ * SQL: the item has a waiting approve row naming the approver (`?1`) or anyone. A superset of "mine"
+ * (actionableRowIn / actionableApprovalIn also need it to be the current step), so the Team list's owner scope
+ * can be applied in SQL without dropping anything waiting for me; the code then decides what is mine.
+ */
+function waitingApproveRowFor(subjectType: "invoice" | "document", idColumn: string): string {
+  return `EXISTS (SELECT 1 FROM route_recipients mine WHERE mine.subject_type = '${subjectType}' AND mine.subject_id = ${idColumn}
+      AND mine.role = 'approve' AND mine.status = 'waiting' AND (mine.user_id = ?1 OR mine.user_id IS NULL))`;
 }
 
 /** The owner of the record a document is about (documents.subject_type: lead, contact or deal). */
