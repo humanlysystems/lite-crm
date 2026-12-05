@@ -28,7 +28,7 @@ import {
   replaceLinesStatements,
   todayIso,
 } from "../invoices/repo";
-import { type InvoiceDeliverJob, afterSend, sendInvoice, viewPath } from "../invoices/send";
+import { afterSend, queueDelivery, sendInvoice, viewPath } from "../invoices/send";
 import { randomToken, sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
@@ -475,8 +475,8 @@ export const invoiceRoutes = new Hono<AppEnv>()
     if (!invoice.number) throw new AppError(409, "not_sent", "Send the invoice first.");
     const viewToken = randomToken();
     await c.env.DB.prepare("UPDATE invoices SET view_token_hash = ?, delivery_status = 'pending', delivery_error = '' WHERE id = ?").bind(await sha256Hex(viewToken), invoice.id).run();
-    const job: InvoiceDeliverJob = { type: "invoice.deliver", invoiceId: invoice.id, viewToken };
-    await c.env.JOBS.send(job);
+    // A queue failure is recorded as "Email not delivered" (Email again stays available), as on Send.
+    await queueDelivery(c.env, invoice.id, viewToken);
     return c.json({ invoice: await fullJson(c, await loadInvoice(c.env.DB, invoice.id)) });
   })
 

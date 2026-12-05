@@ -214,6 +214,19 @@ describe("approval before delivery", () => {
     expect(again.body.invoice.deliveryStatus).toBe("pending");
   });
 
+  it("marks Email again not delivered, with Email again still offered, when its job can't be queued", async () => {
+    const { env, cookie, user } = await sessionAs("sales", { name: "Sam Sales" });
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    expect((await send(env, cookie, inv)).body.invoice.status).toBe("sent");
+
+    const failingEnv: Env = { ...env, JOBS: { send: async () => Promise.reject(new Error("queue unavailable")), sendBatch: async () => undefined } as unknown as Queue };
+    const again = await json<{ invoice: Full }>(failingEnv, cookie, "POST", `/api/invoices/${inv.id}/resend`);
+    expect(again.status).toBe(200);
+    expect(again.body.invoice).toMatchObject({ status: "sent", deliveryStatus: "failed", deliveryError: "The email could not be queued" });
+    const stored = await env.DB.prepare("SELECT delivery_status FROM invoices WHERE id = ?").bind(inv.id).first<{ delivery_status: string }>();
+    expect(stored!.delivery_status).toBe("failed");
+  });
+
   it("lets only the sender withdraw a waiting invoice back to a draft", async () => {
     const { env, cookie, user } = await sessionAs("sales", { name: "Sam Sales" });
     const other = await sessionAs("sales");

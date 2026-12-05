@@ -135,24 +135,32 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
 export const DELIVERY_NOT_QUEUED = "The email could not be queued";
 
 /**
- * Queues the email and the webhook event for a freshly sent invoice, and returns the invoice as it now stands.
+ * Queues the delivery email for an invoice whose delivery_status is already 'pending', and returns whether it was
+ * queued. Shared by afterSend (a fresh Send or the last approval) and Email again.
  *
  * The invoice is already numbered and sent when this runs, so a queue failure must not undo or hide that: it is
  * recorded as a failed delivery, which the app shows as "Email not delivered" with Email again, the same state a
  * failed delivery job leaves. Without it the invoice would say "Email queued" forever with no job behind it.
  */
-export async function afterSend(env: Env, invoice: InvoiceRow, viewToken: string): Promise<InvoiceRow> {
-  const job: InvoiceDeliverJob = { type: "invoice.deliver", invoiceId: invoice.id, viewToken };
-  let current = invoice;
+export async function queueDelivery(env: Env, invoiceId: string, viewToken: string): Promise<boolean> {
+  const job: InvoiceDeliverJob = { type: "invoice.deliver", invoiceId, viewToken };
   try {
     await env.JOBS.send(job);
+    return true;
   } catch (error) {
     console.error(JSON.stringify({ level: "error", job: job.type, message: error instanceof Error ? error.message : String(error) }));
+    // Guarded on 'pending' so a delivery outcome recorded meanwhile is never overwritten.
     await env.DB.prepare("UPDATE invoices SET delivery_status = 'failed', delivery_error = ? WHERE id = ? AND delivery_status = 'pending'")
-      .bind(DELIVERY_NOT_QUEUED, invoice.id)
+      .bind(DELIVERY_NOT_QUEUED, invoiceId)
       .run();
-    current = await loadInvoice(env.DB, invoice.id);
+    return false;
   }
+}
+
+/** Queues the email and the webhook event for a freshly sent invoice, and returns the invoice as it now stands. */
+export async function afterSend(env: Env, invoice: InvoiceRow, viewToken: string): Promise<InvoiceRow> {
+  const queued = await queueDelivery(env, invoice.id, viewToken);
+  const current = queued ? invoice : await loadInvoice(env.DB, invoice.id);
   if (invoice.kind === "invoice") await emitSafely(env, "invoice.sent", async () => ({ invoice: invoiceJson(invoice, await loadLines(env.DB, invoice.id)) }));
   return current;
 }
