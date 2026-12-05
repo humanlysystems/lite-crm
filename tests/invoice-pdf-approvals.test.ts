@@ -266,6 +266,8 @@ describe("approval before delivery", () => {
       }),
     });
 
+    // The commit stored this token's hash as the invoice's view link, as sendInvoice does.
+    await env.DB.prepare("UPDATE invoices SET view_token_hash = ? WHERE id = ?").bind(await sha256Hex("token-from-the-commit"), inv.id).run();
     const committed = new SendCommittedError(inv.id, "token-from-the-commit", new Error("audit unavailable"));
     await expect(deliverCommittedSend(unreadable(), committed)).rejects.toMatchObject({ status: 503, code: "sent_not_shown" });
     expect(jobs).toEqual([{ type: "invoice.deliver", invoiceId: inv.id, viewToken: "token-from-the-commit" }]);

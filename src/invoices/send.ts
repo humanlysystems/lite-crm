@@ -240,9 +240,12 @@ export async function queueDelivery(env: Env, invoiceId: string, viewToken: stri
     return true;
   } catch (error) {
     console.error(JSON.stringify({ level: "error", job: job.type, message: error instanceof Error ? error.message : String(error) }));
-    // Guarded on 'pending' so a delivery outcome recorded meanwhile is never overwritten.
-    await env.DB.prepare("UPDATE invoices SET delivery_status = 'failed', delivery_error = ? WHERE id = ? AND delivery_status = 'pending'")
-      .bind(DELIVERY_NOT_QUEUED, invoiceId)
+    // Guarded on 'pending' and on this delivery's view link, so neither an outcome recorded meanwhile nor a newer
+    // delivery (a later Email again replaced the link) is overwritten by this older request's failure.
+    await env.DB.prepare(
+      "UPDATE invoices SET delivery_status = 'failed', delivery_error = ? WHERE id = ? AND view_token_hash = ? AND delivery_status = 'pending'",
+    )
+      .bind(DELIVERY_NOT_QUEUED, invoiceId, await sha256Hex(viewToken))
       .run();
     return false;
   }
