@@ -692,7 +692,7 @@ textarea.doc-body { width: 100%; min-height: 320px; font: inherit; font-size: .8
 .tpl-meta { padding: 10px 12px 12px; display: flex; gap: 8px; align-items: flex-start; }
 .tpl-meta .grow { flex: 1; min-width: 0; }
 .tpl-meta b { display: block; font-weight: 550; }
-.tpl-meta span.d { display: block; font-size: .75rem; color: var(--ink-2); }
+.tpl-meta span.d { font-size: .75rem; color: var(--ink-2); }
 .tpl-meta .pill { flex: none; }
 dialog.sheet.wide { width: min(900px, calc(100% - 32px)); }
 .tpl-big { max-height: 70vh; overflow: auto; background: var(--surface-2); border-radius: var(--r-m); padding: 18px; display: flex; justify-content: safe center; }
