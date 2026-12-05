@@ -1,6 +1,6 @@
 import { AppError } from "../lib/errors";
 import { COMPANY_NAME_KEY, getSetting } from "../settings-repo";
-import { type BusinessProfile, getBusinessProfile, getInvoiceApproval, getSealMode, needsApproval, sealApplies, sellerName } from "./billing-settings";
+import { type BusinessProfile, getBusinessProfile, getInvoiceApproval, getSealMode, getStripeSwitch, needsApproval, sealApplies, sellerName } from "./billing-settings";
 import { dataUrl } from "./images";
 import type { ApprovedBy, BankAccountBlock, InvoiceView, PartyBlock } from "./render";
 import { type TemplateLayout, type TemplateOptions, parseTemplateOptions } from "./templates";
@@ -287,10 +287,12 @@ export interface InvoiceViewOptions {
 /** The HTML view of an invoice: from its frozen snapshot once sent, from live settings while a draft. */
 export async function invoiceView(env: Env, invoice: InvoiceRow, lineRows: LineRow[], options: InvoiceViewOptions = {}): Promise<InvoiceView> {
   const snapshot = invoice.snapshot ? (JSON.parse(invoice.snapshot) as InvoiceSnapshot) : await buildSnapshot(env, invoice);
-  const [seal, sealPending, approvalNeeded] = await Promise.all([
+  const [seal, sealPending, approvalNeeded, stripeOn] = await Promise.all([
     options.withSeal ? sealDataUrlFor(env, invoice) : Promise.resolve(null),
     sealPendingFor(env, invoice),
     invoice.number ? Promise.resolve(false) : getInvoiceApproval(env.DB).then((rule) => needsApproval(rule, invoice)),
+    // Settings' Stripe on/off switch, as the public page's Pay button follows it (stripe.ts canPayOnline).
+    stripeConfigured(env) ? getStripeSwitch(env.DB) : Promise.resolve(false),
   ]);
   return {
     kind: invoice.kind,
@@ -320,7 +322,7 @@ export async function invoiceView(env: Env, invoice: InvoiceRow, lineRows: LineR
     seal,
     sealPending,
     approvalNeeded: approvalNeeded || invoice.status === "awaiting_approval",
-    payOnline: stripeConfigured(env) && invoice.kind === "invoice" && invoice.status !== "paid" && invoice.status !== "void",
+    payOnline: stripeOn && invoice.kind === "invoice" && invoice.status !== "paid" && invoice.status !== "void",
   };
 }
 

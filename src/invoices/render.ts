@@ -314,9 +314,12 @@ function notesBlock(view: InvoiceView): string {
 function approvalBlock(view: InvoiceView): string {
   // The short (trading) name, as the mock's "Accounts, Acme Labs, 4 Dec 2026".
   const sellerName = view.seller.name || view.seller.legalName || "";
+  // The approver prints only when both the workspace setting (applied at Send: approvedBy is null when it's off)
+  // and this template's "Show approver" allow it, sealed or not.
+  const approver = view.template.options.showApprover ? view.approvedBy : null;
   if (view.seal) {
-    const who = view.approvedBy
-      ? `Approved by <b>${e(view.approvedBy.name)}</b><br>${[view.approvedBy.role, sellerName, formatDate(view.approvedBy.at)].filter(Boolean).map((part) => e(part!)).join(", ")}`
+    const who = approver
+      ? `Approved by <b>${e(approver.name)}</b><br>${[approver.role, sellerName, formatDate(approver.at)].filter(Boolean).map((part) => e(part!)).join(", ")}`
       : `${e(sellerName)}, ${formatDate(view.issueDate)}`;
     return `<div class="approved"><img class="seal" src="${view.seal}" alt="Company seal"><div>${who}</div></div>`;
   }
@@ -325,8 +328,8 @@ function approvalBlock(view: InvoiceView): string {
     return `<div class="approved"><span class="seal-slot">Seal</span><div><span class="faint">${note}</span></div></div>`;
   }
   // App-only: a template can print the approver without a seal.
-  if (view.template.options.showApprover && view.approvedBy) {
-    return `<div class="approved"><div>Approved by <b>${e(view.approvedBy.name)}</b><br>${[view.approvedBy.role, sellerName, formatDate(view.approvedBy.at)].filter(Boolean).map((part) => e(part!)).join(", ")}</div></div>`;
+  if (approver) {
+    return `<div class="approved"><div>Approved by <b>${e(approver.name)}</b><br>${[approver.role, sellerName, formatDate(approver.at)].filter(Boolean).map((part) => e(part!)).join(", ")}</div></div>`;
   }
   return "";
 }
