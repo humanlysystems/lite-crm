@@ -1,3 +1,4 @@
+import type { Context } from "hono";
 import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
@@ -116,7 +117,17 @@ export const authRoutes = new Hono<AppEnv>()
     return c.json({ ok: true });
   });
 
-const ViewCurrencyBody = z.object({ currency: z.string().regex(/^[A-Z]{3}$/).nullable() });
+const ViewCurrencyBody = z.object({ currency: z.string().regex(/^[A-Z]{3}$/).nullable(), userId: z.string().optional() });
+
+/**
+ * A profile write names whose it is: one queued before signing out (in another tab) and in again as someone else
+ * must not change the new person's profile. Optional, so a page loaded before this check still saves.
+ */
+function assertWriteIsForSignedInUser(c: Context<AppEnv>, userId: string | undefined) {
+  if (userId !== undefined && userId !== c.get("user").id) {
+    throw new AppError(409, "signed_in_as_someone_else", "You signed in as someone else. Reload the page.");
+  }
+}
 
 export const meRoutes = new Hono<AppEnv>()
   .get("/", requireUser, async (c) => {
@@ -152,7 +163,8 @@ export const meRoutes = new Hono<AppEnv>()
 
   // null = follow the organisation default.
   .put("/view-currency", requireUser, async (c) => {
-    const { currency } = await parseJson(c, ViewCurrencyBody);
+    const { currency, userId } = await parseJson(c, ViewCurrencyBody);
+    assertWriteIsForSignedInUser(c, userId);
     if (currency) await assertEnabledCurrency(c.env.DB, currency);
     await c.env.DB.prepare("UPDATE users SET view_currency = ? WHERE id = ?").bind(currency, c.get("user").id).run();
     return c.json({ ownViewCurrency: currency });
@@ -160,7 +172,8 @@ export const meRoutes = new Hono<AppEnv>()
 
   /** Your profile › Name (the approved Settings mock): each person names themselves; the email stays as invited. */
   .put("/name", requireUser, async (c) => {
-    const { name } = await parseJson(c, z.object({ name: z.string().trim().min(1).max(120) }));
+    const { name, userId } = await parseJson(c, z.object({ name: z.string().trim().min(1).max(120), userId: z.string().optional() }));
+    assertWriteIsForSignedInUser(c, userId);
     const user = c.get("user");
     await c.env.DB.batch([
       c.env.DB.prepare("UPDATE users SET name = ?, updated_at = ? WHERE id = ?").bind(name, new Date().toISOString(), user.id),
@@ -172,11 +185,7 @@ export const meRoutes = new Hono<AppEnv>()
   /** "Email me about new leads and due tasks" (design §5). Each person's own choice, on by default. */
   .put("/notify-email", requireUser, async (c) => {
     const { on, userId } = await parseJson(c, z.object({ on: z.boolean(), userId: z.string().optional() }));
-    // The page names whose choice this is: a write queued before signing out (in another tab) and in again as
-    // someone else must not change the new person's preference.
-    if (userId !== undefined && userId !== c.get("user").id) {
-      throw new AppError(409, "signed_in_as_someone_else", "You signed in as someone else. Reload the page.");
-    }
+    assertWriteIsForSignedInUser(c, userId);
     await c.env.DB.prepare("UPDATE users SET notify_email = ? WHERE id = ?").bind(on ? 1 : 0, c.get("user").id).run();
     return c.json({ notifyEmail: on });
   });
