@@ -17,6 +17,10 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
   const [error, setError] = useState("");
   const botContainer = useRef<HTMLDivElement>(null);
   const botCheck = useRef<BotCheck | null>(null);
+  const emailInput = useRef<HTMLInputElement>(null);
+  const firstChoice = useRef<HTMLButtonElement>(null);
+  /** Set by "Use a different email", so the email field takes focus once it is back on screen. */
+  const refocusEmail = useRef(false);
   const [emailDomain, setEmailDomain] = useState("company.com");
   /** When this email may ask for another link (link-cooldown.ts); null when it may now. */
   const [linkAllowedFrom, setLinkAllowedFrom] = useState<number | null>(null);
@@ -55,6 +59,17 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
     };
   }, []);
 
+  // As in the mock: after Continue, focus moves to the first choice; back from "Check your email", the email
+  // field is focused with its text selected, ready to fix or replace.
+  useEffect(() => {
+    if (step.kind === "choose") firstChoice.current?.focus();
+    if (step.kind === "email" && refocusEmail.current) {
+      refocusEmail.current = false;
+      emailInput.current?.focus();
+      emailInput.current?.select();
+    }
+  }, [step]);
+
   /** Runs one bot-checked request; every request needs its own Turnstile token. */
   async function withToken(run: (token: string) => Promise<void>) {
     setBusy(true);
@@ -91,9 +106,10 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
       await onSignedIn();
     });
 
-  function startOver() {
-    setEmail("");
+  /** Back to the email step with the email kept, as in the mock. */
+  function backToEmailStep() {
     setError("");
+    refocusEmail.current = true;
     setStep({ kind: "email" });
   }
 
@@ -106,10 +122,9 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
           </div>
           <h1>Check your email</h1>
           <p className="lead" style={{ marginBottom: 20 }}>
-            We sent a sign-in link to <b style={{ color: "var(--ink)" }}>{email}</b>. Open it on this device. It works for 15 minutes; you can
-            ask for another one after that.
+            We sent a sign-in link to <b style={{ color: "var(--ink)" }}>{email}</b>. Open it on this device.
           </p>
-          <button className="btn quiet" type="button" onClick={startOver}>
+          <button className="btn quiet" type="button" onClick={backToEmailStep}>
             Use a different email
           </button>
         </div>
@@ -117,11 +132,12 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
         <div>
           <h1>Sign in</h1>
           <p className="lead">Use your work email.</p>
-          <form className="email-field" onSubmit={submitEmail}>
+          <form className="email-field" onSubmit={submitEmail} autoComplete="on">
             <label className="sr-only" htmlFor="email">
               Work email
             </label>
             <input
+              ref={emailInput}
               id="email"
               type="email"
               inputMode="email"
@@ -142,12 +158,18 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
           {step.kind === "choose" && (
             <div className="choices">
               {step.passkey && (
-                <button className="btn primary lg" type="button" onClick={() => void usePasskey()} disabled={busy}>
+                <button ref={firstChoice} className="btn primary lg" type="button" onClick={() => void usePasskey()} disabled={busy}>
                   <Icon name="key" />
                   Sign in with passkey
                 </button>
               )}
-              <button className={step.passkey ? "btn lg" : "btn primary lg"} type="button" onClick={() => void sendLink()} disabled={busy || linkHeld}>
+              <button
+                ref={step.passkey ? undefined : firstChoice}
+                className={step.passkey ? "btn lg" : "btn primary lg"}
+                type="button"
+                onClick={() => void sendLink()}
+                disabled={busy || linkHeld}
+              >
                 Sign in
               </button>
               <p className="hint" aria-live="polite">

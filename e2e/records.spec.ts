@@ -110,8 +110,8 @@ test("search finds a lead and opens it", async ({ page, isMobile }) => {
   await page.goto("/contacts");
   await expect(page.getByRole("heading", { name: "Contacts" })).toBeVisible();
   if (isMobile) {
-    await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "More" }).click();
-    await page.getByRole("dialog", { name: "More" }).getByRole("link", { name: "Search" }).click();
+    await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Settings" }).click();
+    await page.getByRole("navigation", { name: "More" }).getByRole("button", { name: "Search" }).click();
   } else {
     await page.keyboard.press("ControlOrMeta+k");
   }

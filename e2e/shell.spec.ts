@@ -42,17 +42,20 @@ test("desktop sidebar navigates and marks the current page", async ({ page, isMo
   await expect(sidebar.getByRole("link", { name: "Lite CRM", exact: true })).toHaveAttribute("href", "https://litecrm.org");
 });
 
-test("phone tab bar, with Companies, Settings and the credit under More", async ({ page, isMobile }) => {
+test("phone tab bar is the mock's five tabs; the other pages sit at the top of Settings", async ({ page, isMobile }) => {
   test.skip(!isMobile, "tab bar is phone only");
   setCompanyName("Acme Labs");
   await signInAs(page, "sales");
   const tabs = page.getByRole("navigation", { name: "Main" });
+  await expect(tabs.getByRole("link")).toHaveText(["Leads", "Pipeline", "Tasks", "Contacts", "Settings"]);
   await tabs.getByRole("link", { name: "Tasks" }).click();
   await expect(page.getByRole("heading", { name: "Tasks" })).toBeVisible();
-  await tabs.getByRole("button", { name: "More" }).click();
-  await expect(page.getByRole("link", { name: "Lite CRM is free and open source." })).toBeVisible();
-  await page.getByRole("link", { name: "Companies" }).click();
+  await tabs.getByRole("link", { name: "Settings" }).click();
+  const more = page.getByRole("navigation", { name: "More" });
+  await expect(more.getByRole("link", { name: "Approvals" })).toHaveCount(0);
+  await more.getByRole("link", { name: "Companies" }).click();
   await expect(page.getByRole("heading", { name: "Companies" })).toBeVisible();
+  await expect(tabs.getByRole("link", { name: "Settings" })).toHaveAttribute("aria-current", "page");
 });
 
 test("an unknown path inside the app says so", async ({ page }) => {
