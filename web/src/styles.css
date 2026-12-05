@@ -143,7 +143,7 @@ svg.i { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-widt
 .section-title { display: flex; align-items: center; font-size: .8125rem; font-weight: 600; margin: 0 0 10px; }
 .section-title .grow { flex: 1; }
 .list { border: 1px solid var(--line); border-radius: var(--r-m); overflow: hidden; background: var(--surface); margin-bottom: 22px; }
-.list .item { display: flex; align-items: center; gap: 12px; padding: 8px 14px; min-height: 50px; border-bottom: 1px solid var(--line); }
+.list .item { display: flex; align-items: center; gap: 12px; padding: 0 14px; min-height: 50px; border-bottom: 1px solid var(--line); }
 .list .item:last-child { border: 0; }
 .list .item .grow { flex: 1; min-width: 0; }
 .list .item .grow b { font-weight: 550; display: block; overflow: hidden; text-overflow: ellipsis; }
@@ -547,8 +547,9 @@ button.link:hover { text-decoration: underline; }
 .invoice-head h1 { margin: 0; font-size: 1.375rem; letter-spacing: -.018em; font-weight: 600; }
 .invoice-frame { width: 100%; height: 1100px; border: 1px solid var(--line); border-radius: var(--r, 10px); background: #fff; }
 @media (max-width: 760px) { .invoice-frame { height: 900px; } }
-.check-row { display: flex; align-items: center; gap: 8px; font-size: .8125rem; padding: 3px 0; }
-.check-row input { width: 15px; height: 15px; accent-color: var(--accent); }
+/* Checkbox rows follow the mock's .check pattern (A:431-432): top-aligned, 8px apart, box nudged to the first line. */
+.check-row { display: flex; align-items: flex-start; gap: 8px; font-size: .8125rem; margin: 0 0 8px; }
+.check-row input { margin-top: 3px; accent-color: var(--accent); }
 .invoice-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
 .copy-field { display: flex; gap: 8px; }
 .copy-field input { flex: 1; min-width: 0; height: 34px; border: 1px solid var(--line-strong); border-radius: 8px; padding: 0 10px; font-size: .8125rem; }
