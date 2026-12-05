@@ -299,6 +299,11 @@ function NameField({ me, onError, onMeChanged }: RowProps) {
  * shared `me` end on the person's last choice. Only the newest queued choice is sent. `saved` is what the server
  * holds (the persisted preference before the first write, then the last write that landed); `choice` is the newest
  * choice still on its way; every mounted switch listens, so a remounted one follows writes it didn't start.
+ *
+ * `pending` is the newest write still on its way, so a remounted switch can put it in its own page's save status
+ * (Settings starts a new save group on navigation, and the group the write was first tracked in is gone). A failed
+ * write is reported to the switches mounted when it fails (`errorHandlers`), never to one already unmounted: each
+ * mount removes its handler on unmount, so one failure is shown once, where the person is looking.
  */
 const notifyWrites = {
   chain: Promise.resolve() as Promise<void>,
@@ -306,47 +311,76 @@ const notifyWrites = {
   settled: 0,
   saved: null as boolean | null,
   choice: false,
+  pending: null as Promise<void> | null,
   listeners: new Set<(on: boolean) => void>(),
+  errorHandlers: new Set<(message: string) => void>(),
 };
 const showNotify = (on: boolean) => notifyWrites.listeners.forEach((listener) => listener(on));
+const notifyWritePending = () => notifyWrites.newest > notifyWrites.settled;
+
+/**
+ * Queues the write of `next` behind any earlier one and settles it at module level, so its outcome reaches
+ * whichever switch is mounted when it lands, not only the one that started it.
+ */
+function queueNotifyWrite(next: boolean, onMeChanged: MeChange): Promise<void> {
+  const ticket = ++notifyWrites.newest;
+  const write = notifyWrites.chain.then(async () => {
+    // A newer choice is already queued behind this one: only the newest needs sending.
+    if (ticket !== notifyWrites.newest) return;
+    await api("PUT", "/api/me/notify-email", { on: next });
+    notifyWrites.saved = next;
+    // App-level state, alive whichever tab is open.
+    onMeChanged((current) => ({ ...current, notifyEmail: next }));
+  });
+  notifyWrites.chain = write.catch(() => undefined);
+  notifyWrites.pending = write;
+  write
+    .catch((e: unknown) => {
+      const message = errorMessage(e);
+      notifyWrites.errorHandlers.forEach((report) => report(message));
+      // Back to what the server holds, unless a newer choice is now on its way (it decides).
+      if (ticket === notifyWrites.newest) showNotify(notifyWrites.saved ?? !next);
+    })
+    .finally(() => {
+      notifyWrites.settled = Math.max(notifyWrites.settled, ticket);
+      // Nothing left on its way: the next toggle reads the baseline afresh from `me`, which now holds it.
+      if (!notifyWritePending()) {
+        notifyWrites.saved = null;
+        notifyWrites.pending = null;
+      }
+    });
+  return write;
+}
 
 /** "New lead" and "Due now" emails. Saves at once, like the other switches. */
 function NotifyEmail({ me, onError, onMeChanged }: RowProps) {
   // A choice still being saved (made before this mount) shows as made; otherwise the persisted preference.
-  const [on, setOn] = useState(() => (notifyWrites.newest > notifyWrites.settled ? notifyWrites.choice : me.notifyEmail));
+  const [on, setOn] = useState(() => (notifyWritePending() ? notifyWrites.choice : me.notifyEmail));
   const { track } = useSaveTracker();
   useEffect(() => {
     notifyWrites.listeners.add(setOn);
     return () => void notifyWrites.listeners.delete(setOn);
   }, []);
+  useEffect(() => {
+    notifyWrites.errorHandlers.add(onError);
+    return () => void notifyWrites.errorHandlers.delete(onError);
+  }, [onError]);
+  useEffect(() => {
+    // Remounted while a write started by an earlier mount is still on its way: this page's Saving… covers it, so
+    // a save made here meanwhile (a name, say) can't show Saved while the switch may still fail and revert. Its
+    // failure is reported through errorHandlers above; the tracked copy's rejection is only the indicator's.
+    if (notifyWritePending() && notifyWrites.pending) void track(notifyWrites.pending).catch(() => undefined);
+  }, [track]);
 
   function toggle(next: boolean) {
     onError("");
     if (notifyWrites.saved === null) notifyWrites.saved = me.notifyEmail;
     notifyWrites.choice = next;
     showNotify(next);
-    const ticket = ++notifyWrites.newest;
-    const write = notifyWrites.chain.then(async () => {
-      // A newer choice is already queued behind this one: only the newest needs sending.
-      if (ticket !== notifyWrites.newest) return;
-      await api("PUT", "/api/me/notify-email", { on: next });
-      notifyWrites.saved = next;
-      onMeChanged((current) => ({ ...current, notifyEmail: next }));
-    });
-    notifyWrites.chain = write.catch(() => undefined);
     // Tracked from the moment it is queued, not when it starts: the page's Saving… covers the wait too, so a save
     // that fails meanwhile (a name, say) stays in the same group and can't be followed by a "Saved" for this one.
-    track(write)
-      .catch((e: unknown) => {
-        onError(errorMessage(e));
-        // Back to what the server holds, unless a newer choice is now on its way (it decides).
-        if (ticket === notifyWrites.newest) showNotify(notifyWrites.saved ?? !next);
-      })
-      .finally(() => {
-        notifyWrites.settled = Math.max(notifyWrites.settled, ticket);
-        // Nothing left on its way: the next toggle reads the baseline afresh from `me`, which now holds it.
-        if (notifyWrites.settled === notifyWrites.newest) notifyWrites.saved = null;
-      });
+    // Its failure is reported by queueNotifyWrite to the mounted switch.
+    void track(queueNotifyWrite(next, onMeChanged)).catch(() => undefined);
   }
 
   return (

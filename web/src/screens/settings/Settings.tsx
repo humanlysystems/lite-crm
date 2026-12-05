@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode, useEffect, useMemo } from "react";
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo } from "react";
 import { SaveTrackerContext, useSaveState, useTrackerValue } from "../../components/SaveStatus";
 import { Link, navigate } from "../../lib/router";
 import type { Me, MeChange, Role } from "../../lib/types";
@@ -262,8 +262,10 @@ export function Settings({ me, path, onCompanySaved, onMeChanged }: { me: Me; pa
     if (redirectTo) navigate(redirectTo, { replace: true });
   }, [redirectTo]);
 
-  // Each tab starts with no "Saved" showing, as the mock redraws its head when you move.
-  useEffect(() => {
+  // Each tab starts with no "Saved" showing, as the mock redraws its head when you move. A layout effect, so the
+  // reset lands before the new tab's own effects run: a part that tracks, on mount, a save still on its way (the
+  // work emails switch, ProfilePane.tsx) then joins the new group rather than one this reset discards.
+  useLayoutEffect(() => {
     if (path) reset();
   }, [path, reset]);
 
