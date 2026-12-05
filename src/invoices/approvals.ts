@@ -196,20 +196,39 @@ export async function approveInvoice(env: Env, invoiceId: string, actor: { id: s
     if (next > row.step) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "requested", userIds: await stepRecipients(env.DB, after, next, invoice.submitted_by) });
     return loadInvoice(env.DB, invoiceId);
   }
-  const [fresh, role] = await Promise.all([loadInvoice(env.DB, invoiceId), mainRoleLabel(env.DB, actor.id)]);
+  return sendApprovedInvoice(env, invoiceId, actor, now);
+}
+
+/** The person whose approval completed the route, as printed on the invoice ("Approved by …"). */
+export interface FinalApprover {
+  id: string;
+  name: string;
+  email: string;
+}
+
+/**
+ * Numbers and delivers an invoice whose every approval step is done, as the final approver, with the
+ * submitter's permission covering the seal. A refused Send returns it to draft (recoverRefusedSend).
+ *
+ * Called by the last approval, and by the cron's reconciler (src/jobs/invoice-reconciler.ts) for an invoice
+ * whose last approval was recorded but whose send never finished, so a request that failed part way through
+ * never leaves an invoice that nobody can approve, return or send.
+ */
+export async function sendApprovedInvoice(env: Env, invoiceId: string, approver: FinalApprover, approvedAt: string): Promise<InvoiceRow> {
+  const [fresh, role] = await Promise.all([loadInvoice(env.DB, invoiceId), mainRoleLabel(env.DB, approver.id)]);
   // A concurrent last approver already delivered it: this approval is recorded and there is nothing left to do.
   if (fresh.status !== "awaiting_approval") return fresh;
   let sendResult: Awaited<ReturnType<typeof sendInvoice>>;
   try {
-    sendResult = await sendInvoice(env, invoiceId, fresh.version, actor.id, {
+    sendResult = await sendInvoice(env, invoiceId, fresh.version, approver.id, {
       from: "awaiting_approval",
-      approvedBy: { name: actor.name || actor.email, at: now.slice(0, 10), ...(role ? { role } : {}) },
-      sealUserId: invoice.submitted_by ?? actor.id,
+      approvedBy: { name: approver.name || approver.email, at: approvedAt.slice(0, 10), ...(role ? { role } : {}) },
+      sealUserId: fresh.submitted_by ?? approver.id,
     });
   } catch (error) {
     // This request committed the send itself: deliver it, never mistake it for another approver's send.
     if (error instanceof SendCommittedError) return deliverCommittedSend(env, error);
-    return recoverRefusedSend(env, invoiceId, fresh.version, actor.id, error);
+    return recoverRefusedSend(env, invoiceId, fresh.version, approver.id, error);
   }
   // Outside the recovery on purpose: once numbered, a queue failure is a delivery problem on a sent invoice,
   // which afterSend records as "Email not delivered" (with Email again), as on the ordinary Send path.

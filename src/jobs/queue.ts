@@ -5,6 +5,7 @@ import type { ApprovalNotifyJob } from "../invoices/approvals";
 import { type DocumentJob, completeDocument, prepareSentDocument, remindAndExpireDocuments } from "../documents/flow";
 import { type LeadAssignedJob, remindDueTasks, sendInvoiceApproval, sendLeadAssigned } from "../notify";
 import { cleanUp } from "./cleanup";
+import { reconcileInvoices } from "./invoice-reconciler";
 import { deliverWebhook, markDeliveryDead } from "./webhook-delivery";
 
 /** Every message on the JOBS queue. */
@@ -97,11 +98,15 @@ async function handleDeadLetters(batch: MessageBatch<Job>, env: Env): Promise<vo
   }
 }
 
-/** The cron (every 15 minutes): task reminders, document reminders and expiry, then cleanup. One failing never stops the rest. */
+/**
+ * The cron (every 15 minutes): task reminders, document reminders and expiry, repairs to invoice sends a failure
+ * left unfinished, then cleanup. One failing never stops the rest.
+ */
 export async function handleSchedule(env: Env, now = new Date()): Promise<void> {
   const steps: Array<[string, () => Promise<unknown>]> = [
     ["remindDueTasks", () => remindDueTasks(env, now)],
     ["remindAndExpireDocuments", () => remindAndExpireDocuments(env, now)],
+    ["reconcileInvoices", () => reconcileInvoices(env, now)],
     ["cleanUp", () => cleanUp(env.DB, now)],
   ];
   for (const [name, run] of steps) {

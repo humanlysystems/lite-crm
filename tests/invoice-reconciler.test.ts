@@ -1,0 +1,225 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { SENT_NOT_QUEUED, SendCommittedError, deliverCommittedSend, sentEventId } from "../src/invoices/send";
+import { DELIVERY_STALE_AFTER_MS, OWED_EVENT_AFTER_MS, STRANDED_APPROVAL_AFTER_MS, reconcileInvoices } from "../src/jobs/invoice-reconciler";
+import { handleSchedule } from "../src/jobs/queue";
+import { MINUTE } from "../src/lib/time";
+import { json, sessionAs } from "./helpers";
+import { type Err, type Invoice, newInvoice, runJobs, wonDeal } from "./invoice-fixtures";
+
+// The cron's invoice reconciler (src/jobs/invoice-reconciler.ts). Each test builds the state a run of failures
+// would leave, then checks that one reconciler run repairs it and leaves live work alone.
+
+const RECEIVER = "https://hooks.acme.example/crm";
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+
+async function setting(env: Env, key: string, value: string | null) {
+  if (value === null) await env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(key).run();
+  else
+    await env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .bind(key, value, new Date().toISOString())
+      .run();
+}
+
+const send = (env: Env, cookie: string, inv: { id: string; version: number }) => json<{ invoice: Invoice } & Err>(env, cookie, "POST", `/api/invoices/${inv.id}/send`, { version: inv.version });
+
+/** An Env whose D1 throws on any statement `fails` matches; every other call goes to the real database. */
+function failingDb(env: Env, fails: (sql: string) => boolean, overrides: Partial<Env> = {}): Env {
+  const DB = new Proxy(env.DB, {
+    get(target, key) {
+      if (key === "prepare") {
+        return (sql: string) => {
+          if (fails(sql)) throw new Error("database unavailable");
+          return target.prepare(sql);
+        };
+      }
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { ...env, ...overrides, DB };
+}
+
+const invoiceRow = (env: Env, id: string) =>
+  env.DB.prepare("SELECT status, number, delivery_status, delivery_error, sent_event_owed FROM invoices WHERE id = ?").bind(id).first<{
+    status: string;
+    number: string | null;
+    delivery_status: string | null;
+    delivery_error: string;
+    sent_event_owed: number;
+  }>();
+
+const sentEventDeliveries = (env: Env, invoiceId: string) =>
+  env.DB.prepare("SELECT event_id FROM webhook_deliveries WHERE event = 'invoice.sent' AND event_id = ?").bind(sentEventId(invoiceId)).all<{ event_id: string }>();
+
+// Approval is a workspace setting and webhooks are workspace-wide: each test starts with neither.
+beforeEach(async () => {
+  const { env } = await sessionAs("viewer");
+  await setting(env, "invoice_approval", null);
+  await env.DB.prepare("UPDATE webhooks SET active = 0, archived_at = '2026-01-01T00:00:00.000Z' WHERE archived_at IS NULL").run();
+});
+
+describe("stale deliveries", () => {
+  it("marks a delivery pending past the window as failed, so Email again shows, and leaves a recent one alone", async () => {
+    const { env, cookie, user, jobs, sent } = await sessionAs("admin");
+    const stale = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    const recent = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    expect((await send(env, cookie, stale)).body.invoice.deliveryStatus).toBe("pending");
+    expect((await send(env, cookie, recent)).body.invoice.deliveryStatus).toBe("pending");
+    // The stale one's job was lost: pending for longer than any live job takes.
+    await env.DB.prepare("UPDATE invoices SET delivery_pending_since = ? WHERE id = ?").bind(ago(DELIVERY_STALE_AFTER_MS + MINUTE), stale.id).run();
+    await env.DB.prepare("UPDATE invoices SET delivery_pending_since = ? WHERE id = ?").bind(ago(DELIVERY_STALE_AFTER_MS - 5 * MINUTE), recent.id).run();
+
+    const result = await reconcileInvoices(env);
+    expect(result.deliveriesMarkedFailed).toBeGreaterThanOrEqual(1);
+    expect(await invoiceRow(env, stale.id)).toMatchObject({ status: "sent", delivery_status: "failed", delivery_error: "The email could not be queued" });
+    expect(await invoiceRow(env, recent.id)).toMatchObject({ delivery_status: "pending" });
+
+    // Not re-sent by the reconciler, and a late copy of the given-up job doesn't email the customer either.
+    const staleJob = jobs.filter((j) => j.type === "invoice.deliver" && j.invoiceId === stale.id);
+    jobs.splice(0, jobs.length, ...staleJob);
+    const before = sent.length;
+    await runJobs(env, jobs);
+    expect(sent.length).toBe(before);
+    expect(await invoiceRow(env, stale.id)).toMatchObject({ delivery_status: "failed" });
+  });
+
+  it("runs from the cron", async () => {
+    const { env, cookie, user } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    await env.DB.prepare("UPDATE invoices SET delivery_pending_since = ? WHERE id = ?").bind(ago(DELIVERY_STALE_AFTER_MS + MINUTE), inv.id).run();
+    await handleSchedule(env);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "failed" });
+  });
+});
+
+describe("stranded final approvals", () => {
+  /** An invoice awaiting approval whose only step was approved `approvedAgo` ago, with no send after it. */
+  async function strandedApproval(approvedAgo: number) {
+    const submitter = await sessionAs("sales", { name: "Sam Sales" });
+    const approver = await sessionAs("accounts", { name: "Nadia Saleh" });
+    await submitter.env.DB.prepare("UPDATE users SET can_approve_invoices = 1 WHERE id = ?").bind(approver.user.id).run();
+    await setting(submitter.env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [] }));
+    const inv = await newInvoice(submitter.env, submitter.cookie, (await wonDeal(submitter.env, submitter.user.id)).dealId);
+    expect((await send(submitter.env, submitter.cookie, inv)).body.invoice.status).toBe("awaiting_approval");
+    // The approval was recorded; the request then failed before (and while recovering from) the send.
+    await submitter.env.DB.prepare("UPDATE route_recipients SET status = 'approved', acted_by = ?, acted_at = ? WHERE subject_type = 'invoice' AND subject_id = ? AND status = 'waiting'")
+      .bind(approver.user.id, ago(approvedAgo), inv.id)
+      .run();
+    submitter.jobs.length = 0;
+    return { ...submitter, approver, inv };
+  }
+
+  it("sends it as the last approver, numbered, with its email queued", async () => {
+    const { env, inv, jobs } = await strandedApproval(STRANDED_APPROVAL_AFTER_MS + MINUTE);
+    const result = await reconcileInvoices(env);
+    expect(result.approvalsSent).toBeGreaterThanOrEqual(1);
+    const row = await invoiceRow(env, inv.id);
+    expect(row).toMatchObject({ status: "sent", delivery_status: "pending" });
+    expect(row!.number).toMatch(/^INV-\d{4}$/);
+    expect(jobs.some((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)).toBe(true);
+    const snapshot = await env.DB.prepare("SELECT snapshot FROM invoices WHERE id = ?").bind(inv.id).first<{ snapshot: string }>();
+    expect(JSON.parse(snapshot!.snapshot).approvedBy).toMatchObject({ name: "Nadia Saleh" });
+  });
+
+  it("returns it to draft with the refusal audited and the submitter told, when Send refuses", async () => {
+    const { env, inv, jobs, user } = await strandedApproval(STRANDED_APPROVAL_AFTER_MS + MINUTE);
+    // A readiness refusal: the draft lost its lines.
+    await env.DB.prepare("DELETE FROM invoice_lines WHERE invoice_id = ?").bind(inv.id).run();
+
+    const result = await reconcileInvoices(env);
+    expect(result.approvalsReturnedToDraft).toBeGreaterThanOrEqual(1);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ status: "draft", number: null });
+    const audit = await env.DB.prepare("SELECT detail FROM audit_log WHERE action = 'invoice.send_refused' AND object_id = ?").bind(inv.id).all<{ detail: string }>();
+    expect(audit.results.map((r) => JSON.parse(r.detail))).toEqual([{ code: "no_lines" }]);
+    expect(jobs).toContainEqual(expect.objectContaining({ type: "notify.invoice_approval", invoiceId: inv.id, event: "returned", userIds: [user.id] }));
+  });
+
+  it("leaves a just-approved invoice to the request still sending it, and an invoice with a step still waiting", async () => {
+    const fresh = await strandedApproval(MINUTE);
+    const waiting = await sessionAs("sales");
+    await setting(waiting.env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [] }));
+    const open = await newInvoice(waiting.env, waiting.cookie, (await wonDeal(waiting.env, waiting.user.id)).dealId);
+    expect((await send(waiting.env, waiting.cookie, open)).body.invoice.status).toBe("awaiting_approval");
+    await waiting.env.DB.prepare("UPDATE invoices SET updated_at = ? WHERE id = ?").bind(ago(STRANDED_APPROVAL_AFTER_MS * 4), open.id).run();
+
+    await reconcileInvoices(fresh.env);
+    expect(await invoiceRow(fresh.env, fresh.inv.id)).toMatchObject({ status: "awaiting_approval" });
+    expect(await invoiceRow(fresh.env, open.id)).toMatchObject({ status: "awaiting_approval" });
+  });
+});
+
+describe("invoice.sent events", () => {
+  async function adminWithSentWebhook() {
+    const admin = await sessionAs("admin");
+    const res = await json(admin.env, admin.cookie, "POST", "/api/webhooks", { url: RECEIVER, events: ["invoice.sent"] });
+    expect(res.status).toBe(201);
+    return admin;
+  }
+  const later = () => new Date(Date.now() + OWED_EVENT_AFTER_MS + MINUTE);
+
+  it("are emitted exactly once on the normal path, and the reconciler adds none", async () => {
+    const { env, cookie, user } = await adminWithSentWebhook();
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    expect((await send(env, cookie, inv)).status).toBe(200);
+    expect((await sentEventDeliveries(env, inv.id)).results).toHaveLength(1);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ sent_event_owed: 0 });
+
+    await reconcileInvoices(env, later());
+    expect((await sentEventDeliveries(env, inv.id)).results).toHaveLength(1);
+  });
+
+  it("stay owed when the request can't emit them, and the reconciler emits each once", async () => {
+    const { env, cookie, user } = await adminWithSentWebhook();
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    // The send commits but every webhook lookup fails, so the request emits nothing.
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const noWebhooks = failingDb(env, (sql) => sql.startsWith("SELECT id, events FROM webhooks"));
+    expect((await send(noWebhooks, cookie, inv)).status).toBe(200);
+    quiet.mockRestore();
+    expect((await sentEventDeliveries(env, inv.id)).results).toHaveLength(0);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ status: "sent", sent_event_owed: 1 });
+
+    // Not yet: the sending request owns the event inside the window.
+    await reconcileInvoices(env);
+    expect((await sentEventDeliveries(env, inv.id)).results).toHaveLength(0);
+
+    const result = await reconcileInvoices(env, later());
+    expect(result.sentEventsEmitted).toBeGreaterThanOrEqual(1);
+    expect((await sentEventDeliveries(env, inv.id)).results).toHaveLength(1);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ sent_event_owed: 0 });
+
+    await reconcileInvoices(env, later());
+    expect((await sentEventDeliveries(env, inv.id)).results).toHaveLength(1);
+  });
+
+  it("are owed by invoices only, never credit notes", async () => {
+    const { env, cookie, user } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    const credit = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${inv.id}/credit-note`);
+    expect(credit.status).toBe(201);
+    expect((await send(env, cookie, credit.body.invoice)).body.invoice.number).toMatch(/^CN-\d{4}$/);
+    expect(await invoiceRow(env, credit.body.invoice.id)).toMatchObject({ status: "sent", sent_event_owed: 0 });
+  });
+});
+
+describe("a committed send whose email can't be queued or recorded", () => {
+  it("answers an error instead of a success, and the reconciler later marks the delivery failed", async () => {
+    const { env, cookie, user } = await sessionAs("sales");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    expect((await send(env, cookie, inv)).body.invoice.status).toBe("sent");
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const downQueue = { send: async () => Promise.reject(new Error("queue unavailable")), sendBatch: async () => undefined } as unknown as Queue;
+    const unrecordable = failingDb(env, (sql) => sql.startsWith("UPDATE invoices SET delivery_status = 'failed'"), { JOBS: downQueue });
+    const committed = new SendCommittedError(inv.id, "token-from-the-commit", new Error("audit unavailable"));
+    await expect(deliverCommittedSend(unrecordable, committed)).rejects.toMatchObject({ status: 503, code: SENT_NOT_QUEUED });
+    quiet.mockRestore();
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "pending" });
+
+    await env.DB.prepare("UPDATE invoices SET delivery_pending_since = ? WHERE id = ?").bind(ago(DELIVERY_STALE_AFTER_MS + MINUTE), inv.id).run();
+    await reconcileInvoices(env);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "failed", delivery_error: "The email could not be queued" });
+  });
+});
