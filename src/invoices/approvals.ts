@@ -1,4 +1,4 @@
-import { auditStatement } from "../audit";
+import { auditStatement, auditStatementAfterChange } from "../audit";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
@@ -247,12 +247,15 @@ async function recoverRefusedSend(env: Env, invoiceId: string, version: number, 
   }
   const reason = error instanceof AppError ? error : new AppError(500, "send_failed", "It could not be sent.");
   const now = nowIso();
-  const update = await env.DB
-    .prepare("UPDATE invoices SET status = 'draft', version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'awaiting_approval' AND version = ?")
-    .bind(now, actorId, invoiceId, version)
-    .run();
-  if (update.meta.changes === 1) {
-    await auditStatement(env.DB, { actorId, action: "invoice.send_refused", objectType: "invoice", objectId: invoiceId, detail: { code: reason.code } }).run();
+  // One batch, so the return to draft and its audit row commit together or not at all: a failure between two
+  // separate writes could otherwise leave a draft with no record of why, behind a generic error.
+  const [update] = await env.DB.batch([
+    env.DB
+      .prepare("UPDATE invoices SET status = 'draft', version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'awaiting_approval' AND version = ?")
+      .bind(now, actorId, invoiceId, version),
+    auditStatementAfterChange(env.DB, { actorId, action: "invoice.send_refused", objectType: "invoice", objectId: invoiceId, detail: { code: reason.code } }),
+  ]);
+  if (update!.meta.changes === 1) {
     if (current.submitted_by) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "returned", userIds: [current.submitted_by], note: reason.message });
   }
   // One code for every refusal (the reason's own code is in the audit row): the app reloads the invoice on it,

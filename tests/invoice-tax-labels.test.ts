@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { invoiceView, loadInvoice, loadLines } from "../src/invoices/repo";
 import { json, sessionAs } from "./helpers";
 import { type Err, type Invoice, draftBody, newInvoice, wonDeal } from "./invoice-fixtures";
@@ -194,6 +194,34 @@ describe("tax labels on the paper", () => {
       const sent = await json<{ invoice: Invoice }>(second.env, second.cookie, "POST", `/api/invoices/${invoice.id}/approve`, { note: "" });
       expect(sent.status).toBe(200);
       expect(sent.body.invoice.status).toBe("sent");
+    });
+  });
+
+  it("returns a refused approval to draft and audits it in one write, so a failing audit row leaves neither", async () => {
+    const session = await sessionAs("admin");
+    const { env, cookie } = session;
+    const first = await sessionAs("accounts");
+    const second = await sessionAs("accounts");
+    await withTwoParallelApprovers(env, first.user.id, second.user.id, async () => {
+      const { invoice } = await draftAtVat5(session);
+      await json(env, cookie, "POST", `/api/invoices/${invoice.id}/send`, { version: invoice.version });
+      expect((await json(first.env, first.cookie, "POST", `/api/invoices/${invoice.id}/approve`, { note: "" })).status).toBe(200);
+      await env.DB.prepare("UPDATE invoices SET bill_to = json_set(bill_to, '$.email', '') WHERE id = ?").bind(invoice.id).run();
+      const waitingVersion = (await loadInvoice(env.DB, invoice.id)).version;
+
+      await env.DB.prepare("CREATE TRIGGER fail_refused_audit BEFORE INSERT ON audit_log WHEN NEW.action = 'invoice.send_refused' BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END").run();
+      const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        const failed = await json<Err>(second.env, second.cookie, "POST", `/api/invoices/${invoice.id}/approve`, { note: "" });
+        expect(failed.status).toBe(500);
+      } finally {
+        quiet.mockRestore();
+        await env.DB.prepare("DROP TRIGGER fail_refused_audit").run();
+      }
+      // Neither write stood: the invoice still waits, unchanged, with no refusal recorded.
+      expect(await loadInvoice(env.DB, invoice.id)).toMatchObject({ status: "awaiting_approval", version: waitingVersion });
+      const audits = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'invoice.send_refused' AND object_id = ?").bind(invoice.id).first<{ n: number }>();
+      expect(audits!.n).toBe(0);
     });
   });
 
