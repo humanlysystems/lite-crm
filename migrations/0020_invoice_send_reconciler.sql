@@ -6,12 +6,17 @@
 ALTER TABLE invoices ADD COLUMN delivery_pending_since TEXT;
 UPDATE invoices SET delivery_pending_since = COALESCE(sent_at, updated_at) WHERE delivery_status = 'pending';
 
--- When the delivery job carrying the current view link was accepted by the queue (queueDelivery, after JOBS.send
--- resolved). Cleared whenever the link changes, so it always speaks for the current link. A pending delivery
--- with it set has a job waiting in the queue, however backlogged or paused, and the reconciler leaves it alone;
--- one still unset long after delivery_pending_since never got a job, and the reconciler marks it failed so
--- Email again shows. Invoices pending before this column existed are treated as never queued.
+-- When the delivery job carrying the current view link was handed to the queue: queueDelivery writes it just
+-- before JOBS.send, and if the queue refuses the job it marks the delivery failed instead. Cleared whenever the
+-- link changes, so it always speaks for the current link. A pending delivery with it set has a job in the queue,
+-- however backlogged or paused, and the reconciler leaves it alone (a job that throws on every retry is marked
+-- failed by the dead-letter handler instead); one still unset long after delivery_pending_since never got a job,
+-- and the reconciler marks it failed so Email again shows.
+--
+-- Backfill: deliveries already pending were queued by the code before this column existed (it queued the job in
+-- the same request), so they count as queued from sent_at and the reconciler never times them out.
 ALTER TABLE invoices ADD COLUMN delivery_queued_at TEXT;
+UPDATE invoices SET delivery_queued_at = COALESCE(sent_at, updated_at) WHERE delivery_status = 'pending';
 CREATE INDEX invoices_delivery_pending ON invoices(delivery_pending_since) WHERE delivery_status = 'pending' AND delivery_queued_at IS NULL;
 
 -- 1 from the moment Send numbers an invoice until its invoice.sent webhook event is recorded. Set in the same

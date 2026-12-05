@@ -1,0 +1,44 @@
+import { applyD1Migrations, env } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import { DELIVERY_STALE_AFTER_MS, failStaleDeliveries } from "../src/jobs/invoice-reconciler";
+
+// 0020 adds the queued mark the reconciler relies on. Deliveries already pending on a live install were queued by
+// the code before it (in the same request), so they must count as queued: otherwise the first cron run would fail
+// deliveries whose jobs are only waiting in a paused or backlogged queue, and those jobs would then skip.
+
+const proofDb = (): D1Database => env.MIGRATION_PROOF_DB;
+const migrationsBefore0020 = () => env.TEST_MIGRATIONS.filter((migration) => migration.name < "0020_");
+const migrationsThrough0020 = () => env.TEST_MIGRATIONS.filter((migration) => migration.name < "0021_");
+
+const SENT_AT = "2026-11-01T09:00:00.000Z";
+
+function sentInvoice(db: D1Database, id: string, number: string, deliveryStatus: string | null): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO invoices (id, number, status, template_id, currency, issue_date, due_date, subtotal_minor, tax_minor, total_minor, delivery_status, sent_at, created_at, updated_at)
+       VALUES (?, ?, 'sent', 'template-standard', 'AED', '2026-11-01', '2026-12-01', 10000, 500, 10500, ?, ?, ?, ?)`,
+    )
+    .bind(id, number, deliveryStatus, SENT_AT, SENT_AT, SENT_AT);
+}
+
+describe("0020 on a populated database", () => {
+  it("treats deliveries already pending as queued, so the reconciler never times them out", async () => {
+    const db = proofDb();
+    await applyD1Migrations(db, migrationsBefore0020());
+    await db.batch([sentInvoice(db, "inv-pending", "INV-0001", "pending"), sentInvoice(db, "inv-failed", "INV-0002", "failed"), sentInvoice(db, "inv-sent", "INV-0003", "sent")]);
+
+    await applyD1Migrations(db, migrationsThrough0020());
+
+    const marks = await db.prepare("SELECT id, delivery_queued_at, delivery_pending_since FROM invoices ORDER BY id").all();
+    expect(marks.results).toEqual([
+      { id: "inv-failed", delivery_queued_at: null, delivery_pending_since: null },
+      { id: "inv-pending", delivery_queued_at: SENT_AT, delivery_pending_since: SENT_AT },
+      { id: "inv-sent", delivery_queued_at: null, delivery_pending_since: null },
+    ]);
+
+    // Long past the window: the queued job is still left to deliver (or to the dead-letter handler if it dies).
+    const muchLater = new Date(Date.parse(SENT_AT) + DELIVERY_STALE_AFTER_MS * 100);
+    expect(await failStaleDeliveries(db, muchLater)).toBe(0);
+    expect(await db.prepare("SELECT delivery_status FROM invoices WHERE id = 'inv-pending'").first()).toEqual({ delivery_status: "pending" });
+  });
+});

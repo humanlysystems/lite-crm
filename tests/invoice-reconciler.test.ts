@@ -157,6 +157,23 @@ describe("stale deliveries", () => {
     expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "sent" });
   });
 
+  it("records the queued mark before the queue accepts the job, so an accepted job is never timed out", async () => {
+    const { env, cookie, user } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    // The queue looks at the invoice at the moment it is handed the job: the mark is already there.
+    const marksSeenByQueue: (string | null)[] = [];
+    const inspectingQueue = {
+      send: async () => {
+        const row = await env.DB.prepare("SELECT delivery_queued_at FROM invoices WHERE id = ?").bind(inv.id).first<{ delivery_queued_at: string | null }>();
+        marksSeenByQueue.push(row!.delivery_queued_at);
+      },
+      sendBatch: async () => undefined,
+    } as unknown as Queue;
+    expect((await send({ ...env, JOBS: inspectingQueue }, cookie, inv)).status).toBe(200);
+    expect(marksSeenByQueue).toHaveLength(1);
+    expect(marksSeenByQueue[0]).not.toBeNull();
+  });
+
   it("drops a stale job that arrives after Email again, and the new job delivers", async () => {
     const { env, cookie, user, jobs, sent } = await sessionAs("admin");
     const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
@@ -490,13 +507,16 @@ describe("a committed send whose email can't be queued or recorded", () => {
     expect((await send(env, cookie, inv)).body.invoice.status).toBe("sent");
     const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
-    // As the numbering commit leaves it: pending, with no job queued for its link yet.
+    // As the numbering commit leaves it: pending, with no job queued for its link yet. D1 is down for the queued
+    // mark, which is written before anything is queued, so no job is handed to the queue at all.
     await env.DB.prepare("UPDATE invoices SET delivery_queued_at = NULL WHERE id = ?").bind(inv.id).run();
-    const downQueue = { send: async () => Promise.reject(new Error("queue unavailable")), sendBatch: async () => undefined } as unknown as Queue;
-    const unrecordable = failingDb(env, (sql) => sql.startsWith("UPDATE invoices SET delivery_status = 'failed'"), { JOBS: downQueue });
+    const queued: unknown[] = [];
+    const recordingQueue = { send: async (job: unknown) => void queued.push(job), sendBatch: async () => undefined } as unknown as Queue;
+    const unrecordable = failingDb(env, (sql) => sql.startsWith("UPDATE invoices SET delivery_"), { JOBS: recordingQueue });
     const committed = new SendCommittedError(inv.id, "token-from-the-commit", new Error("audit unavailable"));
     await expect(deliverCommittedSend(unrecordable, committed)).rejects.toMatchObject({ status: 503, code: SENT_NOT_QUEUED });
     quiet.mockRestore();
+    expect(queued).toEqual([]);
     expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "pending" });
 
     await env.DB.prepare("UPDATE invoices SET delivery_pending_since = ? WHERE id = ?").bind(ago(DELIVERY_STALE_AFTER_MS + MINUTE), inv.id).run();

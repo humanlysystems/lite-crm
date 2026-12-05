@@ -229,14 +229,27 @@ export const EMAIL_NOT_QUEUED = "email_not_queued";
  * Queues the delivery email for an invoice whose delivery_status is already 'pending', and returns whether it was
  * queued. Shared by afterSend (a fresh Send or the last approval), Email again and a new view link.
  *
- * Once the queue has accepted the job, delivery_queued_at records it, guarded on this delivery's link: the
- * reconciler then knows a job exists and never fails the delivery just because the queue is slow or paused.
+ * The queued mark (delivery_queued_at) is written first, guarded on this delivery's link, and only then is the job
+ * handed to the queue; the reconciler never fails a delivery carrying the mark, however slow or paused the queue.
+ * Written after JOBS.send instead, a failed mark would leave an accepted job that the reconciler, not seeing the
+ * mark, gives up on (and the job then skips): an accepted email never sent. In this order a failed mark throws
+ * before any job exists, leaving the delivery pending with no mark, which the reconciler correctly marks failed
+ * once its window passes.
  *
  * The invoice is already numbered and sent when this runs, so a queue failure must not undo or hide that: it is
  * recorded as a failed delivery, which the app shows as "Email not delivered" with Email again, the same state a
  * failed delivery job leaves. Without it the invoice would say "Email queued" forever with no job behind it.
+ * Known gap: if the queue refuses and recording that failure fails too, the delivery stays pending with the mark
+ * set and nothing in the queue. It takes both the queue and D1 failing within one request.
  */
 export async function queueDelivery(env: Env, invoiceId: string, viewToken: string): Promise<boolean> {
+  const viewTokenHash = await sha256Hex(viewToken);
+  // Throws on a D1 failure, before anything is queued (see above).
+  const marked = await env.DB.prepare("UPDATE invoices SET delivery_queued_at = ? WHERE id = ? AND view_token_hash = ? AND delivery_status = 'pending'")
+    .bind(nowIso(), invoiceId, viewTokenHash)
+    .run();
+  // Nothing is pending for this link any more (a newer link or an outcome landed meanwhile): a job would only skip.
+  if (marked.meta.changes === 0) return true;
   const job: InvoiceDeliverJob = { type: "invoice.deliver", invoiceId, viewToken };
   try {
     await env.JOBS.send(job);
@@ -247,28 +260,11 @@ export async function queueDelivery(env: Env, invoiceId: string, viewToken: stri
     await env.DB.prepare(
       "UPDATE invoices SET delivery_status = 'failed', delivery_error = ? WHERE id = ? AND view_token_hash = ? AND delivery_status = 'pending'",
     )
-      .bind(DELIVERY_NOT_QUEUED, invoiceId, await sha256Hex(viewToken))
+      .bind(DELIVERY_NOT_QUEUED, invoiceId, viewTokenHash)
       .run();
     return false;
   }
-  await recordDeliveryQueued(env.DB, invoiceId, viewToken);
   return true;
-}
-
-/**
- * Marks this link's delivery as having a job in the queue. A failure is only logged: the job is queued and will
- * deliver; at worst the reconciler, not seeing the mark, fails a delivery the job has not reached yet, which is
- * what it did before this mark existed (Email again then shows).
- */
-async function recordDeliveryQueued(db: D1Database, invoiceId: string, viewToken: string): Promise<void> {
-  try {
-    await db
-      .prepare("UPDATE invoices SET delivery_queued_at = ? WHERE id = ? AND view_token_hash = ? AND delivery_status = 'pending'")
-      .bind(nowIso(), invoiceId, await sha256Hex(viewToken))
-      .run();
-  } catch (error) {
-    console.error(JSON.stringify({ level: "error", invoiceId, message: error instanceof Error ? error.message : String(error) }));
-  }
 }
 
 /** Queues the email and the webhook event for a freshly sent invoice, and returns the invoice as it now stands. */
