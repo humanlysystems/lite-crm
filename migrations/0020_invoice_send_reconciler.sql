@@ -2,9 +2,11 @@
 -- failures left half-finished.
 
 -- When delivery_status last became 'pending' (Send, the last approval, Email again, or a new view link while
--- pending). sent_at stands in for invoices already pending when this column was added.
+-- pending). Invoices already pending when this column was added start their window at the upgrade itself: before
+-- 0020, Email again changed neither sent_at nor updated_at, so either would date a just-resent delivery weeks back
+-- and the backstop would fail it while its job is still queued.
 ALTER TABLE invoices ADD COLUMN delivery_pending_since TEXT;
-UPDATE invoices SET delivery_pending_since = COALESCE(sent_at, updated_at) WHERE delivery_status = 'pending';
+UPDATE invoices SET delivery_pending_since = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE delivery_status = 'pending';
 
 -- When the delivery job carrying the current view link was about to be handed to the queue: queueDelivery writes
 -- it just before JOBS.send, and if the queue refuses the job it marks the delivery failed instead. Cleared whenever
@@ -16,11 +18,11 @@ UPDATE invoices SET delivery_pending_since = COALESCE(sent_at, updated_at) WHERE
 -- (the request died before JOBS.send, the message expired), so no mark can strand a delivery.
 --
 -- Backfill: deliveries already pending were mostly queued by the code before this column existed (it queued the job
--- in the same request), so they count as queued from sent_at; otherwise the first cron run would fail deliveries
+-- in the same request), so they count as queued from the upgrade; otherwise the first cron run would fail deliveries
 -- whose jobs are only waiting in a paused or backlogged queue. The few whose job never reached the queue, or whose
 -- job carries a link rotated before the upgrade, are caught by the backstop instead.
 ALTER TABLE invoices ADD COLUMN delivery_queued_at TEXT;
-UPDATE invoices SET delivery_queued_at = COALESCE(sent_at, updated_at) WHERE delivery_status = 'pending';
+UPDATE invoices SET delivery_queued_at = delivery_pending_since WHERE delivery_status = 'pending';
 -- Serves both reconciler repairs: the 30-minute one for unmarked deliveries and the backstop for every pending one.
 CREATE INDEX invoices_delivery_pending ON invoices(delivery_pending_since) WHERE delivery_status = 'pending';
 

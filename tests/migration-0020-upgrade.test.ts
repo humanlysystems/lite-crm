@@ -27,24 +27,34 @@ describe("0020 on a populated database", () => {
     await applyD1Migrations(db, migrationsBefore0020());
     await db.batch([sentInvoice(db, "inv-pending", "INV-0001", "pending"), sentInvoice(db, "inv-failed", "INV-0002", "failed"), sentInvoice(db, "inv-sent", "INV-0003", "sent")]);
 
+    const upgradedFrom = Date.now();
     await applyD1Migrations(db, migrationsThrough0020());
 
+    // The window starts at the upgrade, not at sent_at: before 0020 Email again left sent_at and updated_at alone, so
+    // a delivery resent just before upgrading would otherwise look weeks old and the backstop would fail it.
+    const pending = await db.prepare("SELECT delivery_queued_at, delivery_pending_since FROM invoices WHERE id = 'inv-pending'").first<{ delivery_queued_at: string; delivery_pending_since: string }>();
+    const upgradedAt = pending!.delivery_pending_since;
+    expect(pending!.delivery_queued_at).toBe(upgradedAt);
+    expect(upgradedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect(Date.parse(upgradedAt)).toBeGreaterThanOrEqual(upgradedFrom - 1000);
     const marks = await db.prepare("SELECT id, delivery_queued_at, delivery_pending_since FROM invoices ORDER BY id").all();
     expect(marks.results).toEqual([
       { id: "inv-failed", delivery_queued_at: null, delivery_pending_since: null },
-      { id: "inv-pending", delivery_queued_at: SENT_AT, delivery_pending_since: SENT_AT },
+      { id: "inv-pending", delivery_queued_at: upgradedAt, delivery_pending_since: upgradedAt },
       { id: "inv-sent", delivery_queued_at: null, delivery_pending_since: null },
     ]);
 
-    // Long past the window: the queued job is still left to deliver (or to the dead-letter handler if it dies).
-    const muchLater = new Date(Date.parse(SENT_AT) + DELIVERY_STALE_AFTER_MS * 100);
+    // Even with sent_at weeks back, the first cron runs leave it alone, and long past the 30-minute window the queued
+    // job is still left to deliver (or to the dead-letter handler if it dies).
+    expect(await failExpiredDeliveries(db, new Date(Date.parse(upgradedAt) + 60_000))).toBe(0);
+    const muchLater = new Date(Date.parse(upgradedAt) + DELIVERY_STALE_AFTER_MS * 100);
     expect(await failStaleDeliveries(db, muchLater)).toBe(0);
     expect(await failExpiredDeliveries(db, muchLater)).toBe(0);
     expect(await db.prepare("SELECT delivery_status FROM invoices WHERE id = 'inv-pending'").first()).toEqual({ delivery_status: "pending" });
 
     // Past the queue's message retention no job can still be waiting (one may never have reached the queue, or
     // carries a link rotated before the upgrade): the backstop fails it, so Email again shows.
-    const pastRetention = new Date(Date.parse(SENT_AT) + DELIVERY_BACKSTOP_AFTER_MS + 60_000);
+    const pastRetention = new Date(Date.parse(upgradedAt) + DELIVERY_BACKSTOP_AFTER_MS + 60_000);
     expect(await failExpiredDeliveries(db, pastRetention)).toBe(1);
     expect(await db.prepare("SELECT delivery_status, delivery_claim_id FROM invoices WHERE id = 'inv-pending'").first()).toEqual({ delivery_status: "failed", delivery_claim_id: null });
   });
