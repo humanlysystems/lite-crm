@@ -1,7 +1,7 @@
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { z } from "zod";
-import { auditStatement } from "../audit";
+import { auditStatement, auditStatementAfterChange } from "../audit";
 import { requireRole, requireUser } from "../auth/require-user";
 import { assertEnabledCurrency } from "../crm/currencies";
 import { canSee, ownerScope } from "../crm/visibility";
@@ -28,7 +28,18 @@ import {
   replaceLinesStatements,
   todayIso,
 } from "../invoices/repo";
-import { EMAIL_NOT_QUEUED, SendCommittedError, afterSend, deliverCommittedSend, queueDelivery, sendInvoice, showSentInvoice, viewPath } from "../invoices/send";
+import {
+  DELIVERY_NOT_IN_PROGRESS,
+  EMAIL_NOT_QUEUED,
+  SendCommittedError,
+  afterSend,
+  deliverCommittedSend,
+  deliveryInProgress,
+  queueDelivery,
+  sendInvoice,
+  showSentInvoice,
+  viewPath,
+} from "../invoices/send";
 import { randomToken, sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
@@ -501,9 +512,15 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const invoice = await visibleInvoice(c);
     if (!invoice.number) throw new AppError(409, "not_sent", "Send the invoice first.");
     const viewToken = randomToken();
-    await c.env.DB.prepare("UPDATE invoices SET view_token_hash = ?, delivery_status = 'pending', delivery_error = '', delivery_pending_since = ?, delivery_queued_at = NULL WHERE id = ?")
+    // Refused while the current email may be on its way (claimed by its job), as for a new view link: that email's
+    // link would die on arrival and the customer would get two. Checked in the same statement that replaces it.
+    const replaced = await c.env.DB.prepare(
+      `UPDATE invoices SET view_token_hash = ?, delivery_status = 'pending', delivery_error = '', delivery_pending_since = ?, delivery_queued_at = NULL, delivery_claimed_at = NULL
+        WHERE id = ? AND ${DELIVERY_NOT_IN_PROGRESS}`,
+    )
       .bind(await sha256Hex(viewToken), nowIso(), invoice.id)
       .run();
+    if (replaced.meta.changes === 0) throw deliveryInProgress();
     // A queue failure is recorded as "Email not delivered" (Email again stays available), as on Send. Unlike
     // Send, nothing else happened on this request, so it is answered as an error rather than a success.
     if (!(await queueDelivery(c.env, invoice.id, viewToken))) {
@@ -515,22 +532,27 @@ export const invoiceRoutes = new Hono<AppEnv>()
   // A new public link (shown once, to copy); the previous one stops working. A delivery job still waiting then
   // carries a dead link and does nothing (deliverInvoice), so while the delivery is pending a replacement job
   // carrying the new link is queued here; if that fails, queueDelivery marks the delivery failed (Email again).
+  // Once that job has claimed the delivery the email may already be on its way with the current link, so the link
+  // is not replaced then (409 delivery_in_progress) until the job records its outcome, moments later.
   .post("/:id/view-link", INVOICE_WRITERS, async (c) => {
     const invoice = await visibleInvoice(c);
     if (!invoice.number) throw new AppError(409, "not_sent", "Send the invoice first.");
     const viewToken = randomToken();
     const actor = c.get("user");
-    // Pending or not is read in the same statement that replaces the link, so a delivery job finishing meanwhile
-    // can't leave a pending delivery without a job for the new link. The queued mark belongs to the old link.
+    // Claimed or not, and pending or not, are read in the same statement that replaces the link: a job claiming
+    // meanwhile makes this match nothing, and a job finishing meanwhile can't leave a pending delivery without a
+    // job for the new link. The queued mark belongs to the old link. The audit row is written only on a change.
     const [rotated] = await c.env.DB.batch([
       c.env.DB.prepare(
         `UPDATE invoices SET view_token_hash = ?, delivery_queued_at = NULL,
                 delivery_pending_since = CASE WHEN delivery_status = 'pending' THEN ? ELSE delivery_pending_since END
-          WHERE id = ? RETURNING delivery_status`,
+          WHERE id = ? AND ${DELIVERY_NOT_IN_PROGRESS} RETURNING delivery_status`,
       ).bind(await sha256Hex(viewToken), nowIso(), invoice.id),
-      auditStatement(c.env.DB, { actorId: actor.id, action: "invoice.view_link_created", objectType: "invoice", objectId: invoice.id }),
+      auditStatementAfterChange(c.env.DB, { actorId: actor.id, action: "invoice.view_link_created", objectType: "invoice", objectId: invoice.id }),
     ]);
-    const deliveryPending = (rotated!.results as { delivery_status: string | null }[])[0]?.delivery_status === "pending";
+    const rotatedRows = rotated!.results as { delivery_status: string | null }[];
+    if (rotatedRows.length === 0) throw deliveryInProgress();
+    const deliveryPending = rotatedRows[0]!.delivery_status === "pending";
     if (deliveryPending) await queueReplacementDelivery(c.env, invoice.id, viewToken);
     return c.json({ url: `${c.env.APP_ORIGIN}${viewPath(viewToken)}` });
   })
@@ -539,8 +561,10 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const actor = c.get("user");
     await c.env.DB.batch([
       // A pending delivery's queued job carries the revoked link and will do nothing (deliverInvoice): clearing
-      // its queued mark lets the reconciler mark it failed once its window passes, so Email again shows.
-      c.env.DB.prepare("UPDATE invoices SET view_token_hash = NULL, delivery_queued_at = NULL WHERE id = ?").bind(invoice.id),
+      // its queued mark lets the reconciler mark it failed once its window passes, so Email again shows. Revoking is
+      // never refused, even while a job is mailing the link (claimed): that job then cannot record the email as
+      // sent (deliverInvoice), so the reconciler fails it the same way and the customer can be sent a working link.
+      c.env.DB.prepare("UPDATE invoices SET view_token_hash = NULL, delivery_queued_at = NULL, delivery_claimed_at = NULL WHERE id = ?").bind(invoice.id),
       auditStatement(c.env.DB, { actorId: actor.id, action: "invoice.view_link_revoked", objectType: "invoice", objectId: invoice.id }),
     ]);
     return c.json({ ok: true });

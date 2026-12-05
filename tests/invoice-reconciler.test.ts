@@ -393,6 +393,96 @@ describe("a new view link while the email is still queued", () => {
     expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "failed", delivery_error: "The email could not be queued" });
   });
 
+  it("is refused while the job is handing the email to the provider, so the customer gets one email with a live link", async () => {
+    const { env, cookie, user, jobs, sent } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    expect((await send(env, cookie, inv)).body.invoice.deliveryStatus).toBe("pending");
+    const job = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)! as { viewToken: string } & Job;
+    jobs.length = 0;
+
+    // The job has claimed the delivery and pauses inside the provider call: someone asks for a new link, and for
+    // Email again, right then.
+    const during: { status: number; code?: string; message?: string }[] = [];
+    const pausingEmail = {
+      send: async (message: EmailMessageBuilder) => {
+        for (const path of ["view-link", "resend"]) {
+          const res = await json<Err>(env, cookie, "POST", `/api/invoices/${inv.id}/${path}`);
+          during.push({ status: res.status, code: res.body.error?.code, message: res.body.error?.message });
+        }
+        return env.EMAIL.send(message);
+      },
+    } as unknown as SendEmail;
+    const before = sent.length;
+    await runJobs({ ...env, EMAIL: pausingEmail }, [job]);
+
+    const refused = { status: 409, code: "delivery_in_progress", message: "The email is being sent. Try again in a moment." };
+    expect(during).toEqual([refused, refused]);
+    expect(jobs.some((j) => j.type === "invoice.deliver")).toBe(false);
+    expect(sent.length).toBe(before + 1);
+    expect(JSON.stringify(sent.at(-1))).toContain(`/i/${job.viewToken}`);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "sent" });
+    // Once the outcome is recorded the link can be replaced again.
+    expect((await newLink(env, cookie, inv.id)).status).toBe(200);
+  });
+
+  it("makes a job paused before claiming skip when the link was replaced meanwhile; the replacement mails once", async () => {
+    const { env, cookie, user, jobs, sent } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    expect((await send(env, cookie, inv)).body.invoice.deliveryStatus).toBe("pending");
+    const oldJob = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
+    jobs.length = 0;
+
+    // The old job has passed its link check and is rendering the PDF when the new link is made.
+    let newLinkStatus = 0;
+    const pausingBrowser = {
+      quickAction: async (action: string, options: { html?: string }) => {
+        newLinkStatus = (await newLink(env, cookie, inv.id)).status;
+        return env.BROWSER.quickAction(action as never, options as never);
+      },
+    } as unknown as BrowserRun;
+    const before = sent.length;
+    await runJobs({ ...env, BROWSER: pausingBrowser }, [oldJob]);
+    expect(newLinkStatus).toBe(200);
+    expect(sent.length).toBe(before);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "pending" });
+
+    const replacement = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)! as { viewToken: string } & Job;
+    expect(replacement).toBeDefined();
+    await runJobs(env, [replacement]);
+    expect(sent.length).toBe(before + 1);
+    expect(JSON.stringify(sent.at(-1))).toContain(`/i/${replacement.viewToken}`);
+    expect(await invoiceRow(env, inv.id)).toMatchObject({ delivery_status: "sent" });
+  });
+
+  it("lets a retry of the same job finish a delivery it claimed before crashing", async () => {
+    const { env, cookie, user, jobs, sent } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    const job = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id)!;
+    jobs.length = 0;
+    // As a worker that died after claiming leaves it: still pending, claimed, same link.
+    await env.DB.prepare("UPDATE invoices SET delivery_claimed_at = ? WHERE id = ?").bind(ago(MINUTE), inv.id).run();
+    expect((await newLink(env, cookie, inv.id)).status).toBe(409);
+
+    const before = sent.length;
+    await runJobs(env, [job]);
+    expect(sent.length).toBe(before + 1);
+    expect(await env.DB.prepare("SELECT delivery_status, delivery_claimed_at FROM invoices WHERE id = ?").bind(inv.id).first()).toEqual({ delivery_status: "sent", delivery_claimed_at: null });
+  });
+
+  it("writes the audit row only when the link was replaced", async () => {
+    const { env, cookie, user, jobs } = await sessionAs("admin");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    jobs.length = 0;
+    const created = () => env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'invoice.view_link_created' AND object_id = ?").bind(inv.id).first<{ n: number }>();
+    expect((await newLink(env, cookie, inv.id)).status).toBe(200);
+    expect((await created())!.n).toBe(1);
+    await env.DB.prepare("UPDATE invoices SET delivery_claimed_at = ? WHERE id = ?").bind(ago(MINUTE), inv.id).run();
+    expect((await newLink(env, cookie, inv.id)).status).toBe(409);
+    expect((await created())!.n).toBe(1);
+  });
+
   it("queues nothing when the email already went out", async () => {
     const { env, cookie, user, jobs } = await sessionAs("admin");
     const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);

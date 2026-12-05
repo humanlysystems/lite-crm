@@ -19,6 +19,15 @@ ALTER TABLE invoices ADD COLUMN delivery_queued_at TEXT;
 UPDATE invoices SET delivery_queued_at = COALESCE(sent_at, updated_at) WHERE delivery_status = 'pending';
 CREATE INDEX invoices_delivery_pending ON invoices(delivery_pending_since) WHERE delivery_status = 'pending' AND delivery_queued_at IS NULL;
 
+-- When the delivery job for the current link claimed the delivery, just before handing the email to the mail
+-- provider (deliverInvoice). While it is set on a pending delivery the email may be on its way with that link, so a
+-- new view link or Email again is refused until the job records its outcome (which clears it). A separate column
+-- rather than a new delivery_status value such as 'sending': delivery_status has a CHECK constraint (0006), and
+-- widening it means rebuilding invoices, which other tables reference by foreign key; a nullable column needs no
+-- rebuild, and everything that reads delivery_status (the app's "Email queued", the reconciler) keeps working
+-- because a claimed delivery is still 'pending'. Existing rows start unclaimed.
+ALTER TABLE invoices ADD COLUMN delivery_claimed_at TEXT;
+
 -- 1 from the moment Send numbers an invoice until its invoice.sent webhook event is recorded. Set in the same
 -- batch as the numbering, so the event is owed even when every later step of that request fails; the reconciler
 -- emits whatever is still owed. Invoices sent before this column existed already had their chance: 0.
