@@ -98,4 +98,27 @@ describe("0020 while the previous Worker is still serving", () => {
       .all<RouteRow>();
     expect(routeApprovedFor(route.results, 3)).toBe(true);
   });
+
+  it("starts the delivery window when the previous Worker sends or emails again without writing it", async () => {
+    const db = proofDb();
+    await applyD1Migrations(db, migrationsThrough0020());
+    await db.batch([sentInvoice(db, "inv-roll-old", "INV-0101", "failed"), sentInvoice(db, "inv-roll-new", "INV-0102", "failed")]);
+    const before = Date.now();
+
+    // The previous Worker's Email again: a new link and 'pending', with no delivery_pending_since.
+    await db.prepare("UPDATE invoices SET view_token_hash = 'old-worker-hash', delivery_status = 'pending', delivery_error = '' WHERE id = 'inv-roll-old'").run();
+    const old = await db.prepare("SELECT delivery_pending_since, delivery_queued_at FROM invoices WHERE id = 'inv-roll-old'").first<{ delivery_pending_since: string; delivery_queued_at: string }>();
+    expect(Date.parse(old!.delivery_pending_since)).toBeGreaterThanOrEqual(before - 1000);
+    expect(old!.delivery_queued_at).toBe(old!.delivery_pending_since);
+    // Queued at the rollout: neither repair fails it straight away.
+    expect(await failStaleDeliveries(db, new Date(Date.parse(old!.delivery_pending_since) + DELIVERY_STALE_AFTER_MS * 2))).toBe(0);
+
+    // The current code writes its own window in the same UPDATE; the trigger leaves it as written.
+    const mine = "2026-12-05T10:00:00.000Z";
+    await db
+      .prepare("UPDATE invoices SET view_token_hash = 'new-worker-hash', delivery_status = 'pending', delivery_pending_since = ?, delivery_queued_at = NULL WHERE id = 'inv-roll-new'")
+      .bind(mine)
+      .run();
+    expect(await db.prepare("SELECT delivery_pending_since, delivery_queued_at FROM invoices WHERE id = 'inv-roll-new'").first()).toEqual({ delivery_pending_since: mine, delivery_queued_at: null });
+  });
 });

@@ -526,9 +526,15 @@ export const invoiceRoutes = new Hono<AppEnv>()
     if (replaced.meta.changes === 0) throw deliveryInProgress();
     // A queue failure is recorded as "Email not delivered" (Email again stays available), as on Send. Unlike
     // Send, nothing else happened on this request, so it is answered as an error rather than a success.
-    if (!(await queueDelivery(c.env, invoice.id, viewToken))) {
-      throw new AppError(503, EMAIL_NOT_QUEUED, "The email could not be queued. Try Email again.");
+    // The old link is already gone, so every failure from here on answers EMAIL_NOT_QUEUED, which makes the page
+    // reload the invoice; a database error inside queueDelivery is left for the reconciler to settle.
+    let queued = false;
+    try {
+      queued = await queueDelivery(c.env, invoice.id, viewToken);
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", route: "invoices.resend", message: error instanceof Error ? error.message : String(error) }));
     }
+    if (!queued) throw new AppError(503, EMAIL_NOT_QUEUED, "The email could not be queued. Try Email again.");
     return c.json({ invoice: await fullJson(c, await loadInvoice(c.env.DB, invoice.id)) });
   })
 

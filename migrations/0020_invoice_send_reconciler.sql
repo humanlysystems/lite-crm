@@ -83,3 +83,22 @@ BEGIN
      SET route_version = (SELECT i.version FROM invoices i WHERE i.id = NEW.subject_id)
    WHERE id = NEW.id;
 END;
+
+-- Rollout window: scripts/deploy.mjs applies migrations before the new Worker goes live, so for a short while the
+-- previous Worker can Send or Email again without writing delivery_pending_since (it doesn't know the column), and
+-- the backfill above has already run. Those writes always replace the view link and set delivery 'pending' and
+-- the previous Worker queues the job in the same request, so this starts the window and the queued mark at that
+-- moment, as the backfill does. The current code always writes a new delivery_pending_since in that same UPDATE, so
+-- the trigger never fires for it (kept for the rollout; harmless after).
+CREATE TRIGGER invoices_delivery_pending_since_rollout
+AFTER UPDATE OF view_token_hash ON invoices
+FOR EACH ROW
+WHEN NEW.delivery_status = 'pending' AND NEW.delivery_pending_since IS OLD.delivery_pending_since
+BEGIN
+  UPDATE invoices
+     SET delivery_pending_since = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+         delivery_queued_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+         delivery_claim_id = NULL,
+         delivery_claimed_at = NULL
+   WHERE id = NEW.id;
+END;
