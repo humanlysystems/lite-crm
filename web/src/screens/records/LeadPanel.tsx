@@ -188,7 +188,7 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
         {lead.message && (
           <>
             <dt>Message</dt>
-            <dd>{lead.message}</dd>
+            <dd className="typed-text">{lead.message}</dd>
           </>
         )}
       </dl>
@@ -213,7 +213,7 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
               {Object.entries(lead.extra).map(([k, v]) => (
                 <div key={k} style={{ display: "contents" }}>
                   <dt>{k}</dt>
-                  <dd>{v}</dd>
+                  <dd className="typed-text">{v}</dd>
                 </div>
               ))}
             </dl>

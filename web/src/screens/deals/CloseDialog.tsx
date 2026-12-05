@@ -6,7 +6,10 @@ import { type CloseReason, type Deal, loadCloseReasons } from "../../lib/deals";
 import { errorMessage } from "../../lib/errors";
 import { formatMoney, parseMoney } from "../../lib/money";
 
+// The field hints are 12px as the mock writes them (M:968-969). The won legend's hint has no size of its own in the
+// mock (M:978), so it takes the legend's 13px (M:279).
 const OPTIONAL_HINT_STYLE = { fontSize: ".75rem" } as const;
+const LEGEND_OPTIONAL_HINT_STYLE = { fontWeight: 400, fontSize: ".8125rem" } as const;
 
 interface CloseDialogProps {
   deal: Deal;
@@ -113,7 +116,7 @@ export function CloseDialog({ deal, outcome, pocLive, onClose, onClosed }: Close
           <legend>
             {lost ? "Why was it lost?" : "Why did we win?"}
             {!lost && (
-              <span className="faint" style={{ fontWeight: 400, ...OPTIONAL_HINT_STYLE }}>
+              <span className="faint" style={LEGEND_OPTIONAL_HINT_STYLE}>
                 {" "}
                 Optional
               </span>
