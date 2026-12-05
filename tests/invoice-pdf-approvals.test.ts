@@ -284,11 +284,15 @@ describe("approval before delivery", () => {
     expect((await send(env, cookie, inv)).body.invoice.status).toBe("sent");
 
     const failingEnv: Env = { ...env, JOBS: { send: async () => Promise.reject(new Error("queue unavailable")), sendBatch: async () => undefined } as unknown as Queue };
-    const again = await json<{ invoice: Full }>(failingEnv, cookie, "POST", `/api/invoices/${inv.id}/resend`);
-    expect(again.status).toBe(200);
-    expect(again.body.invoice).toMatchObject({ status: "sent", deliveryStatus: "failed", deliveryError: "The email could not be queued" });
-    const stored = await env.DB.prepare("SELECT delivery_status FROM invoices WHERE id = ?").bind(inv.id).first<{ delivery_status: string }>();
-    expect(stored!.delivery_status).toBe("failed");
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const again = await json<Err>(failingEnv, cookie, "POST", `/api/invoices/${inv.id}/resend`);
+    quiet.mockRestore();
+    // An error, not a success the app would announce as "Sent again".
+    expect(again.status).toBe(503);
+    expect(again.body.error).toMatchObject({ code: "email_not_queued", message: "The email could not be queued. Try Email again." });
+    // The reloaded invoice shows the failed delivery, with Email again still offered.
+    const reloaded = await json<{ invoice: Full }>(env, cookie, "GET", `/api/invoices/${inv.id}`);
+    expect(reloaded.body.invoice).toMatchObject({ status: "sent", deliveryStatus: "failed", deliveryError: "The email could not be queued" });
   });
 
   it("lets only the sender withdraw a waiting invoice back to a draft", async () => {

@@ -5,6 +5,7 @@ import { api } from "../../lib/api";
 import { todayYmd } from "../../lib/deals";
 import { errorMessage } from "../../lib/errors";
 import { approveAndRefresh } from "../../lib/invoice-approve";
+import { emailAgainAndRefresh } from "../../lib/invoice-resend";
 import {
   type BillingLists,
   type Invoice,
@@ -123,7 +124,8 @@ export function InvoicePage({ me, id }: { me: Me; id: string }) {
     onCreditNote: () => void act(async () => navigate(`/invoices/${(await api<{ invoice: Invoice }>("POST", `/api/invoices/${current.id}/credit-note`)).invoice.id}`)),
     onEmailAgain: () =>
       void act(async () => {
-        replace((await api<{ invoice: Invoice }>("POST", `/api/invoices/${current.id}/resend`)).invoice);
+        // Throws when the email could not be queued, so the notice below is shown only for a queued email.
+        await emailAgainAndRefresh<Invoice>(current.id, replace, api);
         setNotice("Sent again. The previous link no longer works.");
       }),
     onDelete: () => setDialog("delete"),

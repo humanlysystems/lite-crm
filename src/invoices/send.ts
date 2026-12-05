@@ -195,6 +195,12 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
 export const DELIVERY_NOT_QUEUED = "The email could not be queued";
 
 /**
+ * The error code Email again answers when its job could not be queued (web/src/lib/invoice-resend.ts). The
+ * delivery is already recorded as failed, so the app reloads the invoice to show that with Email again.
+ */
+export const EMAIL_NOT_QUEUED = "email_not_queued";
+
+/**
  * Queues the delivery email for an invoice whose delivery_status is already 'pending', and returns whether it was
  * queued. Shared by afterSend (a fresh Send or the last approval) and Email again.
  *
