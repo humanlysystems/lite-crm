@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { seedUser, setCompanyName, signInLink } from "./support";
+import { seedUser, setCompanyName, signInLink, sql } from "./support";
 
 test.beforeEach(({ isMobile }) => {
   test.skip(isMobile, "the virtual authenticator runs in the desktop project only");
@@ -39,4 +39,25 @@ test("add a passkey on first sign-in, sign out, sign back in with it, then renam
   await page.getByRole("button", { name: "Remove Work laptop" }).click();
   await page.getByRole("button", { name: "Remove passkey" }).click();
   await expect(page.getByText("No passkeys yet.")).toBeVisible();
+});
+
+test("when Admins must use a passkey, a new Admin can only add one before reaching the app", async ({ page }) => {
+  // Runs alone (workers: 1), so turning the requirement on here can't reach another test; it's off again after.
+  sql("UPDATE settings SET value = '1' WHERE key = 'require_passkey_admins'");
+  try {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+      options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+    });
+    const { id } = seedUser("admin", "Nia Newadmin");
+    await page.goto(signInLink(id));
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.getByRole("heading", { name: "Add a passkey to continue" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Not now" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Add passkey" }).click();
+    await expect(page).toHaveURL(/\/leads$/);
+  } finally {
+    sql("UPDATE settings SET value = '0' WHERE key = 'require_passkey_admins'");
+  }
 });

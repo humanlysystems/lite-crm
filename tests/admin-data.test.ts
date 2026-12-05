@@ -31,7 +31,7 @@ describe("general settings", () => {
     const { env, cookie } = await sessionAs("admin");
     expect((await json<Err>(env, cookie, "PUT", "/api/settings/general", { timeZone: "Mars/Olympus" })).status).toBe(400);
     const saved = await json(env, cookie, "PUT", "/api/settings/general", { timeZone: "Europe/Berlin", ownRecordsOnly: true });
-    expect(saved.body).toEqual({ timeZone: "Europe/Berlin", ownRecordsOnly: true });
+    expect(saved.body).toEqual({ timeZone: "Europe/Berlin", ownRecordsOnly: true, relatedRecordsOfOthers: "hidden" });
     expect((await json(env, cookie, "GET", "/api/settings/general")).body).toMatchObject({ timeZone: "Europe/Berlin", ownRecordsOnly: true });
     const sales = await sessionAs("sales");
     expect((await json(sales.env, sales.cookie, "PUT", "/api/settings/general", { ownRecordsOnly: false })).status).toBe(403);

@@ -1,6 +1,12 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
+import {
+  REQUIRE_PASSKEY_ADMINS_KEY,
+  REQUIRE_PASSKEY_EVERYONE_KEY,
+  getPasskeyPolicy,
+} from "../auth/passkey-policy";
+import { requireRecentSignIn } from "../auth/recent-sign-in";
 import { requireRole, requireUser } from "../auth/require-user";
 import { CURRENCIES_KEY, getCurrencies } from "../crm/currencies";
 import { isCurrencyCode } from "../crm/money";
@@ -27,6 +33,8 @@ const GeneralBody = z.object({
   ownRecordsOnly: z.boolean().optional(),
   relatedRecordsOfOthers: z.enum(["hidden", "visible"]).optional(),
 });
+const SignInBody = z.object({ requirePasskeyAdmins: z.boolean().optional(), requirePasskeyEveryone: z.boolean().optional() });
+
 const LegalBody = z.object({ privacy: z.string().max(20_000), terms: z.string().max(20_000) });
 /** Two 20k-character texts can exceed the default 64 KB JSON cap. */
 const LEGAL_JSON_BYTES = jsonCapForText(40_000);
@@ -39,6 +47,22 @@ async function openDealCounts(db: D1Database): Promise<Record<string, number>> {
     .prepare("SELECT currency, COUNT(*) AS n FROM deals WHERE outcome = 'open' AND archived_at IS NULL GROUP BY currency")
     .all<{ currency: string; n: number }>();
   return Object.fromEntries(results.map((r) => [r.currency, r.n]));
+}
+
+/** The passkey requirement, plus how many active people it covers who have no passkey yet (they'll be asked to add one). */
+async function signInSettings(db: D1Database) {
+  const policy = await getPasskeyPolicy(db);
+  const row = await db
+    .prepare(
+      `SELECT SUM(role = 'admin') AS admins, COUNT(*) AS everyone FROM users u
+        WHERE u.active = 1 AND NOT EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = u.id)`,
+    )
+    .first<{ admins: number | null; everyone: number }>();
+  return {
+    requirePasskeyAdmins: policy.admins,
+    requirePasskeyEveryone: policy.everyone,
+    withoutPasskey: { admins: row?.admins ?? 0, everyone: row?.everyone ?? 0 },
+  };
 }
 
 async function generalSettings(db: D1Database) {
@@ -78,6 +102,24 @@ export const settingsRoutes = new Hono<AppEnv>()
       await db.batch(statements);
     }
     return c.json(await generalSettings(db));
+  })
+
+  /** Who must sign in with a passkey (passkey-policy.ts). */
+  .get("/sign-in", requireRole("admin"), async (c) => c.json(await signInSettings(c.env.DB)))
+
+  // A fresh sign-in, because switching the requirement off from a stolen session would reopen emailed links.
+  .put("/sign-in", requireRole("admin"), requireRecentSignIn(), async (c) => {
+    const body = await parseJson(c, SignInBody);
+    const actor = c.get("user");
+    const db = c.env.DB;
+    const statements: D1PreparedStatement[] = [];
+    if (body.requirePasskeyAdmins !== undefined) statements.push(putSettingStatement(db, REQUIRE_PASSKEY_ADMINS_KEY, body.requirePasskeyAdmins ? "1" : "0", actor.id));
+    if (body.requirePasskeyEveryone !== undefined) statements.push(putSettingStatement(db, REQUIRE_PASSKEY_EVERYONE_KEY, body.requirePasskeyEveryone ? "1" : "0", actor.id));
+    if (statements.length) {
+      statements.push(auditStatement(db, { actorId: actor.id, action: "settings.updated", objectType: "setting", objectId: "sign_in", detail: body }));
+      await db.batch(statements);
+    }
+    return c.json(await signInSettings(db));
   })
 
   /** The Admin's own privacy and terms text, as Markdown. Empty means the built-in default. */

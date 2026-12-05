@@ -6,6 +6,7 @@ import { api } from "../lib/api";
 import { errorMessage } from "../lib/errors";
 import { addPasskey } from "../lib/passkey";
 import { Link, navigate } from "../lib/router";
+import type { Me } from "../lib/types";
 
 type Step = "confirm" | "busy" | "offer_passkey" | "adding" | "error";
 
@@ -36,8 +37,9 @@ export function LinkLanding({ onSignedIn }: { onSignedIn: () => Promise<void> })
     setError("");
     try {
       await api("POST", "/api/auth/redeem", { token });
-      const { passkeys } = await api<{ passkeys: unknown[] }>("GET", "/api/passkeys");
-      if (passkeys.length === 0 && browserSupportsWebAuthn()) setStep("offer_passkey");
+      const [{ passkeys }, me] = await Promise.all([api<{ passkeys: unknown[] }>("GET", "/api/passkeys"), api<Me>("GET", "/api/me")]);
+      // When a passkey is required, the app itself shows PasskeyRequired (no "Not now" there).
+      if (passkeys.length === 0 && !me.mustAddPasskey && browserSupportsWebAuthn()) setStep("offer_passkey");
       else await finish();
     } catch (e) {
       setError(errorMessage(e));

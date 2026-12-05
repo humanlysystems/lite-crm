@@ -2,9 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "./lib/api";
 import { errorMessage } from "./lib/errors";
 import { navigate, usePath } from "./lib/router";
-import { listenForSignedOut } from "./lib/session-events";
+import { listenForPasskeyRequired, listenForSignedOut } from "./lib/session-events";
 import type { Me } from "./lib/types";
 import { LinkLanding } from "./screens/LinkLanding";
+import { PasskeyRequired } from "./screens/PasskeyRequired";
 import { Shell } from "./screens/Shell";
 import { SignIn } from "./screens/SignIn";
 
@@ -31,6 +32,8 @@ export function App() {
 
   // A 401 from any screen, or Sign out in another tab, drops the signed-in app (and all data it holds in memory).
   useEffect(() => listenForSignedOut(() => setSession({ state: "signed_out" })), []);
+  // The passkey requirement was turned on mid-session: reload who we are, which then shows PasskeyRequired.
+  useEffect(() => listenForPasskeyRequired(() => void refresh()), [refresh]);
 
   // Back/forward can restore this page from the browser's memory (bfcache) after a sign-out. Hide it until the
   // server says the session is still alive, so no signed-in content shows to whoever is at the keyboard.
@@ -69,6 +72,7 @@ export function App() {
     );
   }
   if (session.state === "signed_out") return <SignIn onSignedIn={refresh} />;
+  if (session.me.mustAddPasskey) return <PasskeyRequired onAdded={refresh} />;
   return (
     <Shell
       me={session.me}

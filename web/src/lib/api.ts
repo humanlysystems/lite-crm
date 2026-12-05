@@ -1,4 +1,4 @@
-import { announceSignedOutInThisTab } from "./session-events";
+import { announcePasskeyRequired, announceSignedOutInThisTab } from "./session-events";
 
 export class ApiError extends Error {
   constructor(
@@ -37,6 +37,7 @@ export async function api<T>(method: Method, path: string, body?: unknown): Prom
   if (res.status === 401) announceSignedOutInThisTab();
   if (!res.ok) {
     const envelope = (data ?? {}) as ErrorEnvelope;
+    if (res.status === 403 && envelope.error?.code === "passkey_required") announcePasskeyRequired();
     throw new ApiError(
       res.status,
       envelope.error?.code ?? "internal",

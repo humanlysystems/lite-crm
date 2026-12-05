@@ -3,6 +3,8 @@ import { z } from "zod";
 import { auditStatement } from "../audit";
 import { issueInviteToken } from "../auth/login-tokens";
 import { requireRecentSignIn } from "../auth/recent-sign-in";
+import { revokeAllSessionsStatement } from "../auth/sessions";
+import { sendPasskeysResetEmail } from "../email/passkey-policy-email";
 import { requireRole, requireUser } from "../auth/require-user";
 import { sendSignInEmail } from "../email/sign-in-email";
 import { AppError } from "../lib/errors";
@@ -122,6 +124,27 @@ export const userRoutes = new Hono<AppEnv>()
     // If sending fails the user still exists; the Admin can re-send from the people list (Plan 7). Surface it as 500 for now.
     await sendSignInEmail(c.env, { to: email, rawToken, purpose: "invite" });
     return c.json({ user: { id, email, name: body.name.trim(), role: body.role, active: 1 } }, 201);
+  })
+
+  // For someone who lost the device their passkey is on: removes all their passkeys and ends their sessions, so
+  // they sign in once by emailed link and add a new passkey. A fresh sign-in is needed, like the role change:
+  // from a stolen session this would let an attacker take over anyone whose email they also control.
+  .post("/:id/reset-passkeys", requireRecentSignIn(), async (c) => {
+    const actor = c.get("user");
+    const id = c.req.param("id");
+    const target = await c.env.DB.prepare("SELECT id, email FROM users WHERE id = ?").bind(id).first<{ id: string; email: string }>();
+    if (!target) throw new AppError(404, "not_found", "Not found.");
+    const [removed] = await c.env.DB.batch([
+      c.env.DB.prepare("DELETE FROM passkeys WHERE user_id = ?").bind(id),
+      revokeAllSessionsStatement(c.env.DB, id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "user.passkeys_reset", objectType: "user", objectId: id }),
+    ]);
+    // After the response, like the passkey-change notices: the reset is already saved and audited.
+    const notice = sendPasskeysResetEmail(c.env, target.email, actor.name || actor.email).catch((err: unknown) => {
+      console.error(JSON.stringify({ level: "error", requestId: c.get("requestId"), message: "passkey reset email failed", cause: String(err) }));
+    });
+    c.executionCtx.waitUntil(notice);
+    return c.json({ removed: removed!.meta.changes });
   })
 
   .patch("/:id", requireRecentSignIn(), async (c) => {

@@ -9,6 +9,7 @@ import { type Context, Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
 import { consumeChallenge, storeChallenge } from "../auth/challenges";
+import { getPasskeyPolicy, passkeyCount, passkeyRequiredFor } from "../auth/passkey-policy";
 import { requireRecentSignIn } from "../auth/recent-sign-in";
 import { requireUser } from "../auth/require-user";
 import { createSession, setSessionCookie } from "../auth/sessions";
@@ -200,6 +201,11 @@ export const passkeyManageRoutes = new Hono<AppEnv>()
   .delete("/:id", async (c) => {
     const user = c.get("user");
     const id = c.req.param("id");
+    // Under the passkey requirement the last passkey stays: without one, the account would drop back to emailed
+    // links. Losing a device is handled by an Admin's reset instead (users.ts).
+    if (passkeyRequiredFor(await getPasskeyPolicy(c.env.DB), user.role) && (await passkeyCount(c.env.DB, user.id)) <= 1) {
+      throw new AppError(409, "last_passkey", "Your account needs a passkey. Add another one before removing this one.");
+    }
     const [del] = await c.env.DB.batch<{ name: string }>([
       // RETURNING name: the notice email says which passkey went.
       c.env.DB.prepare("DELETE FROM passkeys WHERE id = ? AND user_id = ? RETURNING name").bind(id, user.id),

@@ -4,6 +4,9 @@ import { defineConfig, devices } from "@playwright/test";
 const ORIGIN = "http://localhost:8787";
 // A separate local D1 store, wiped on each run, so e2e never touches your dev data.
 const PERSIST = ".wrangler/e2e";
+// New installs require a passkey for Admins. The suite signs Admins in by emailed link to test everything else,
+// so the requirement starts off here; e2e/passkey.spec.ts turns it on to check the "add a passkey" screen.
+const E2E_SETTINGS = "INSERT INTO settings (key, value, updated_at) VALUES ('require_passkey_admins', '0', '2026-01-01T00:00:00Z')";
 
 export default defineConfig({
   testDir: "e2e",
@@ -19,7 +22,7 @@ export default defineConfig({
     { name: "mobile", use: { ...devices["Pixel 7"] } },
   ],
   webServer: {
-    command: `rm -rf ${PERSIST} && npx wrangler d1 migrations apply DB --local --persist-to ${PERSIST} && npx wrangler dev --persist-to ${PERSIST}`,
+    command: `rm -rf ${PERSIST} && npx wrangler d1 migrations apply DB --local --persist-to ${PERSIST} && npx wrangler d1 execute DB --local --persist-to ${PERSIST} --command "${E2E_SETTINGS}" && npx wrangler dev --persist-to ${PERSIST}`,
     url: `${ORIGIN}/api/health`,
     // Never reuse a running dev server: it would use your dev database, not the e2e one.
     reuseExistingServer: false,

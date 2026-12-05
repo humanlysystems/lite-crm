@@ -21,6 +21,21 @@ export function announceSignedOutToOtherTabs(): void {
   channel.close();
 }
 
+const PASSKEY_REQUIRED_EVENT = "lite-crm:passkey-required";
+
+/**
+ * Called by api() on a 403 passkey_required: an Admin turned on the passkey requirement while this person was
+ * signed in. App.tsx reloads /api/me, which then says to show the "add a passkey" screen.
+ */
+export function announcePasskeyRequired(): void {
+  window.dispatchEvent(new Event(PASSKEY_REQUIRED_EVENT));
+}
+
+export function listenForPasskeyRequired(onRequired: () => void): () => void {
+  window.addEventListener(PASSKEY_REQUIRED_EVENT, onRequired);
+  return () => window.removeEventListener(PASSKEY_REQUIRED_EVENT, onRequired);
+}
+
 /** Runs `onSignedOut` when this tab gets a 401 or another tab signs out. Returns the unsubscribe function. */
 export function listenForSignedOut(onSignedOut: () => void): () => void {
   window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);

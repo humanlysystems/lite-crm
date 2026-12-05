@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
 import { issueSignInToken, redeemLoginToken } from "../auth/login-tokens";
+import { mustUsePasskey } from "../auth/passkey-policy";
 import { requireUser } from "../auth/require-user";
 import {
   clearSessionCookie,
@@ -16,6 +17,7 @@ import { passkeyHint } from "../auth/sign-in-hint";
 import { BotCheckedEmailBody, appHostnames, verifyTurnstile } from "../auth/turnstile";
 import { findActiveUserByEmail, findActiveUserById } from "../auth/users-repo";
 import { assertEnabledCurrency, getCurrencies } from "../crm/currencies";
+import { sendUsePasskeyEmail } from "../email/passkey-policy-email";
 import { sendSignInEmail } from "../email/sign-in-email";
 import { AppError } from "../lib/errors";
 import { clientIp, enforceLimit } from "../lib/rate-limit";
@@ -42,9 +44,13 @@ export const authRoutes = new Hono<AppEnv>()
     await verifyTurnstile(c.env.TURNSTILE_SECRET, turnstileToken, clientIp(c), appHostnames(c.env));
     const user = await findActiveUserByEmail(c.env.DB, email);
     if (user) {
-      const rawToken = await issueSignInToken(c.env.DB, user.id);
-      // Sent after the response: awaiting it only for known addresses would let response time reveal who has an account.
-      const sending = sendSignInEmail(c.env, { to: user.email, rawToken, purpose: "sign_in" }).catch((err: unknown) => {
+      // Under the passkey requirement, someone with a passkey gets "use your passkey" instead of a link. All of
+      // it runs after the response (as does the send), so neither the answer nor its timing shows whether an
+      // address has an account or a passkey.
+      const sending = (async () => {
+        if (await mustUsePasskey(c.env.DB, user)) return sendUsePasskeyEmail(c.env, user.email);
+        return sendSignInEmail(c.env, { to: user.email, rawToken: await issueSignInToken(c.env.DB, user.id), purpose: "sign_in" });
+      })().catch((err: unknown) => {
         // Same answer either way, so the response never reveals whether the address exists.
         console.error(JSON.stringify({ level: "error", requestId: c.get("requestId"), message: "sign-in email failed", cause: String(err) }));
       });
@@ -60,6 +66,10 @@ export const authRoutes = new Hono<AppEnv>()
     const user = userId ? await findActiveUserById(c.env.DB, userId) : null;
     if (!user) {
       throw new AppError(400, "link_invalid", "This sign-in link has expired or was already used. Request a new one.");
+    }
+    // Checked again here: the link may predate the requirement being turned on, or a passkey added since.
+    if (await mustUsePasskey(c.env.DB, user)) {
+      throw new AppError(403, "passkey_sign_in_required", "Your account signs in with a passkey. Go to Sign in and choose your passkey.");
     }
     const raw = await createSession(c.env.DB, user.id);
     await auditStatement(c.env.DB, { actorId: user.id, action: "auth.sign_in", objectType: "user", objectId: user.id, detail: { method: "link" } }).run();
@@ -105,7 +115,16 @@ export const meRoutes = new Hono<AppEnv>()
       approveDocuments: own?.can_approve_documents === 1,
       applySeal: own?.can_apply_seal === 1,
     };
-    return c.json({ user, company: { name }, currencies, viewCurrency, ownViewCurrency: own?.view_currency ?? null, notifyEmail: own?.notify_email !== 0, permissions });
+    return c.json({
+      user,
+      company: { name },
+      currencies,
+      viewCurrency,
+      ownViewCurrency: own?.view_currency ?? null,
+      notifyEmail: own?.notify_email !== 0,
+      permissions,
+      mustAddPasskey: c.get("mustAddPasskey"),
+    });
   })
 
   // null = follow the organisation default.
