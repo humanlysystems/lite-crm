@@ -77,7 +77,7 @@ node scripts/deploy.mjs        # any system, Windows included
 - `--rotate-secrets` replaces `AUTH_SECRET` and `TURNSTILE_SECRET`. Replacing `AUTH_SECRET` signs everyone out and breaks stored webhook secrets.
 - `--yes` skips the final confirmation, for CI. Without a terminal the deploy reads `deploy.<target>.env` (see `deploy.env.example`) and asks nothing.
 
-Credentials come from `wrangler login`, or `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in your environment. `wrangler login` can't change domain settings or DNS, so step 7 then only checks them and lists the fixes. To let it make them, use an API token that also has **Zone Settings: Edit**, **Zone DNS Settings: Edit** and **DNS: Edit** on the domain. The deploy never prints or stores a token, and no account id or resource id is written to a tracked file.
+Credentials come from `wrangler login`, or `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in your environment. When your login reaches more than one account, the deploy asks which one; with `--yes` or no terminal it stops and lists them, and `CLOUDFLARE_ACCOUNT_ID` picks one. `wrangler login` can't change domain settings or DNS, so step 7 then only checks them and lists the fixes. To let it make them, use an API token that also has **Zone Settings: Edit**, **Zone DNS Settings: Edit** and **DNS: Edit** on the domain. The deploy never prints or stores a token, and no account id or resource id is written to a tracked file.
 
 ## Settings
 
