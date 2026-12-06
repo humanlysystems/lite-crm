@@ -16,7 +16,7 @@ test("the settings tab row never scrolls up and down, and shows no scroll bar", 
     await page.goto(path);
     const row = page.locator(".pane .tabs-inline").first();
     await expect(row).toBeVisible();
-    const box = await row.evaluate((el) => ({
+    const box = await row.evaluate((el: HTMLElement) => ({
       scrollHeight: el.scrollHeight,
       clientHeight: el.clientHeight,
       // A visible scroll bar takes room: offsetHeight then exceeds clientHeight beyond the 1px bottom border.
