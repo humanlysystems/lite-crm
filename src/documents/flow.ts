@@ -10,9 +10,22 @@ import { embeddedFontCss, htmlToPdf } from "../pdf/browser";
 import { compactSteps, openRows, routeState } from "../routing/engine";
 import { COMPANY_NAME_KEY, getSetting } from "../settings-repo";
 import { emailApprovalRequest, emailFinal, emailSender, emailSignRequest, signerToken } from "./emails";
-import { remainingPlaceholders } from "./merge";
+import { fillMergeFields, remainingPlaceholders } from "./merge";
 import { type CertificateEntry, type SignatureBlock, renderDocumentHtml } from "./render";
-import { type DocRouteRow, type DocumentRow, type RouteDraftRow, documentJson, loadDocRoute, loadDocument, parseOptions, parseRouteDraft, subjectFacts } from "./repo";
+import {
+  type DocRouteRow,
+  type DocRouteSummaryRow,
+  type DocumentRow,
+  type RouteDraftRow,
+  documentJson,
+  loadDocRoute,
+  loadDocRouteSummary,
+  loadDocument,
+  mergeValuesFor,
+  parseOptions,
+  parseRouteDraft,
+  subjectFacts,
+} from "./repo";
 
 // The life of a sent document (design §8): Send freezes the copy and writes the route; a job renders the
 // original PDF and opens step 1; each approval or signature advances the route; the last one completes it and
@@ -177,6 +190,15 @@ function everyNeedGetsItsOwnRow<N, R>(needs: N[], rows: R[], fits: (need: N, row
   return needs.every((_, i) => place(i, rows.map(() => false)));
 }
 
+/** The draft's text with every field the record can fill filled in, the sender's name being the actor's. */
+async function bodyFilledForSend(db: D1Database, doc: DocumentRow, actorId: string): Promise<string> {
+  const [facts, actor] = await Promise.all([
+    subjectFacts(db, doc.subject_type, doc.subject_id),
+    db.prepare("SELECT name, email FROM users WHERE id = ?").bind(actorId).first<{ name: string; email: string }>(),
+  ]);
+  return fillMergeFields(doc.body_markdown, await mergeValuesFor(db, facts, actor ? actor.name || actor.email : ""));
+}
+
 /**
  * Freezes the draft and writes its route, in one batch guarded by the draft version. Blocked while any
  * {{field}} is left, without a signer, when a named approver can't approve, or (for senders who can't edit
@@ -186,7 +208,10 @@ export async function sendDocument(env: Env, documentId: string, version: number
   const doc = await loadDocument(env.DB, documentId);
   if (doc.status !== "draft") throw new AppError(409, "not_draft", "This document has already been sent.");
   if (doc.version !== version) throw new AppError(409, "stale", "This document changed since you opened it. Reload and try again.");
-  const missing = remainingPlaceholders(doc.body_markdown);
+  // The draft keeps its {{fields}} so the preview can show where each value comes from; Send fills them
+  // with the record's values as they are now, and the filled text is what gets frozen and hashed.
+  const body = await bodyFilledForSend(env.DB, doc, actorId);
+  const missing = remainingPlaceholders(body);
   if (missing.length) throw new AppError(400, "missing_fields", `Fill in ${missing.map((m) => `{{${m}}}`).join(", ")} before sending.`);
 
   const route = compactSteps(parseRouteDraft(doc.route_draft));
@@ -216,10 +241,10 @@ export async function sendDocument(env: Env, documentId: string, version: number
   );
   const statements = [
     env.DB.prepare(
-      `UPDATE documents SET status = 'sent', sent_at = ?, expires_at = ?, sender_id = ?, original_key = NULL, original_sha256 = NULL, final_key = NULL,
+      `UPDATE documents SET status = 'sent', body_markdown = ?, sent_at = ?, expires_at = ?, sender_id = ?, original_key = NULL, original_sha256 = NULL, final_key = NULL,
               final_sha256 = NULL, completed_at = NULL, last_reminded_at = NULL, version = version + 1, updated_at = ?, updated_by = ?
         WHERE id = ? AND status = 'draft' AND version = ?`,
-    ).bind(at, expires, actorId, at, actorId, documentId, version),
+    ).bind(body, at, expires, actorId, at, actorId, documentId, version),
     // Rows of an earlier round (a returned send) stay for the record, cancelled.
     env.DB.prepare(`UPDATE route_recipients SET status = 'cancelled', token_hash = NULL WHERE subject_type = 'document' AND subject_id = ? AND status = 'waiting' AND ${guard}`).bind(
       documentId,
@@ -336,12 +361,22 @@ async function canApproveDocuments(db: D1Database, userId: string): Promise<bool
   return row?.can_approve_documents === 1;
 }
 
+/**
+ * The open approve row this person may act on, or null, from a route and approver flag already read: lists that
+ * check many documents for one person (the Approvals page) read both once. The sender never approves their own.
+ */
+export function actionableApprovalIn<Row extends DocRouteSummaryRow>(doc: DocumentRow, route: readonly Row[], userId: string, userCanApprove: boolean): Row | null {
+  if (doc.status !== "sent" && doc.status !== "partially_signed") return null;
+  if (doc.sender_id === userId || !userCanApprove) return null;
+  const open = openRows(route).filter((r) => r.role === "approve");
+  return open.find((r) => r.user_id === userId) ?? open.find((r) => r.user_id === null) ?? null;
+}
+
 /** The open approve row this person may act on, or null. The sender never approves their own document. */
-export async function actionableApproval(db: D1Database, doc: DocumentRow, userId: string): Promise<DocRouteRow | null> {
+export async function actionableApproval(db: D1Database, doc: DocumentRow, userId: string): Promise<DocRouteSummaryRow | null> {
   if (doc.status !== "sent" && doc.status !== "partially_signed") return null;
   if (doc.sender_id === userId || !(await canApproveDocuments(db, userId))) return null;
-  const open = openRows(await loadDocRoute(db, doc.id)).filter((r) => r.role === "approve");
-  return open.find((r) => r.user_id === userId) ?? open.find((r) => r.user_id === null) ?? null;
+  return actionableApprovalIn(doc, await loadDocRouteSummary(db, doc.id), userId, true);
 }
 
 export async function approveDocument(env: Env, documentId: string, actor: { id: string; email: string }, note: string): Promise<DocumentRow> {
@@ -434,13 +469,22 @@ const logEmail = (error: unknown) => console.error(JSON.stringify({ level: "erro
 
 // --- Completion ------------------------------------------------------------------------------------------
 
-async function sealFor(env: Env, doc: DocumentRow, row: DocRouteRow): Promise<string | null> {
-  if (!parseOptions(doc.options).needsSeal || !row.user_id) return null;
-  const user = await env.DB.prepare("SELECT can_apply_seal FROM users WHERE id = ? AND active = 1").bind(row.user_id).first<{ can_apply_seal: number }>();
-  if (user?.can_apply_seal !== 1) return null;
+/** The company seal as it is now: its R2 key (recorded with the completion) and the image for the paper. */
+interface SealImage {
+  key: string;
+  image: string;
+}
+
+async function currentSeal(env: Env): Promise<SealImage | null> {
   const { sealKey } = await getBusinessProfile(env.DB);
   const object = sealKey ? await env.FILES.get(sealKey) : null;
-  return object ? dataUrl("image/png", await object.arrayBuffer()) : null;
+  return sealKey && object ? { key: sealKey, image: dataUrl("image/png", await object.arrayBuffer()) } : null;
+}
+
+async function sealFor(env: Env, doc: DocumentRow, row: DocRouteRow, seal: SealImage | null): Promise<string | null> {
+  if (!seal || !parseOptions(doc.options).needsSeal || !row.user_id) return null;
+  const user = await env.DB.prepare("SELECT can_apply_seal FROM users WHERE id = ? AND active = 1").bind(row.user_id).first<{ can_apply_seal: number }>();
+  return user?.can_apply_seal === 1 ? seal.image : null;
 }
 
 /** Every event of this round (since the latest Send), oldest first: the certificate's rows. */
@@ -461,8 +505,10 @@ export async function completeDocument(env: Env, documentId: string): Promise<vo
   if (doc.status !== "completed" || doc.final_key || !doc.original_sha256) return;
   const route = await loadDocRoute(env.DB, documentId);
   const signatures: SignatureBlock[] = [];
+  // Read once: every sealed signature carries the same seal, and its key is recorded below.
+  const seal = parseOptions(doc.options).needsSeal ? await currentSeal(env) : null;
   for (const r of route.filter((x) => x.role === "sign" && x.status === "signed")) {
-    signatures.push({ name: r.name, email: r.email, typedName: r.typed_name, signedAt: (r.acted_at ?? "").replace("T", " ").slice(0, 19), image: r.signature_image, seal: await sealFor(env, doc, r) });
+    signatures.push({ name: r.name, email: r.email, typedName: r.typed_name, signedAt: (r.acted_at ?? "").replace("T", " ").slice(0, 19), image: r.signature_image, seal: await sealFor(env, doc, r, seal) });
   }
   const [view, fontCss, certificate] = await Promise.all([documentView(env, doc), embeddedFontCss(env), certificateEntries(env.DB, doc)]);
   const html = renderDocumentHtml(view, {
@@ -475,8 +521,9 @@ export async function completeDocument(env: Env, documentId: string): Promise<vo
   await env.FILES.put(key, bytes, { httpMetadata: { contentType: "application/pdf" }, customMetadata: { sha256: hash } });
   const saved = await env.DB.prepare("UPDATE documents SET final_key = ?, final_sha256 = ? WHERE id = ? AND final_key IS NULL").bind(key, hash, doc.id).run();
   if (saved.meta.changes !== 1) return; // another run finished first and did the rest
-  if (signatures.some((s) => s.seal)) {
-    await auditStatement(env.DB, { actorId: null, action: "document.seal_applied", objectType: "document", objectId: doc.id }).run();
+  if (seal && signatures.some((s) => s.seal)) {
+    // The key of the seal on this PDF: the app's paper shows this one even after the seal is replaced.
+    await auditStatement(env.DB, { actorId: null, action: "document.seal_applied", objectType: "document", objectId: doc.id, detail: { sealKey: seal.key } }).run();
   }
 
   const recipients = [...new Set(route.filter((r) => r.role === "sign" || r.role === "copy").map((r) => r.email).filter(Boolean))];
@@ -487,6 +534,20 @@ export async function completeDocument(env: Env, documentId: string): Promise<vo
   await runOnComplete(env, doc);
 }
 
+/** The task "Create a task" makes once everyone has signed; the draft's checkbox shows the same words. */
+export const completionTaskSubject = (title: string) => `Follow up: ${title} is signed`;
+
+/** What completion did to the deal, as recorded on the document for its "What happened next" list. */
+export type OnCompleteDetail = { kind: "stage"; fromStageId: string | null; stageId: string } | { kind: "task"; ownerId: string | null; subject: string };
+
+/**
+ * A `document.on_complete` audit row on the document itself, beside the deal's and the task's own rows, so the
+ * document page reads it through the (object_type, object_id) index instead of searching every row's detail.
+ */
+function onCompleteAudit(db: D1Database, documentId: string, detail: OnCompleteDetail): D1PreparedStatement {
+  return auditStatement(db, { actorId: null, action: "document.on_complete", objectType: "document", objectId: documentId, detail });
+}
+
 /** Per-template actions after completion (design §8). Deals only; each is best-effort and audited. */
 async function runOnComplete(env: Env, doc: DocumentRow): Promise<void> {
   if (doc.subject_type !== "deal") return;
@@ -494,6 +555,8 @@ async function runOnComplete(env: Env, doc: DocumentRow): Promise<void> {
   const at = nowIso();
   try {
     if (onComplete.stageId) {
+      // Read before the move, so the document page can say "Deal moved from A to B".
+      const before = await env.DB.prepare("SELECT stage_id FROM deals WHERE id = ?").bind(doc.subject_id).first<{ stage_id: string }>();
       const moved = await env.DB.prepare(
         `UPDATE deals SET stage_id = ?, stage_entered_at = ?, version = version + 1, updated_at = ?
           WHERE id = ? AND outcome = 'open' AND stage_id != ? AND EXISTS (SELECT 1 FROM stages WHERE id = ? AND archived_at IS NULL)`,
@@ -501,16 +564,37 @@ async function runOnComplete(env: Env, doc: DocumentRow): Promise<void> {
         .bind(onComplete.stageId, at, at, doc.subject_id, onComplete.stageId, onComplete.stageId)
         .run();
       if (moved.meta.changes === 1) {
-        await auditStatement(env.DB, { actorId: null, action: "deal.stage_changed", objectType: "deal", objectId: doc.subject_id, detail: { stageId: onComplete.stageId, by: "document", documentId: doc.id } }).run();
+        const fromStageId = before?.stage_id ?? null;
+        await env.DB.batch([
+          auditStatement(env.DB, {
+            actorId: null,
+            action: "deal.stage_changed",
+            objectType: "deal",
+            objectId: doc.subject_id,
+            detail: { stageId: onComplete.stageId, fromStageId, by: "document", documentId: doc.id },
+          }),
+          onCompleteAudit(env.DB, doc.id, { kind: "stage", fromStageId, stageId: onComplete.stageId }),
+        ]);
       }
     }
     if (onComplete.createTask) {
       const deal = await env.DB.prepare("SELECT owner_id FROM deals WHERE id = ?").bind(doc.subject_id).first<{ owner_id: string | null }>();
-      await env.DB.prepare(
-        "INSERT INTO activities (id, type, subject, body, due_at, owner_id, deal_id, created_at, updated_at) VALUES (?, 'task', ?, '', ?, ?, ?, ?, ?)",
-      )
-        .bind(newId(), `Follow up: ${doc.title} is signed`, new Date(Date.now() + DAY).toISOString(), deal?.owner_id ?? doc.sender_id, doc.subject_id, at, at)
-        .run();
+      const taskId = newId();
+      const ownerId = deal?.owner_id ?? doc.sender_id;
+      const subject = completionTaskSubject(doc.title);
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO activities (id, type, subject, body, due_at, owner_id, deal_id, created_at, updated_at) VALUES (?, 'task', ?, '', ?, ?, ?, ?, ?)").bind(
+          taskId,
+          subject,
+          new Date(Date.now() + DAY).toISOString(),
+          ownerId,
+          doc.subject_id,
+          at,
+          at,
+        ),
+        auditStatement(env.DB, { actorId: null, action: "activity.created", objectType: "activity", objectId: taskId, detail: { by: "document", documentId: doc.id, ownerId, subject } }),
+        onCompleteAudit(env.DB, doc.id, { kind: "task", ownerId, subject }),
+      ]);
     }
   } catch (error) {
     console.error(JSON.stringify({ level: "error", job: "document.on_complete", message: error instanceof Error ? error.message : String(error) }));

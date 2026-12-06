@@ -7,7 +7,7 @@ import { openRows } from "../routing/engine";
 import { emailSignerCode } from "./emails";
 import { advance, docEventStatement } from "./flow";
 import { isSignatureImage } from "./render";
-import { type DocRouteRow, type DocumentRow, documentJson, loadDocRoute, loadDocument } from "./repo";
+import { type DocRouteRow, type DocumentRow, documentJson, loadDocRouteSummary, loadDocument } from "./repo";
 
 // The external signer (design §8): their own link, a 6-digit code emailed to the same address, then the
 // document, then Sign or Decline. A forwarded link alone can't read or sign: both need the code session.
@@ -65,7 +65,7 @@ async function blockedReason(db: D1Database, doc: DocumentRow, row: DocRouteRow,
   if (doc.status !== "sent" && doc.status !== "partially_signed") return "This document is no longer out for signing.";
   if (doc.expires_at && doc.expires_at <= now.toISOString()) return "This link has expired. Ask the sender for a new one.";
   if (!doc.original_sha256) return "This document is still being prepared. Try again in a minute.";
-  const open = openRows(await loadDocRoute(db, doc.id));
+  const open = openRows(await loadDocRouteSummary(db, doc.id));
   if (!open.some((r) => r.id === row.id)) return "It isn't your turn to sign yet. We'll email you when it is.";
   return null;
 }
@@ -74,7 +74,28 @@ function assertOpen(ctx: SignerContext): void {
   if (ctx.blocked) throw new AppError(409, "not_open", ctx.blocked);
 }
 
-/** Emails a fresh code. Records `viewed` on the first request and `code_sent` every time. */
+/**
+ * Whether the code page should ask for a code by itself when it opens (the mock sends one straight away).
+ * Read-only: the page's script then posts to the same /code endpoint as "Send a new code", so the resend gap,
+ * the per-link lockout and the rate limit all still apply. False while a code is live, so reloading the page
+ * never mails another one, and false once the link is locked out.
+ */
+export async function codeDueOnOpen(env: Env, ctx: SignerContext, now = new Date()): Promise<boolean> {
+  if (ctx.blocked) return false;
+  const existing = await env.DB.prepare("SELECT expires_at, created_at, failed_total FROM signer_codes WHERE recipient_id = ?")
+    .bind(ctx.row.id)
+    .first<{ expires_at: string; created_at: string; failed_total: number }>();
+  if (!existing) return true;
+  if (existing.failed_total >= MAX_FAILED_CODES_PER_LINK) return false;
+  if (existing.expires_at > now.toISOString()) return false;
+  return now.getTime() - Date.parse(existing.created_at) >= CODE_RESEND_GAP;
+}
+
+/**
+ * Emails a fresh code and records `code_sent`. Not `viewed`: the code page asks for its first code by itself,
+ * and link scanners that run scripts trigger that too, so a code request proves nothing about a person. The
+ * first right code records `viewed` (verifyCode).
+ */
 export async function requestCode(env: Env, ctx: SignerContext, facts: RequestFacts, now = new Date()): Promise<void> {
   assertOpen(ctx);
   await assertNotLockedOut(env.DB, ctx.row.id);
@@ -90,11 +111,6 @@ export async function requestCode(env: Env, ctx: SignerContext, facts: RequestFa
       `INSERT INTO signer_codes (recipient_id, code_hash, expires_at, attempts, session_hash, session_expires_at, created_at) VALUES (?, ?, ?, 0, NULL, NULL, ?)
        ON CONFLICT (recipient_id) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0, created_at = excluded.created_at`,
     ).bind(ctx.row.id, await codeHash(ctx.row.id, code), new Date(now.getTime() + CODE_LIFETIME).toISOString(), at),
-    // The first code request is the first proof the signer opened their link.
-    env.DB.prepare(
-      `INSERT INTO doc_events (id, document_id, recipient_id, kind, email, ip, user_agent, document_sha256, at)
-       SELECT ?, ?, ?, 'viewed', ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM doc_events WHERE recipient_id = ? AND kind = 'viewed')`,
-    ).bind(newId(), ctx.doc.id, ctx.row.id, ctx.row.email, facts.ip, facts.userAgent.slice(0, 300), ctx.doc.original_sha256, at, ctx.row.id),
     docEventStatement(env.DB, { ...event, kind: "code_sent" }),
   ]);
   await emailSignerCode(env, ctx.row.email, code, ctx.doc.title);
@@ -136,6 +152,12 @@ export async function verifyCode(env: Env, ctx: SignerContext, code: string, fac
       new Date(now.getTime() + SESSION_LIFETIME).toISOString(),
       ctx.row.id,
     ),
+    // The first right code is the first proof a person opened the link (a scanner can ask for a code, but it
+    // can't read the email): that is when the document counts as viewed, once per recipient.
+    env.DB.prepare(
+      `INSERT INTO doc_events (id, document_id, recipient_id, kind, email, ip, user_agent, document_sha256, at)
+       SELECT ?, ?, ?, 'viewed', ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM doc_events WHERE recipient_id = ? AND kind = 'viewed')`,
+    ).bind(newId(), ctx.doc.id, ctx.row.id, ctx.row.email, facts.ip, facts.userAgent.slice(0, 300), ctx.doc.original_sha256 ?? "", at, ctx.row.id),
     docEventStatement(env.DB, { documentId: ctx.doc.id, recipientId: ctx.row.id, kind: "code_verified", email: ctx.row.email, ip: facts.ip, userAgent: facts.userAgent, documentSha256: ctx.doc.original_sha256, at }),
   ]);
   return session;

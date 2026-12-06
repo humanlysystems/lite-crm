@@ -1,6 +1,6 @@
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { api } from "../../lib/api";
-import { errorMessage } from "../../lib/errors";
+import { PaneHead, useLoadOnOpen, usePaneActions } from "./pane-bits";
 
 interface General {
   companyName: string;
@@ -9,136 +9,134 @@ interface General {
   relatedRecordsOfOthers: "hidden" | "visible";
 }
 
+type Visibility = Pick<General, "ownRecordsOnly" | "relatedRecordsOfOthers">;
+
 /** Every IANA zone the browser knows, with the saved one kept even if this browser doesn't list it. */
 function zoneList(saved: string): string[] {
   const zones = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
   return [...new Set(["UTC", saved, ...zones])];
 }
 
-/** Admin: company name, time zone and who sees what (sign-in rules are in SecurityPane). Each part saves on its own, like the other switches. */
-export function GeneralPane({ onCompanySaved }: { onCompanySaved?: (name: string) => void }) {
+/**
+ * Settings › General › Regional (Admin): the company name and time zone, as field rows in a list that save
+ * as you leave them (settings-regroup mock).
+ */
+export function RegionalTab({ onCompanySaved }: { onCompanySaved?: (name: string) => void }) {
   const [general, setGeneral] = useState<General | null>(null);
   const [name, setName] = useState("");
-  const [error, setError] = useState("");
-  const [status, setStatus] = useState("");
 
-  useEffect(() => {
-    api<General>("GET", "/api/settings/general").then(
-      (g) => {
-        setGeneral(g);
-        setName(g.companyName);
-      },
-      (e) => setError(errorMessage(e)),
-    );
+  const load = useCallback(async () => {
+    const g = await api<General>("GET", "/api/settings/general");
+    setGeneral(g);
+    setName(g.companyName);
   }, []);
+  const { run, errorNote, setError } = usePaneActions(load);
+  useLoadOnOpen(run);
 
   const zones = useMemo(() => zoneList(general?.timeZone ?? "UTC"), [general?.timeZone]);
 
-  async function save(change: () => Promise<void>, done: string) {
-    setError("");
-    setStatus("");
-    try {
-      await change();
-      setStatus(done);
-    } catch (e) {
-      setError(errorMessage(e));
-    }
-  }
-
-  function saveName(event: FormEvent) {
-    event.preventDefault();
+  function saveName() {
     const trimmed = name.trim();
+    if (!general || trimmed === general.companyName) return;
     if (!trimmed) return setError("Enter your company's name.");
-    void save(async () => {
+    void run(async () => {
       await api("PUT", "/api/settings/company", { name: trimmed });
       onCompanySaved?.(trimmed);
-    }, "Company name saved.");
+    });
   }
-
-  const put = (patch: Partial<General>) =>
-    save(async () => setGeneral({ ...general!, ...(await api<Omit<General, "companyName">>("PUT", "/api/settings/general", patch)) }), "Saved.");
-
-  if (!general) return <div className="pane">{error && <p className="err">{error}</p>}</div>;
 
   return (
     <div className="pane">
-      <div className="pane-head">
-        <h3>General</h3>
-      </div>
-      <form onSubmit={saveName} className="dlg-field" style={{ maxWidth: 420 }}>
-        <label htmlFor="company-name">Company name</label>
-        <div style={{ display: "flex", gap: 8 }}>
-          <input id="company-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={120} style={{ flex: 1 }} />
-          <button className="btn" type="submit" disabled={name.trim() === general.companyName}>
-            Save
-          </button>
+      <PaneHead />
+      <p>The workspace name shows in the sidebar and on emails. Dates and reminders follow the time zone.</p>
+      {errorNote}
+      {general && (
+        <div className="list">
+          <div className="field">
+            <label htmlFor="company-name">Company name</label>
+            <input
+              id="company-name"
+              value={name}
+              maxLength={120}
+              onChange={(e) => setName(e.target.value)}
+              onBlur={saveName}
+              onKeyDown={(e) => e.key === "Enter" && saveName()}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="time-zone">Time zone</label>
+            <select id="time-zone" value={general.timeZone} onChange={(e) => void run(() => api("PUT", "/api/settings/general", { timeZone: e.target.value }))}>
+              {zones.map((z) => (
+                <option key={z} value={z}>
+                  {z.replace(/_/g, " ")}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
-        <span className="muted" style={{ fontSize: ".75rem" }}>
-          Shown in the sidebar, in email footers and on the privacy and terms pages.
-        </span>
-      </form>
+      )}
+    </div>
+  );
+}
 
-      <label className="dlg-field" style={{ maxWidth: 420 }}>
-        Time zone
-        <select value={general.timeZone} onChange={(e) => void put({ timeZone: e.target.value })}>
-          {zones.map((z) => (
-            <option key={z} value={z}>
-              {z.replace(/_/g, " ")}
-            </option>
-          ))}
-        </select>
-        <span className="muted" style={{ fontSize: ".75rem" }}>
-          Used for times in reminder emails.
-        </span>
-      </label>
+/**
+ * Settings › General › Visibility (Admin; was on People): whether Sales see only what they own, and whether a
+ * rep's own pages show other reps' linked records.
+ */
+export function VisibilityTab() {
+  const [visibility, setVisibility] = useState<Visibility | null>(null);
 
-      <p className="section-title">Who sees what</p>
-      <div className="list">
-        <div className="item">
-          <span className="grow">
-            <b>Sales see only their own records</b>
-            <span>
-              When on, people with the Sales role see only the leads, contacts, companies, deals and tasks they own. Unassigned leads wait for an Admin or Manager
-              to hand them out. Admins, Managers and Viewers always see everything.
+  const load = useCallback(async () => {
+    const g = await api<General>("GET", "/api/settings/general");
+    setVisibility({ ownRecordsOnly: g.ownRecordsOnly, relatedRecordsOfOthers: g.relatedRecordsOfOthers });
+  }, []);
+  const { run, errorNote } = usePaneActions(load);
+  useLoadOnOpen(run);
+
+  const putVisibility = (patch: Partial<Visibility>) => void run(() => api("PUT", "/api/settings/general", patch));
+
+  return (
+    <div className="pane">
+      <PaneHead />
+      <p>Who sees which leads, deals and contacts. Managers and Admins always see everything.</p>
+      {errorNote}
+      {visibility && (
+        <div className="list">
+          <label className="item">
+            <span className="grow">
+              <b>Sales see only records they own</b>
+              <span>Off: everyone with access sees all leads and deals. Managers always see everything.</span>
             </span>
-          </span>
-          <input
-            type="checkbox"
-            className="switch"
-            checked={general.ownRecordsOnly}
-            aria-label="Sales see only their own records"
-            onChange={(e) => void put({ ownRecordsOnly: e.target.checked })}
-          />
-        </div>
-        {general.ownRecordsOnly && (
+            <input
+              type="checkbox"
+              className="switch"
+              checked={visibility.ownRecordsOnly}
+              aria-label="Sales see only records they own"
+              onChange={(e) => putVisibility({ ownRecordsOnly: e.target.checked })}
+            />
+          </label>
+          {/* Always listed, as the mock; it only means something while the switch above is on. */}
           <div className="item">
             <span className="grow">
               <b>Other reps' records on a rep's own pages</b>
               <span>
-                A rep's company can have contacts that belong to someone else, and a contact can have their leads and activities. Hidden leaves them out.
-                Visible shows them, but the rep still can't open or change those records.
+                {visibility.ownRecordsOnly
+                  ? "Hidden leaves them out. Visible shows them, but the rep still can't open or change them."
+                  : "Applies once Sales see only records they own. Until then everyone sees everything."}
               </span>
             </span>
             <select
+              className="inline"
               aria-label="Other reps' records on a rep's own pages"
-              value={general.relatedRecordsOfOthers}
-              onChange={(e) => void put({ relatedRecordsOfOthers: e.target.value as General["relatedRecordsOfOthers"] })}
+              value={visibility.relatedRecordsOfOthers}
+              disabled={!visibility.ownRecordsOnly}
+              onChange={(e) => putVisibility({ relatedRecordsOfOthers: e.target.value as Visibility["relatedRecordsOfOthers"] })}
             >
               <option value="hidden">Hidden</option>
               <option value="visible">Visible</option>
             </select>
           </div>
-        )}
-      </div>
-      {error && (
-        <p className="err" role="alert" style={{ marginTop: 14 }}>
-          {error}
-        </p>
-      )}
-      {status && (
-        <p className="muted" role="status" style={{ marginTop: 14, fontSize: ".8125rem" }}>
-          {status}
-        </p>
+        </div>
       )}
     </div>
   );

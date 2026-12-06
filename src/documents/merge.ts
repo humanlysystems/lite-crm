@@ -20,16 +20,18 @@ export type MergeField = (typeof MERGE_FIELDS)[number];
 export type MergeValues = Partial<Record<MergeField, string>>;
 
 /** `{{ name }}`, spaces allowed inside the braces. The name is letters, digits, dots and underscores. */
-const PLACEHOLDER = /\{\{\s*([A-Za-z0-9_.]+)\s*\}\}/g;
+export const PLACEHOLDER = /\{\{\s*([A-Za-z0-9_.]+)\s*\}\}/g;
 
-const isMergeField = (name: string): name is MergeField => (MERGE_FIELDS as readonly string[]).includes(name);
+export const isMergeField = (name: string): name is MergeField => (MERGE_FIELDS as readonly string[]).includes(name);
 
 /**
  * Backslash-escapes the characters our Markdown subset treats as syntax (src/legal/markdown.ts), so a value
- * such as a company name can never turn into bold text, a heading or a link in the signed document.
+ * such as a company name can never turn into bold text, a heading or a link in the signed document. Braces too:
+ * a value like "{{deal.name}}" must not read as a field still to fill (it would block Send) or be marked as one;
+ * the renderer shows them as plain braces.
  */
 export function escapeMarkdownValue(value: string): string {
-  return value.replace(/[\\*[\]#_`-]/g, (ch) => `\\${ch}`).replace(/\r?\n/g, " ");
+  return value.replace(/[\\*[\]#_`{}-]/g, (ch) => `\\${ch}`).replace(/\r?\n/g, " ");
 }
 
 /** Fills every known field that has a value. Unknown and empty fields are left as they are. */

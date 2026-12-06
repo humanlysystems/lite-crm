@@ -87,6 +87,8 @@ export interface DealDetail {
     items: { id: string; date: string; category: CostCategory; amount: number; currency: string; note: string; createdByName: string | null }[];
     totals: Record<string, number>;
   };
+  /** The lead the deal was converted from, for the timeline's "Created from lead" line. */
+  sourceLead: { name: string } | null;
   cycle: { leadToDealDays: number | null; daysOpen: number; daysInStage: Record<string, number> };
   timeline: TimelineEntry[];
 }
@@ -141,7 +143,7 @@ export const days = (n: number) => `${n} ${n === 1 ? "day" : "days"}`;
 export function calendarDate(ymd: string, short = false): string {
   const [y, m, d] = ymd.split("-").map(Number);
   const sameYear = y === new Date().getFullYear();
-  return new Date(y!, m! - 1, d!).toLocaleDateString(undefined, { day: "numeric", month: "short", ...(short && sameYear ? {} : { year: "numeric" }) });
+  return new Date(y!, m! - 1, d!).toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(short && sameYear ? {} : { year: "numeric" }) });
 }
 
 export const todayYmd = () => {

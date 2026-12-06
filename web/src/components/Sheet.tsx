@@ -6,6 +6,8 @@ interface SheetProps {
   sub?: ReactNode;
   onClose: () => void;
   children: ReactNode;
+  /** The mock's wide sheet (900px), for a full-size invoice preview. */
+  wide?: boolean;
 }
 
 /**
@@ -13,7 +15,7 @@ interface SheetProps {
  * on a backdrop click and has no close control of its own, so both are added here: every sheet can be left with
  * the mouse, whether or not its content has a Cancel or Done button.
  */
-export function Sheet({ open, title, sub, onClose, children }: SheetProps) {
+export function Sheet({ open, title, sub, onClose, children, wide }: SheetProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   // A press that starts inside the sheet and ends on the backdrop (selecting text, say) must not close it.
@@ -36,7 +38,7 @@ export function Sheet({ open, title, sub, onClose, children }: SheetProps) {
   };
 
   return (
-    <dialog ref={ref} className="sheet" aria-labelledby={titleId} onClose={onClose} onPointerDown={onPointerDown} onClick={onClick}>
+    <dialog ref={ref} className={wide ? "sheet wide" : "sheet"}aria-labelledby={titleId} onClose={onClose} onPointerDown={onPointerDown} onClick={onClick}>
       {open && (
         <div className="sheet-body">
           {/* Says "Esc" where there is a keyboard to press it on, "Close" on touch screens. */}

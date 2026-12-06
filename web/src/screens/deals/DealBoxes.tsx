@@ -1,11 +1,13 @@
 import { type CSSProperties, type FormEvent, useEffect, useState } from "react";
 import { CompanyPicker } from "../../components/CompanyPicker";
+import { Icon } from "../../components/Icon";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
+import { avatarStyle } from "../../lib/avatar";
 import type { ActivityEntry, TimelineEntry } from "../../lib/crm";
 import { COST_LABEL, type CostCategory, DEAL_ROLE_LABEL, type DealDetail, type DealRole, calendarDate, todayYmd, useCurrencies } from "../../lib/deals";
 import { errorMessage } from "../../lib/errors";
-import { shortWhen } from "../../lib/format";
+import { dueDay, overdueText } from "../../lib/format";
 import { initials } from "../../lib/initials";
 import { formatMoney, parseMoney } from "../../lib/money";
 import { Link } from "../../lib/router";
@@ -19,7 +21,6 @@ export function NextStepBox({ timeline, nextStep, canWrite, onChanged }: { timel
   const tasks = timeline
     .filter((e): e is ActivityEntry => e.kind === "activity" && e.type === "task" && e.doneAt === null)
     .sort((a, b) => (a.dueAt ?? "9999").localeCompare(b.dueAt ?? "9999"));
-  const now = Date.now();
 
   async function done(task: ActivityEntry) {
     setTicked((t) => ({ ...t, [task.id]: true }));
@@ -39,13 +40,19 @@ export function NextStepBox({ timeline, nextStep, canWrite, onChanged }: { timel
           <div className="task" key={t.id}>
             <input type="checkbox" aria-label={`Done: ${t.subject || t.body}`} checked={ticked[t.id] ?? false} disabled={!canWrite} onChange={() => void done(t)} />
             <div>{t.subject || t.body}</div>
-            {t.dueAt && <span className={Date.parse(t.dueAt) < now ? "due late" : "due"}>{shortWhen(t.dueAt)}</span>}
+            {t.dueAt && <TaskDueLabel dueAt={t.dueAt} />}
           </div>
         ))}
-        {!nextStep && tasks.length === 0 && <div className="task faint">No next step. Add a task below.</div>}
+        {!nextStep && tasks.length === 0 && <div className="task faint">No next step</div>}
       </div>
     </>
   );
+}
+
+/** "Fri 4 Dec", or "Overdue 2 days" in red once the day has passed (mock). */
+function TaskDueLabel({ dueAt }: { dueAt: string }) {
+  const overdue = overdueText(dueAt);
+  return <span className={overdue ? "due late" : "due"}>{overdue ?? dueDay(dueAt)}</span>;
 }
 
 export function CostsBox({ dealId, costs, canWrite, onChanged }: { dealId: string; costs: DealDetail["costs"]; canWrite: boolean; onChanged: () => void }) {
@@ -82,20 +89,16 @@ export function CostsBox({ dealId, costs, canWrite, onChanged }: { dealId: strin
               <b>{c.note || COST_LABEL[c.category]}</b>
               <span>
                 {COST_LABEL[c.category]}, {calendarDate(c.date, true)}
-                {canWrite && (
-                  <button
-                    className="btn quiet"
-                    type="button"
-                    aria-label={`Remove cost ${c.note || COST_LABEL[c.category]}`}
-                    style={{ ...smallButton, height: 18, padding: "0 4px", marginLeft: 6 }}
-                    onClick={() => void remove(c.id)}
-                  >
-                    Remove
-                  </button>
-                )}
               </span>
             </div>
-            <span className="num">{formatMoney(c.amount, c.currency)}</span>
+            <span className="amount-and-remove">
+              {canWrite && (
+                <button className="btn quiet remove" type="button" aria-label={`Remove cost ${c.note || COST_LABEL[c.category]}`} onClick={() => void remove(c.id)}>
+                  Remove
+                </button>
+              )}
+              <span className="num">{formatMoney(c.amount, c.currency)}</span>
+            </span>
           </div>
         ))}
         {totals.length > 0 && (
@@ -237,21 +240,13 @@ export function PeopleBox({ dealId, people, canWrite, onChanged }: { dealId: str
 
   return (
     <>
-      <p className="section-title" style={sectionHead}>
-        People
-        <span style={{ flex: 1 }} />
-        {canWrite && (
-          <button className="btn quiet" type="button" style={smallButton} onClick={() => setAdding(true)}>
-            Add person
-          </button>
-        )}
-      </p>
+      <p className="section-title">People</p>
       <div className="box">
         {people.length === 0 && <p className="faint" style={{ margin: 0, fontSize: ".8125rem" }}>No one yet.</p>}
         <ul className="people">
           {people.map((p) => (
             <li key={p.id}>
-              <span className="avatar" style={{ "--bgc": "#7A5AF8" } as CSSProperties}>
+              <span className="avatar" style={avatarStyle(p.id)}>
                 {initials(p.name, p.email ?? "")}
               </span>
               <div style={{ minWidth: 0 }}>
@@ -262,8 +257,9 @@ export function PeopleBox({ dealId, people, canWrite, onChanged }: { dealId: str
                 ) : (
                   <span>{p.name}</span>
                 )}
+                {/* The mock's sub-line is the job title; the primary contact without one still says so. */}
                 <div className="faint" style={{ fontSize: ".75rem" }}>
-                  {p.primary ? "Primary contact" : p.title}
+                  {p.title || (p.primary ? "Primary contact" : "")}
                 </div>
               </div>
               {canWrite ? (
@@ -283,13 +279,20 @@ export function PeopleBox({ dealId, people, canWrite, onChanged }: { dealId: str
                 <span className="role">{DEAL_ROLE_LABEL[p.role]}</span>
               )}
               {canWrite && !p.primary && (
-                <button className="btn quiet" type="button" style={smallButton} aria-label={`Remove ${p.name}`} onClick={() => void write(() => api("DELETE", `/api/deals/${dealId}/contacts/${p.id}`))}>
+                <button className="btn quiet remove" type="button" aria-label={`Remove ${p.name}`} onClick={() => void write(() => api("DELETE", `/api/deals/${dealId}/contacts/${p.id}`))}>
                   Remove
                 </button>
               )}
             </li>
           ))}
         </ul>
+        {/* App-only: the mock's People box has no add control; a quiet one sits under the list. */}
+        {canWrite && (
+          <button className="btn quiet add-person" type="button" onClick={() => setAdding(true)}>
+            <Icon name="plus" />
+            Add person
+          </button>
+        )}
       </div>
       {error && (
         <p className="err" role="alert">

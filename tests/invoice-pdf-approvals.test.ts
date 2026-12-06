@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/app";
 import { hmacSha256Hex, sha256Hex } from "../src/lib/crypto";
+import { SendCommittedError, deliverCommittedSend } from "../src/invoices/send";
 import { verifyStripeSignature } from "../src/invoices/stripe";
 import { FAKE_PDF, ORIGIN, json, sessionAs } from "./helpers";
 import { type Err, type Invoice, newInvoice, runJobs, wonDeal } from "./invoice-fixtures";
@@ -89,7 +90,7 @@ describe("PDF", () => {
 });
 
 describe("seal", () => {
-  it("needs the permission and a seal, is audited, and appears only in the PDF", async () => {
+  it("needs the permission and a seal, is audited, and shows in the PDF, the signed-in preview and the customer's page", async () => {
     const admin = await sessionAs("admin");
     const { env, cookie, user, jobs, pdfs } = await sessionAs("sales");
     const { dealId } = await wonDeal(env, user.id);
@@ -125,10 +126,31 @@ describe("seal", () => {
     const audit = await env.DB.prepare("SELECT actor_id FROM audit_log WHERE action = 'invoice.seal_applied' AND object_id = ?").bind(inv.id).first<{ actor_id: string }>();
     expect(audit?.actor_id).toBe(user.id);
 
-    const preview = await (await app.request(`/api/invoices/${inv.id}/preview`, { headers: { Cookie: cookie } }, env)).text();
-    expect(preview).not.toContain('class="seal"');
+    // Signed-in people who can open the invoice see the seal in the preview, as the PDF carries it; never cached
+    // by a shared cache, and never without a session.
+    const preview = await app.request(`/api/invoices/${inv.id}/preview`, { headers: { Cookie: cookie } }, env);
+    expect(await preview.text()).toContain('class="seal"');
+    expect(preview.headers.get("Cache-Control")).toBe("private, no-store");
+    const viewer = await sessionAs("viewer");
+    expect(await (await app.request(`/api/invoices/${inv.id}/preview`, { headers: { Cookie: viewer.cookie } }, viewer.env)).text()).toContain('class="seal"');
+    expect((await app.request(`/api/invoices/${inv.id}/preview`, {}, env)).status).toBe(401);
+    // The editor's JSON never carries it.
+    expect(JSON.stringify((await json(env, cookie, "GET", `/api/invoices/${inv.id}/paper`)).body)).not.toContain("data:image");
+    const token = (jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id) as { viewToken: string }).viewToken;
     await runJobs(env, jobs);
     expect(pdfs.at(-1)!.html).toContain('class="seal"');
+    // The customer's page shows the same seal their PDF carries.
+    expect(await (await app.request(`/i/${token}`, {}, env)).text()).toContain('class="seal"');
+  });
+
+  it("shows the dashed seal slot on a draft that will carry the seal, never the seal itself", async () => {
+    const { env, cookie, user } = await sessionAs("admin");
+    await setting(env, "invoice_seal", "always");
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    const html = await (await app.request(`/api/invoices/${inv.id}/preview`, { headers: { Cookie: cookie } }, env)).text();
+    expect(html).toContain('class="seal-slot"');
+    expect(html).toContain("The company seal is added when it is sent.");
+    expect(html).not.toContain('class="seal"');
   });
 });
 
@@ -162,6 +184,210 @@ describe("approval before delivery", () => {
     const row = await env.DB.prepare("SELECT snapshot FROM invoices WHERE id = ?").bind(inv.id).first<{ snapshot: string }>();
     expect(JSON.parse(row!.snapshot).approvedBy).toMatchObject({ name: "Nadia Saleh" });
     expect((await json<{ mine: { id: string }[] }>(approver.env, approver.cookie, "GET", "/api/approvals")).body.mine.map((i) => i.id)).not.toContain(inv.id);
+  });
+
+  it("keeps an approved invoice sent and marks its email not delivered when the delivery job can't be queued", async () => {
+    const { env, cookie, user } = await sessionAs("sales", { name: "Sam Sales" });
+    const approver = await sessionAs("accounts", { name: "Nadia Saleh" });
+    await grant(env, approver.user.id, "can_approve_invoices");
+    await setting(env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [] }));
+    const { dealId } = await wonDeal(env, user.id);
+    const inv = await newInvoice(env, cookie, dealId);
+    expect((await send(env, cookie, inv)).body.invoice.status).toBe("awaiting_approval");
+
+    // Only the delivery job fails to queue; numbering has already succeeded by then.
+    const failingJobs = {
+      send: async (job: { type: string }) => {
+        if (job.type === "invoice.deliver") throw new Error("queue unavailable");
+      },
+      sendBatch: async () => undefined,
+    } as unknown as Queue;
+    const failingEnv: Env = { ...approver.env, JOBS: failingJobs };
+    const approved = await json<{ invoice: Full }>(failingEnv, approver.cookie, "POST", `/api/invoices/${inv.id}/approve`, {});
+    expect(approved.status).toBe(200);
+    expect(approved.body.invoice).toMatchObject({ status: "sent", deliveryStatus: "failed", deliveryError: "The email could not be queued" });
+    expect(approved.body.invoice.number).toMatch(/^INV-\d{4}$/);
+    const refused = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'invoice.send_refused' AND object_id = ?").bind(inv.id).first<{ n: number }>();
+    expect(refused!.n).toBe(0);
+
+    // Email again queues it afresh.
+    const again = await json<{ invoice: Full }>(env, cookie, "POST", `/api/invoices/${inv.id}/resend`);
+    expect(again.body.invoice.deliveryStatus).toBe("pending");
+  });
+
+  it("still queues the email when the last approval sent the invoice but a step after numbering failed", async () => {
+    const { env, cookie, user } = await sessionAs("sales", { name: "Sam Sales" });
+    const approver = await sessionAs("accounts", { name: "Nadia Saleh" });
+    await grant(env, approver.user.id, "can_approve_invoices");
+    await setting(env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [] }));
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    expect((await send(env, cookie, inv)).body.invoice.status).toBe("awaiting_approval");
+
+    // The numbering batch commits; the separate audit batch after it fails.
+    await env.DB.prepare("CREATE TRIGGER fail_sent_audit BEFORE INSERT ON audit_log WHEN NEW.action = 'invoice.sent' BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END").run();
+    try {
+      const approved = await json<{ invoice: Full }>(approver.env, approver.cookie, "POST", `/api/invoices/${inv.id}/approve`, {});
+      expect(approved.status).toBe(200);
+      expect(approved.body.invoice).toMatchObject({ status: "sent", deliveryStatus: "pending" });
+      expect(approver.jobs.some((j) => j.type === "invoice.deliver" && (j as { invoiceId: string }).invoiceId === inv.id)).toBe(true);
+
+      // The ordinary Send path finishes the same way.
+      const direct = await sessionAs("admin");
+      await setting(env, "invoice_approval", null);
+      const other = await newInvoice(direct.env, direct.cookie, (await wonDeal(env, direct.user.id)).dealId);
+      const sent = await send(direct.env, direct.cookie, other);
+      expect(sent.status).toBe(200);
+      expect(sent.body.invoice).toMatchObject({ status: "sent", deliveryStatus: "pending" });
+      expect(direct.jobs.some((j) => j.type === "invoice.deliver" && (j as { invoiceId: string }).invoiceId === other.id)).toBe(true);
+    } finally {
+      await env.DB.prepare("DROP TRIGGER fail_sent_audit").run();
+    }
+  });
+
+  it("queues a committed send's email before reading the invoice back, so a failing reload can't skip delivery", async () => {
+    const { env, cookie, user, jobs } = await sessionAs("sales", { name: "Sam Sales" });
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    expect((await send(env, cookie, inv)).body.invoice.status).toBe("sent");
+    jobs.length = 0;
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    // Every read of the invoice row fails, as when both the post-commit reload and the recovery reload do.
+    const unreadable = (failingJobs?: Queue): Env => ({
+      ...env,
+      ...(failingJobs ? { JOBS: failingJobs } : {}),
+      DB: new Proxy(env.DB, {
+        get(target, key) {
+          if (key !== "prepare") return Reflect.get(target, key);
+          return (sql: string) => {
+            if (sql === "SELECT * FROM invoices WHERE id = ?") throw new Error("reload unavailable");
+            return target.prepare(sql);
+          };
+        },
+      }),
+    });
+
+    // The commit stored this token's hash as the invoice's view link, as sendInvoice does.
+    await env.DB.prepare("UPDATE invoices SET view_token_hash = ? WHERE id = ?").bind(await sha256Hex("token-from-the-commit"), inv.id).run();
+    const committed = new SendCommittedError(inv.id, "token-from-the-commit", new Error("audit unavailable"));
+    await expect(deliverCommittedSend(unreadable(), committed)).rejects.toMatchObject({ status: 503, code: "sent_not_shown" });
+    expect(jobs).toEqual([{ type: "invoice.deliver", invoiceId: inv.id, viewToken: "token-from-the-commit" }]);
+
+    // With the queue down as well, the delivery is marked failed, so the reloaded page offers Email again.
+    const downQueue = { send: async () => Promise.reject(new Error("queue unavailable")), sendBatch: async () => undefined } as unknown as Queue;
+    await expect(deliverCommittedSend(unreadable(downQueue), committed)).rejects.toMatchObject({ status: 503 });
+    const stored = await env.DB.prepare("SELECT delivery_status, delivery_error FROM invoices WHERE id = ?").bind(inv.id).first();
+    expect(stored).toEqual({ delivery_status: "failed", delivery_error: "The email could not be queued" });
+    quiet.mockRestore();
+  });
+
+  it("marks Email again not delivered, with Email again still offered, when its job can't be queued", async () => {
+    const { env, cookie, user } = await sessionAs("sales", { name: "Sam Sales" });
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    expect((await send(env, cookie, inv)).body.invoice.status).toBe("sent");
+
+    const failingEnv: Env = { ...env, JOBS: { send: async () => Promise.reject(new Error("queue unavailable")), sendBatch: async () => undefined } as unknown as Queue };
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const again = await json<Err>(failingEnv, cookie, "POST", `/api/invoices/${inv.id}/resend`);
+    quiet.mockRestore();
+    // An error, not a success the app would announce as "Sent again".
+    expect(again.status).toBe(503);
+    expect(again.body.error).toMatchObject({ code: "email_not_queued", message: "The email could not be queued. Try Email again." });
+    // The reloaded invoice shows the failed delivery, with Email again still offered.
+    const reloaded = await json<{ invoice: Full }>(env, cookie, "GET", `/api/invoices/${inv.id}`);
+    expect(reloaded.body.invoice).toMatchObject({ status: "sent", deliveryStatus: "failed", deliveryError: "The email could not be queued" });
+  });
+
+  it("lets only the sender withdraw a waiting invoice back to a draft", async () => {
+    const { env, cookie, user } = await sessionAs("sales", { name: "Sam Sales" });
+    const other = await sessionAs("sales");
+    const approver = await sessionAs("accounts", { name: "Nadia Saleh" });
+    await grant(env, approver.user.id, "can_approve_invoices");
+    await setting(env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [] }));
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+
+    // Nothing to withdraw while it's a draft.
+    expect((await json<Err>(env, cookie, "POST", `/api/invoices/${inv.id}/withdraw`)).body.error.code).toBe("not_waiting");
+    const waiting = (await send(env, cookie, inv)).body.invoice;
+    expect(waiting.status).toBe("awaiting_approval");
+    // Not someone else's, and not the approver's (they Return instead).
+    expect((await json<Err>(other.env, other.cookie, "POST", `/api/invoices/${inv.id}/withdraw`)).body.error.code).toBe("not_sender");
+    expect((await json(approver.env, approver.cookie, "POST", `/api/invoices/${inv.id}/withdraw`)).status).toBe(403);
+
+    const back = await json<{ invoice: Full & { history: { action: string; actor: string | null }[] } }>(env, cookie, "POST", `/api/invoices/${inv.id}/withdraw`);
+    expect(back.status).toBe(200);
+    expect(back.body.invoice).toMatchObject({ status: "draft", number: null, approval: [] });
+    expect(back.body.invoice.history[0]).toMatchObject({ action: "invoice.withdrawn", actor: "Sam Sales" });
+    const route = await env.DB.prepare("SELECT status FROM route_recipients WHERE subject_type = 'invoice' AND subject_id = ?").bind(inv.id).all<{ status: string }>();
+    expect(route.results.map((r) => r.status)).toEqual(["cancelled"]);
+    // The approver no longer sees it, and can't approve it.
+    expect((await json<{ mine: { id: string }[] }>(approver.env, approver.cookie, "GET", "/api/approvals")).body.mine.map((i) => i.id)).not.toContain(inv.id);
+    expect((await json<Err>(approver.env, approver.cookie, "POST", `/api/invoices/${inv.id}/approve`, {})).body.error.code).toBe("not_waiting");
+    // Sending again starts a fresh route.
+    expect((await send(env, cookie, back.body.invoice)).body.invoice.approval.map((a) => a.status)).toEqual(["waiting"]);
+  });
+
+  it("lists step labels for me and the team, and approved or returned items under Done", async () => {
+    const { env, cookie, user } = await sessionAs("sales", { name: "Sam Sales" });
+    const approver = await sessionAs("accounts", { name: "Nadia Saleh" });
+    const colleague = await sessionAs("manager", { name: "Marco Neri" });
+    await grant(env, approver.user.id, "can_approve_invoices");
+    await grant(env, colleague.user.id, "can_approve_invoices");
+    await setting(env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [[approver.user.id]] }));
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+
+    type List = { mine: { id: string; stepLabel: string }[]; others: { id: string; stepLabel: string }[]; done: { id: string; outcome: string; actedBy: string; amountMinor: number }[] };
+    const mine = (await json<List>(approver.env, approver.cookie, "GET", "/api/approvals")).body;
+    expect(mine.mine.find((i) => i.id === inv.id)?.stepLabel).toBe("Accounts approval");
+    const team = (await json<List>(colleague.env, colleague.cookie, "GET", "/api/approvals")).body;
+    expect(team.others.find((i) => i.id === inv.id)?.stepLabel).toBe("Waiting for Nadia Saleh");
+
+    await json(approver.env, approver.cookie, "POST", `/api/invoices/${inv.id}/return`, { note: "Wrong PO" });
+    const done = (await json<List>(colleague.env, colleague.cookie, "GET", "/api/approvals")).body.done;
+    expect(done.find((d) => d.id === inv.id)).toMatchObject({ outcome: "returned", actedBy: "Nadia Saleh", amountMinor: inv.totalMinor });
+    // People who can't approve invoices get no Done list of them.
+    expect((await json<List>(env, cookie, "GET", "/api/approvals")).body.done.map((d) => d.id)).not.toContain(inv.id);
+  });
+
+  it("records the approver's role for the paper, and tells the History in order", async () => {
+    const { env, cookie, user, jobs, sent } = await sessionAs("sales", { name: "Sam Sales" });
+    const approver = await sessionAs("accounts", { name: "Nadia Saleh" });
+    await grant(env, approver.user.id, "can_approve_invoices");
+    await setting(env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [] }));
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    await json(approver.env, approver.cookie, "POST", `/api/invoices/${inv.id}/approve`, {});
+    const row = await env.DB.prepare("SELECT snapshot FROM invoices WHERE id = ?").bind(inv.id).first<{ snapshot: string }>();
+    expect(JSON.parse(row!.snapshot).approvedBy).toMatchObject({ name: "Nadia Saleh", role: "Accounts" });
+
+    await runJobs(env, [...jobs, ...approver.jobs]);
+    // The deal owner gets a copy, kept off the customer's copy.
+    const mail = sent.findLast((m) => m.subject?.includes("Invoice "));
+    expect(mail?.bcc).toBe(user.email);
+    const token = (approver.jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id) as { viewToken: string }).viewToken;
+    // Fetching the page (as a mail scanner does) records nothing; its beacon does, once, however many fire.
+    const pageRes = await app.request(`/i/${token}`, {}, env);
+    const nonce = (await pageRes.text()).match(/<script nonce="([^"]+)">/)?.[1];
+    expect(pageRes.headers.get("Content-Security-Policy")).toContain(`script-src 'nonce-${nonce}'; connect-src 'self'`);
+    expect(pageRes.headers.get("Content-Security-Policy")).not.toMatch(/script-src[^;]*unsafe-inline/);
+    const opens = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE object_type = 'invoice' AND object_id = ? AND action = 'invoice.opened'").bind(inv.id).first<{ n: number }>())!.n;
+    expect(await opens()).toBe(0);
+    const beacon = (origin: string) => app.request(`/i/${token}/opened`, { method: "POST", headers: { Origin: origin } }, env);
+    expect((await beacon("https://elsewhere.example")).status).toBe(403);
+    expect(await opens()).toBe(0);
+    const fired = await Promise.all([beacon(ORIGIN), beacon(ORIGIN), beacon(ORIGIN)]);
+    expect(fired.map((r) => r.status)).toEqual([204, 204, 204]);
+    expect(await opens()).toBe(1);
+    expect((await app.request(`/i/${"x".repeat(43)}/opened`, { method: "POST", headers: { Origin: ORIGIN } }, env)).status).toBe(404);
+
+    const history = (await json<{ invoice: { history: { action: string; actor: string | null; detail: Record<string, string> }[] } }>(env, cookie, "GET", `/api/invoices/${inv.id}`)).body.invoice.history;
+    // Newest first; approval and numbering happen in the same moment, so only the outer order is fixed.
+    expect(history[0]!.action).toBe("invoice.opened");
+    expect(history.at(-1)!.action).toBe("invoice.submitted");
+    expect(history.map((h) => h.action).sort()).toEqual(["invoice.approved", "invoice.emailed", "invoice.opened", "invoice.sent", "invoice.submitted"]);
+    expect(history.find((h) => h.action === "invoice.emailed")?.detail).toMatchObject({ to: "Hank Scorpio", copyTo: "Sam Sales" });
+    // Audit details outside the History's fields never reach the browser.
+    expect(JSON.stringify(history)).not.toContain("total");
   });
 
   it("runs named steps in order and returns to draft with a comment", async () => {
@@ -229,12 +455,13 @@ describe("Stripe", () => {
     const base = await sessionAs("admin");
     const env = stripeEnv(base.env);
     const { cookie, user, jobs } = base;
+    await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('stripe_on', '1', ?)").bind(new Date().toISOString()).run();
     const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
     const sentInv = (await send(env, cookie, inv)).body.invoice;
     const token = (jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id) as { viewToken: string }).viewToken;
 
     const page = await app.request(`/i/${token}`, {}, env);
-    expect(await page.text()).toContain("Pay by card");
+    expect(await page.text()).toContain("Pay online");
     expect(page.headers.get("Content-Security-Policy")).toContain("form-action 'self' https://checkout.stripe.com");
 
     const stripeCall = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ id: "cs_test_1", url: "https://checkout.stripe.com/c/pay/cs_test_1" }));

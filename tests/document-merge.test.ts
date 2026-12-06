@@ -37,11 +37,34 @@ describe("merge fields", () => {
     expect(renderMarkdown(fillMergeFields("{{deal.name}}", { "deal.name": "<script>x</script>" }))).toBe("<p>&lt;script&gt;x&lt;/script&gt;</p>");
   });
 
+  it("a value that looks like a field is text: it doesn't block Send and isn't marked as missing", () => {
+    const filled = fillMergeFields("Client: {{client.company}}.", { "client.company": "{{deal.name}} {x}" });
+    expect(remainingPlaceholders(filled)).toEqual([]);
+    const html = renderMarkdown(filled);
+    expect(markPlaceholders(html)).toBe(html);
+    expect(html).toBe("<p>Client: &#123;&#123;deal.name&#125;&#125; &#123;x&#125;.</p>");
+  });
+
   it("escapeMarkdownValue flattens newlines", () => {
     expect(escapeMarkdownValue("a\nb")).toBe("a b");
   });
 
   it("marks what's left in the preview", () => {
     expect(markPlaceholders(renderMarkdown("Dear {{client.contact_name}},"))).toBe("<p>Dear <mark>{{client.contact_name}}</mark>,</p>");
+  });
+});
+
+describe("document paper Markdown, as the mock's docBody", () => {
+  it("a heading line with body text right under it is still a heading", () => {
+    expect(renderMarkdown("## Scope\nThe work covers three entities.")).toBe("<h2>Scope</h2>\n<p>The work covers three entities.</p>");
+  });
+
+  it("each ordinary line of a document is its own paragraph; lists stay lists", () => {
+    const source = "1. Uptime above 99.9%\n2. Reports in 24 hours\n- one\n- two";
+    expect(renderMarkdown(source, { eachLineAParagraph: true })).toBe(
+      "<p>1. Uptime above 99.9%</p>\n<p>2. Reports in 24 hours</p>\n<ul><li>one</li><li>two</li></ul>",
+    );
+    // Legal pages keep joining such lines inside one paragraph.
+    expect(renderMarkdown("one\ntwo")).toBe("<p>one<br>two</p>");
   });
 });

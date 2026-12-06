@@ -101,7 +101,7 @@ describe("post-quantum passkey (ML-DSA-65)", () => {
     const opts = await passkeyOptions(env, user.email);
     const assertion = (await authenticator.authenticate(opts.options)) as { response: { signature: string } };
     const sig = assertion.response.signature;
-    assertion.response.signature = (sig[10] === "A" ? "B" : "A") + sig.slice(1);
+    assertion.response.signature = (sig[0] === "A" ? "B" : "A") + sig.slice(1);
     const res = await call(env, "POST", "/api/auth/passkey/verify", { body: { challengeId: opts.challengeId, response: assertion } });
     expect(res.status).toBe(400);
   });

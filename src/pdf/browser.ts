@@ -2,7 +2,11 @@ import { dataUrl } from "../invoices/images";
 
 // PDF rendering shared by invoices and documents (design §9): one Browser Run call per PDF, fonts inlined.
 
-const FONT_WEIGHTS = [400, 600] as const;
+// 500: the paper's table heads, as the mock loads a real 500 face (M:12, M:383), so the PDF matches the preview.
+// 700: the paper's bold (seller and customer names), as the mock's default bold.
+const FONT_WEIGHTS = [400, 500, 600, 700] as const;
+// Mono 400 only, as the mock loads it, so the PDF draws the Ledger metadata in the same face as the preview.
+const MONO_WEIGHTS = [400] as const;
 
 /** Thrown when Browser Run can't make the PDF; callers record the message or retry the job. */
 export class PdfError extends Error {}
@@ -12,14 +16,19 @@ export class PdfError extends Error {}
  * origin to fetch /fonts/ from; inlining also means the browser makes no network call at all. If the assets
  * aren't reachable (tests), the PDF falls back to the system sans-serif rather than failing.
  */
-export async function embeddedFontCss(env: Env): Promise<string | undefined> {
+export async function embeddedFontCss(env: Env, options: { withMono?: boolean } = {}): Promise<string | undefined> {
+  // Mono only when the page draws it (the invoice Ledger layout's figures), so other PDFs stay as small as before.
+  const wanted = [
+    ...FONT_WEIGHTS.map((weight) => ({ family: "IBM Plex Sans", file: "ibm-plex-sans", weight })),
+    ...(options.withMono ? MONO_WEIGHTS.map((weight) => ({ family: "IBM Plex Mono", file: "ibm-plex-mono", weight })) : []),
+  ];
   try {
     const faces = await Promise.all(
-      FONT_WEIGHTS.map(async (weight) => {
-        const res = await env.ASSETS.fetch(new Request(`${env.APP_ORIGIN}/fonts/ibm-plex-sans-latin-${weight}-normal.woff2`));
-        if (!res.ok) throw new Error(`font ${weight}: ${res.status}`);
+      wanted.map(async ({ family, file, weight }) => {
+        const res = await env.ASSETS.fetch(new Request(`${env.APP_ORIGIN}/fonts/${file}-latin-${weight}-normal.woff2`));
+        if (!res.ok) throw new Error(`font ${file} ${weight}: ${res.status}`);
         const url = dataUrl("font/woff2", await res.arrayBuffer());
-        return `@font-face{font-family:"IBM Plex Sans";font-weight:${weight};src:url("${url}") format("woff2")}`;
+        return `@font-face{font-family:"${family}";font-weight:${weight};src:url("${url}") format("woff2")}`;
       }),
     );
     return faces.join("");

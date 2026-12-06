@@ -102,11 +102,15 @@ export const userRoutes = new Hono<AppEnv>()
   .get("/", async (c) => {
     const { results } = await c.env.DB.prepare(
       `SELECT u.id, u.email, u.name, u.role, u.extra_roles AS extraRoles, u.active, COUNT(p.id) AS passkeys,
-              u.can_approve_invoices AS canApproveInvoices, u.can_approve_documents AS canApproveDocuments, u.can_apply_seal AS canApplySeal
+              u.can_approve_invoices AS canApproveInvoices, u.can_approve_documents AS canApproveDocuments, u.can_apply_seal AS canApplySeal,
+              u.first_signed_in_at AS firstSignedInAt
          FROM users u LEFT JOIN passkeys p ON p.user_id = u.id
         GROUP BY u.id ORDER BY u.created_at`,
-    ).all<{ role: Role; extraRoles: string }>();
-    return c.json({ users: results.map((u) => ({ ...u, extraRoles: effectiveRoles(u.role, u.extraRoles).slice(1) })) });
+    ).all<{ role: Role; extraRoles: string; firstSignedInAt: string | null }>();
+    // hasSignedIn drives "Invited, not signed in yet" in Settings › People.
+    return c.json({
+      users: results.map(({ firstSignedInAt, ...u }) => ({ ...u, extraRoles: effectiveRoles(u.role, u.extraRoles).slice(1), hasSignedIn: firstSignedInAt !== null })),
+    });
   })
 
   // Inviting someone, or changing a role or permission, needs a fresh sign-in: from a stolen session an attacker
@@ -129,7 +133,7 @@ export const userRoutes = new Hono<AppEnv>()
     const rawToken = await issueInviteToken(c.env.DB, id);
     // If sending fails the user still exists; the Admin can re-send from the people list (Plan 7). Surface it as 500 for now.
     await sendSignInEmail(c.env, { to: email, rawToken, purpose: "invite" });
-    return c.json({ user: { id, email, name: body.name.trim(), role: body.role, extraRoles, active: 1 } }, 201);
+    return c.json({ user: { id, email, name: body.name.trim(), role: body.role, extraRoles, active: 1, hasSignedIn: false } }, 201);
   })
 
   // For someone who lost the device their passkey is on: removes all their passkeys and ends their sessions, so

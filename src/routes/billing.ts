@@ -17,16 +17,29 @@ import {
   INVOICE_SEAL_KEY,
   getInvoiceApproval,
   getSealMode,
+  PRINT_APPROVER_KEY,
+  STRIPE_ON_KEY,
+  getPrintApproverName,
+  getStripeSwitch,
 } from "../invoices/billing-settings";
+import { stripeEnabled } from "../invoices/stripe";
+import { dataUrl } from "../invoices/images";
 import { type BusinessImage, MAX_IMAGE_BYTES, imageProblem, readImageInfo } from "../invoices/images";
-import { TemplateOptionsSchema, parseTemplateOptions } from "../invoices/templates";
+import { TEMPLATE_LAYOUTS, type TemplateLayout, TemplateOptionsSchema, parseTemplateOptions } from "../invoices/templates";
+import { renderInvoiceHtml } from "../invoices/render";
+import { sampleInvoiceView } from "../invoices/sample";
+import { INVOICE_HTML_HEADERS } from "./invoices";
+import { parseTaxParts } from "../invoices/repo";
+import { TAX_PRESETS, TAX_PRESET_KEYS, TAX_PRESET_SETTING_KEY } from "../invoices/tax-presets";
+import type { TaxPart } from "../invoices/totals";
 import { readBodyCapped } from "../lib/body";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
 import { parseJson } from "../lib/validate";
-import { putSettingStatement } from "../settings-repo";
-import type { AppEnv } from "../types";
+import { getSetting, putSettingStatement } from "../settings-repo";
+import { ROLE_LABEL } from "../invoices/approvals";
+import type { AppEnv, Role } from "../types";
 
 // Settings → Billing (design §7). Who may change what follows the §4 matrix:
 //   business identity (names, address, logo, icon, seal): Admin
@@ -64,10 +77,26 @@ const NumberingBody = z.object({
 
 const ApprovalBody = z.object({
   mode: z.enum(["off", "all", "above"]),
+  // Optional so clients that predate the switch keep it as it is.
+  printApproverName: z.boolean().optional(),
   thresholds: z.record(z.string().regex(/^[A-Z]{3}$/), z.number().int().min(0).max(1e13)).default({}),
   steps: z.array(z.array(z.string().max(64)).max(10)).max(5).default([]),
 });
-const TaxRateBody = z.object({ name: text(40).min(1), ratePercent: z.number().min(0).max(100), isDefault: z.boolean().optional() });
+const TaxPartBody = z.object({ name: text(40).min(1), ratePercent: z.number().min(0).max(100) });
+// A rate is either one name at one percent (parts omitted or null) or a label printed as named parts
+// ("GST 18%" = CGST 9% + SGST 9%). parts: [] is a rate that prints no tax line. Added fields only, so older
+// clients that send { name, ratePercent } keep working.
+const TaxRateFields = z.object({
+  name: text(60).min(1),
+  ratePercent: z.number().min(0).max(100).optional(),
+  parts: z.array(TaxPartBody).max(4).nullable().optional(),
+  isDefault: z.boolean().optional(),
+});
+const TaxRateBody = TaxRateFields.refine((b) => b.ratePercent !== undefined || Array.isArray(b.parts), {
+  message: "Give the rate, or the parts it's made of.",
+  path: ["ratePercent"],
+});
+const TaxPresetBody = z.object({ preset: z.enum(TAX_PRESET_KEYS) });
 const TaxIdBody = z.object({ label: text(60).min(1), value: text(80).min(1), showOnInvoice: z.boolean().default(true) });
 const BankAccountBody = z.object({
   currency: z.string().regex(/^[A-Z]{3}$/).refine(isCurrencyCode),
@@ -85,7 +114,7 @@ const BankAccountBody = z.object({
 const PaymentLinkBody = z.object({ name: text(80).min(1), url: z.url({ protocol: /^https$/ }).max(500), enabled: z.boolean().optional() });
 const TemplateBody = z.object({
   name: text(80).min(1),
-  layout: z.enum(["standard", "modern", "compact"]),
+  layout: z.enum(TEMPLATE_LAYOUTS),
   title: text(60).min(1),
   options: TemplateOptionsSchema,
   isDefault: z.boolean().optional(),
@@ -99,8 +128,22 @@ interface TaxRateRow {
   name: string;
   rate_bp: number;
   is_default: number;
+  parts: string | null;
 }
-const taxRateOut = (r: TaxRateRow) => ({ id: r.id, name: r.name, rateBp: r.rate_bp, isDefault: r.is_default === 1 });
+const taxRateOut = (r: TaxRateRow) => ({ id: r.id, name: r.name, rateBp: r.rate_bp, isDefault: r.is_default === 1, parts: parseTaxParts(r.parts) });
+
+/** Parts as stored (basis points), or null for a single-part rate. */
+function storedParts(parts: { name: string; ratePercent: number }[] | null | undefined): TaxPart[] | null {
+  return parts ? parts.map((p) => ({ name: p.name, rateBp: toBasisPoints(p.ratePercent) })) : null;
+}
+
+/** rate_bp for a rate: the sum of its parts when it has them, else its own percent. */
+function rateBasisPoints(parts: TaxPart[] | null, ratePercent: number | undefined, fallbackBp: number): number {
+  if (parts) return parts.reduce((sum, p) => sum + p.rateBp, 0);
+  return ratePercent === undefined ? fallbackBp : toBasisPoints(ratePercent);
+}
+
+const TAX_RATE_COLUMNS = "id, name, rate_bp, is_default, parts";
 
 interface BankRow {
   id: string;
@@ -239,7 +282,17 @@ export const billingRoutes = new Hono<AppEnv>()
     ]);
     return c.json({ ok: true });
   })
-  // Logo and icon are shown in the app. The seal is never served: it is only drawn into a PDF (Plan 9b).
+  // The seal's thumbnail on the Admin's Business profile (mock M:1857). Not a link anyone can open: Admin only,
+  // inline in a no-store JSON answer, like the seal the signed-in invoice preview already draws. (Plan 9b kept
+  // the seal off every URL; this is the one view of it, for the person who uploads and replaces it.)
+  .get("/profile/seal-preview", ADMIN_ONLY, async (c) => {
+    const key = (await getBusinessProfile(c.env.DB)).sealKey;
+    const object = key ? await c.env.FILES.get(key) : null;
+    if (!object) throw notFound();
+    const image = dataUrl(object.httpMetadata?.contentType ?? "image/png", await object.arrayBuffer());
+    return c.json({ image }, 200, { "Cache-Control": "private, no-store" });
+  })
+  // Logo and icon are shown in the app. The seal is never served as a file: it is only drawn into a PDF (Plan 9b).
   .get("/profile/:slot{logo|icon}", async (c) => {
     const slot = c.req.param("slot") as "logo" | "icon";
     const key = (await getBusinessProfile(c.env.DB))[IMAGE_KEY_FIELD[slot]];
@@ -278,7 +331,10 @@ export const billingRoutes = new Hono<AppEnv>()
   })
 
   // --- Approval before delivery and the seal (Plan 9b) -----------------------------------------
-  .get("/approval", async (c) => c.json(await getInvoiceApproval(c.env.DB)))
+  .get("/approval", async (c) => {
+    const [rule, printApproverName] = await Promise.all([getInvoiceApproval(c.env.DB), getPrintApproverName(c.env.DB)]);
+    return c.json({ ...rule, printApproverName });
+  })
   .put("/approval", APPROVAL_SETUP, async (c) => {
     const body = await parseJson(c, ApprovalBody);
     for (const code of Object.keys(body.thresholds)) if (!isCurrencyCode(code)) throw new AppError(400, "bad_currency", `${code} isn't a currency code.`);
@@ -291,16 +347,25 @@ export const billingRoutes = new Hono<AppEnv>()
       if (results.length !== named.length) throw new AppError(400, "not_an_approver", "Everyone in a step needs the Can approve invoices permission.");
     }
     const actor = c.get("user");
-    await c.env.DB.batch([
-      putSettingStatement(c.env.DB, INVOICE_APPROVAL_KEY, JSON.stringify(body), actor.id),
+    const { printApproverName, ...rule } = body;
+    const statements = [
+      putSettingStatement(c.env.DB, INVOICE_APPROVAL_KEY, JSON.stringify(rule), actor.id),
       auditStatement(c.env.DB, { actorId: actor.id, action: "billing.approval_updated", objectType: "settings", detail: body }),
-    ]);
-    return c.json(body);
+    ];
+    if (printApproverName !== undefined) statements.push(putSettingStatement(c.env.DB, PRINT_APPROVER_KEY, printApproverName ? "1" : "0", actor.id));
+    await c.env.DB.batch(statements);
+    return c.json({ ...rule, printApproverName: printApproverName ?? (await getPrintApproverName(c.env.DB)) });
   })
   /** People who can approve, for the step pickers. */
   .get("/approvers", async (c) => {
-    const { results } = await c.env.DB.prepare("SELECT id, name, email FROM users WHERE can_approve_invoices = 1 AND active = 1 ORDER BY name, email").all<{ id: string; name: string; email: string }>();
-    return c.json({ approvers: results.map((u) => ({ id: u.id, name: u.name || u.email })) });
+    const { results } = await c.env.DB.prepare("SELECT id, name, email, role FROM users WHERE can_approve_invoices = 1 AND active = 1 ORDER BY name, email").all<{
+      id: string;
+      name: string;
+      email: string;
+      role: Role;
+    }>();
+    // The main role, as the paper prints it beside "Approved by" and the mock's "Nadia Saleh (Accounts)".
+    return c.json({ approvers: results.map((u) => ({ id: u.id, name: u.name || u.email, role: ROLE_LABEL[u.role] })) });
   })
   .get("/seal", async (c) => {
     const [mode, profile] = await Promise.all([getSealMode(c.env.DB), getBusinessProfile(c.env.DB)]);
@@ -316,22 +381,49 @@ export const billingRoutes = new Hono<AppEnv>()
     return c.json({ mode });
   })
 
+  // --- Stripe (keys are Worker secrets; only the on/off switch lives here) ------------------------
+  .get("/stripe", async (c) => c.json({ configured: stripeEnabled(c.env), enabled: await getStripeSwitch(c.env.DB) }))
+  .put("/stripe", BILLING_MANAGERS, async (c) => {
+    const { enabled } = await parseJson(c, z.object({ enabled: z.boolean() }));
+    const actor = c.get("user");
+    await c.env.DB.batch([
+      putSettingStatement(c.env.DB, STRIPE_ON_KEY, enabled ? "1" : "0", actor.id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.stripe_switched", objectType: "settings", detail: { enabled } }),
+    ]);
+    return c.json({ configured: stripeEnabled(c.env), enabled });
+  })
+
   // --- Tax rates --------------------------------------------------------------------------------
   .get("/tax-rates", async (c) => {
-    const { results } = await c.env.DB.prepare("SELECT id, name, rate_bp, is_default FROM tax_rates WHERE archived_at IS NULL ORDER BY name, rate_bp").all<TaxRateRow>();
-    return c.json({ taxRates: results.map(taxRateOut) });
+    const [{ results }, archived, preset] = await Promise.all([
+      c.env.DB.prepare(`SELECT ${TAX_RATE_COLUMNS} FROM tax_rates WHERE archived_at IS NULL ORDER BY created_at, name, rate_bp`).all<TaxRateRow>(),
+      // Archived rates a draft's lines still name (a preset or Remove archived them): the server still charges
+      // them on save (repo.ts taxRatesById), so the editor needs them to show the same totals. Never offered
+      // for new lines: they come back apart from `taxRates`.
+      c.env.DB.prepare(
+        `SELECT ${TAX_RATE_COLUMNS} FROM tax_rates t WHERE t.archived_at IS NOT NULL AND EXISTS (
+           SELECT 1 FROM invoices i JOIN invoice_lines l ON l.invoice_id = i.id, json_each(l.tax_rate_ids) used
+            WHERE i.status = 'draft' AND used.value = t.id)
+         ORDER BY created_at, name, rate_bp`,
+      ).all<TaxRateRow>(),
+      getSetting(c.env.DB, TAX_PRESET_SETTING_KEY),
+    ]);
+    // `preset` is new and optional for clients: the "Start from" choice last applied, or null.
+    return c.json({ taxRates: results.map(taxRateOut), archivedInUse: archived.results.map(taxRateOut), preset });
   })
   .post("/tax-rates", BILLING_MANAGERS, async (c) => {
     const body = await parseJson(c, TaxRateBody);
     const actor = c.get("user");
     const id = newId();
     const now = nowIso();
+    const parts = storedParts(body.parts);
     const statements = body.isDefault ? [clearDefault(c.env.DB, "tax_rates")] : [];
     statements.push(
-      c.env.DB.prepare("INSERT INTO tax_rates (id, name, rate_bp, is_default, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").bind(
+      c.env.DB.prepare("INSERT INTO tax_rates (id, name, rate_bp, parts, is_default, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(
         id,
         body.name,
-        toBasisPoints(body.ratePercent),
+        rateBasisPoints(parts, body.ratePercent, 0),
+        parts ? JSON.stringify(parts) : null,
         body.isDefault ? 1 : 0,
         now,
         now,
@@ -341,17 +433,47 @@ export const billingRoutes = new Hono<AppEnv>()
     await c.env.DB.batch(statements);
     return c.json({ id }, 201);
   })
+  // Replaces the current rates with a country's usual ones. The old rates are archived, not deleted, so drafts
+  // that use them keep working and sent invoices keep the lines they were sent with.
+  .post("/tax-rates/preset", BILLING_MANAGERS, async (c) => {
+    const { preset } = await parseJson(c, TaxPresetBody);
+    const actor = c.get("user");
+    const now = nowIso();
+    const statements = [c.env.DB.prepare("UPDATE tax_rates SET archived_at = ?, is_default = 0 WHERE archived_at IS NULL").bind(now)];
+    TAX_PRESETS[preset].rates.forEach((rate, index) => {
+      statements.push(
+        c.env.DB.prepare("INSERT INTO tax_rates (id, name, rate_bp, parts, is_default, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(
+          newId(),
+          rate.name,
+          rate.rateBp,
+          rate.parts ? JSON.stringify(rate.parts) : null,
+          index === 0 ? 1 : 0,
+          now,
+          now,
+        ),
+      );
+    });
+    statements.push(
+      putSettingStatement(c.env.DB, TAX_PRESET_SETTING_KEY, preset, actor.id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.tax_preset_applied", objectType: "settings", detail: { preset } }),
+    );
+    await c.env.DB.batch(statements);
+    return c.json({ ok: true, preset });
+  })
   .patch("/tax-rates/:id", BILLING_MANAGERS, async (c) => {
-    const body = await parseJson(c, TaxRateBody.partial());
+    const body = await parseJson(c, TaxRateFields.partial());
     const id = c.req.param("id");
     const actor = c.get("user");
-    const row = await c.env.DB.prepare("SELECT id, name, rate_bp, is_default FROM tax_rates WHERE id = ? AND archived_at IS NULL").bind(id).first<TaxRateRow>();
+    const row = await c.env.DB.prepare(`SELECT ${TAX_RATE_COLUMNS} FROM tax_rates WHERE id = ? AND archived_at IS NULL`).bind(id).first<TaxRateRow>();
     if (!row) throw notFound();
+    // parts omitted keeps them; null turns the rate back into a single part; an array replaces them.
+    const parts = body.parts === undefined ? parseTaxParts(row.parts) : storedParts(body.parts);
     const statements = body.isDefault ? [clearDefault(c.env.DB, "tax_rates")] : [];
     statements.push(
-      c.env.DB.prepare("UPDATE tax_rates SET name = ?, rate_bp = ?, is_default = ?, updated_at = ? WHERE id = ?").bind(
+      c.env.DB.prepare("UPDATE tax_rates SET name = ?, rate_bp = ?, parts = ?, is_default = ?, updated_at = ? WHERE id = ?").bind(
         body.name ?? row.name,
-        body.ratePercent === undefined ? row.rate_bp : toBasisPoints(body.ratePercent),
+        rateBasisPoints(parts, body.ratePercent, row.rate_bp),
+        parts ? JSON.stringify(parts) : null,
         body.isDefault === undefined ? row.is_default : body.isDefault ? 1 : 0,
         nowIso(),
         id,
@@ -540,6 +662,22 @@ export const billingRoutes = new Hono<AppEnv>()
   .get("/templates", async (c) => {
     const { results } = await c.env.DB.prepare("SELECT id, name, layout, title, options, is_default FROM invoice_templates WHERE archived_at IS NULL ORDER BY name").all<TemplateRow>();
     return c.json({ templates: results.map(templateOut) });
+  })
+  // A template's card in Settings: the paper it prints, drawn with the fixed sample invoice (src/invoices/sample.ts)
+  // by the same renderer as real invoices. Admin and Accounts, as the routes that change templates.
+  .get("/templates/:id/sample", BILLING_MANAGERS, async (c) => {
+    const row = await c.env.DB.prepare("SELECT id, name, layout, title, options, is_default FROM invoice_templates WHERE id = ? AND archived_at IS NULL")
+      .bind(c.req.param("id"))
+      .first<TemplateRow>();
+    if (!row) throw notFound();
+    const template = templateOut(row);
+    const html = renderInvoiceHtml(sampleInvoiceView({ layout: template.layout as TemplateLayout, title: template.title, options: template.options }), { phoneRules: "never" });
+    // The app frames it in sandbox="" (an opaque origin, no script), so 'self' may not match there: the fonts'
+    // own origin is named too. Everything else stays as strict as the invoice preview.
+    const csp = INVOICE_HTML_HEADERS["Content-Security-Policy"]
+      .replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+      .replace("font-src 'self'", `font-src 'self' ${new URL(c.env.APP_ORIGIN).origin}`);
+    return new Response(html, { headers: { ...INVOICE_HTML_HEADERS, "Content-Security-Policy": csp, "Cache-Control": "private, no-store" } });
   })
   .post("/templates", BILLING_MANAGERS, async (c) => {
     const body = await parseJson(c, TemplateBody);

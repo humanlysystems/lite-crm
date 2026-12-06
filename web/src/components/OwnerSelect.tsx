@@ -32,12 +32,14 @@ export function OwnerSelect({ me, owner, disabled, onChange }: OwnerSelectProps)
       disabled={disabled}
       onChange={(e) => onChange(e.target.value === "" ? null : e.target.value)}
     >
+      {/* The closed select reads "Owner: Name" or "Assign owner", as in the mock, so the chosen option carries
+          that wording and the rest are plain names. "Unassigned" (handing a record back) is app-only. */}
       <option value="" disabled={!allowed("")}>
         {owner ? "Unassigned" : "Assign owner"}
       </option>
       {list.map((p) => (
         <option key={p.id} value={p.id} disabled={!allowed(p.id)}>
-          {p.id === me.id ? `${personLabel(p)} (you)` : personLabel(p)}
+          {p.id === current ? `Owner: ${personLabel(p)}` : personLabel(p)}
         </option>
       ))}
     </select>

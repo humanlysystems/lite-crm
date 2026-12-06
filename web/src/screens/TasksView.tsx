@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { errorMessage } from "../lib/errors";
-import { longWhen } from "../lib/format";
+import { dueDay, overdueText } from "../lib/format";
 import { Link } from "../lib/router";
 import { canWriteCrm, type SessionUser } from "../lib/types";
 
@@ -22,6 +22,14 @@ interface Task {
 }
 
 const RECORD_PATH = { lead: "/leads", contact: "/contacts", company: "/companies", deal: "/deals" } as const;
+
+/** The due line as the mock's deal tasks write it: "Fri 4 Dec", or "Overdue 2 days" in red. */
+function dueLabel(task: Task): { text: string; late: boolean } {
+  if (task.doneAt) return { text: `Done ${dueDay(task.doneAt)}`, late: false };
+  if (!task.dueAt) return { text: "No date", late: false };
+  const overdue = overdueText(task.dueAt);
+  return overdue ? { text: overdue, late: true } : { text: dueDay(task.dueAt), late: false };
+}
 
 /** The Tasks tab: follow-ups across every record, soonest due first. Ticking one off marks it done. */
 export function TasksView({ me }: { me: SessionUser }) {
@@ -61,7 +69,6 @@ export function TasksView({ me }: { me: SessionUser }) {
     }
   }
 
-  const now = Date.now();
   return (
     <>
       <div className="toolbar">
@@ -80,7 +87,7 @@ export function TasksView({ me }: { me: SessionUser }) {
           <span className="sr-only">Show everyone's tasks</span>
         </label>
       </div>
-      <div className="content" style={{ padding: "0 20px 20px" }}>
+      <div className="content" style={{ padding: "16px 20px 20px" }}>
         {error && (
           <p className="err" role="alert">
             {error}
@@ -95,7 +102,7 @@ export function TasksView({ me }: { me: SessionUser }) {
         {tasks && tasks.length > 0 && (
           <div className="list" aria-label="Tasks">
             {tasks.map((t) => {
-              const late = !t.doneAt && t.dueAt !== null && Date.parse(t.dueAt) < now;
+              const due = dueLabel(t);
               return (
                 <div className="item" key={t.id}>
                   <input
@@ -104,7 +111,6 @@ export function TasksView({ me }: { me: SessionUser }) {
                     disabled={!canWrite}
                     aria-label={`${t.doneAt ? "Reopen" : "Mark done"}: ${t.subject || "Task"}`}
                     onChange={(e) => void toggle(t, e.target.checked)}
-                    style={{ accentColor: "var(--ok)", width: 16, height: 16 }}
                   />
                   <span className="grow">
                     <b>{t.subject || "Task"}</b>
@@ -113,9 +119,7 @@ export function TasksView({ me }: { me: SessionUser }) {
                       {everyone && t.owner ? `, ${t.owner.name}` : ""}
                     </span>
                   </span>
-                  <span className={`num ${late ? "err" : "faint"}`} style={{ fontSize: ".8125rem" }}>
-                    {t.doneAt ? `Done ${longWhen(t.doneAt)}` : t.dueAt ? longWhen(t.dueAt) : "No date"}
-                  </span>
+                  <span className={due.late ? "due late" : "due"}>{due.text}</span>
                 </div>
               );
             })}

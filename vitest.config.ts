@@ -8,6 +8,8 @@ export default defineConfig(async () => {
       cloudflareTest({
         wrangler: { configPath: "./wrangler.jsonc" },
         miniflare: {
+          // A second, empty database for tests/migration-0018-upgrade.test.ts, which migrates it step by step.
+          d1Databases: { MIGRATION_PROOF_DB: "migration-proof" },
           bindings: {
             AUTH_SECRET: "test-only-secret-not-used-anywhere-else",
             TURNSTILE_SECRET: "test-only-turnstile-secret",

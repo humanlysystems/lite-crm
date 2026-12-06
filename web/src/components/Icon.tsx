@@ -86,6 +86,12 @@ const PATHS = {
       <path d="M12 10v4M12 17.5v.5" />
     </>
   ),
+  convert: (
+    <>
+      <path d="M4 12h12M12 6l6 6-6 6" />
+      <path d="M20 4v16" />
+    </>
+  ),
   close: <path d="M6 6l12 12M18 6L6 18" />,
   flag: <path d="M5 21V4M5 4h11l-2 4 2 4H5" />,
   calendar: (

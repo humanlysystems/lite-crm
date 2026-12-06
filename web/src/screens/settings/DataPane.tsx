@@ -1,8 +1,10 @@
 import { type ChangeEvent, useEffect, useState } from "react";
+import { useSaveTracker } from "../../components/SaveStatus";
 import { api } from "../../lib/api";
 import { announceLeadsChanged } from "../../lib/crm";
 import { errorMessage } from "../../lib/errors";
 import { plural } from "../../lib/intake";
+import { PaneHead } from "./pane-bits";
 
 type Kind = "companies" | "contacts" | "leads" | "deals";
 const KINDS: { kind: Kind; label: string }[] = [
@@ -42,24 +44,40 @@ const PRESET_NOTE: Record<Preview["preset"], string> = {
 
 const MAX_BYTES = 5 * 1024 * 1024;
 
-/** Import and export (Admin, Manager, Sales). Import is upload → check → import; nothing is written before the last step. */
-export function DataPane() {
+export type DataTab = "import" | "export";
+
+/**
+ * Settings › Import and export (Admin, Manager, Sales), a tab each. Import is upload → check → import;
+ * nothing is written before the last step.
+ */
+export function DataPane({ tab }: { tab: DataTab }) {
   return (
     <div className="pane">
-      <div className="pane-head">
-        <h3>Import and export</h3>
-      </div>
-      <ImportSection />
-      <p className="section-title">Export</p>
-      <p>A CSV of every live record you can see, newest first. Archived records are left out.</p>
-      <div className="row-actions">
+      <PaneHead />
+      {tab === "import" ? <ImportSection /> : <ExportList />}
+    </div>
+  );
+}
+
+function ExportList() {
+  return (
+    <>
+      <p>Every live record you can see, newest first. Archived records are left out. Each export is in the audit log.</p>
+      {/* The mock's Settings list rows, each with its action at the end (M:338-343). */}
+      <div className="list" aria-label="Export">
         {KINDS.map((k) => (
-          <a key={k.kind} className="btn" href={`/api/export/${k.kind}.csv`} download>
-            Download {k.label.toLowerCase()}
-          </a>
+          <div className="item" key={k.kind}>
+            <span className="grow">
+              <b>{k.label}</b>
+              <span>A CSV of every live {ONE[k.kind]} you can see, newest first. Archived ones are left out.</span>
+            </span>
+            <a className="btn" href={`/api/export/${k.kind}.csv`} download aria-label={`Download ${k.label.toLowerCase()}`}>
+              Download
+            </a>
+          </div>
         ))}
       </div>
-    </div>
+    </>
   );
 }
 
@@ -72,6 +90,7 @@ function ImportSection() {
   const [result, setResult] = useState<Result | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const { track } = useSaveTracker();
 
   useEffect(() => {
     api<Record<Kind, Field[]>>("GET", "/api/import/fields").then(setFields, (e) => setError(errorMessage(e)));
@@ -90,7 +109,11 @@ function ImportSection() {
     setError("");
     setResult(null);
     try {
-      const p = await api<Preview>("POST", `/api/import/${nextKind}/preview`, { csv: next.csv, fileName: next.name, ...(nextMapping ? { mapping: nextMapping } : {}) });
+      const p = await api<Preview>("POST", `/api/import/${nextKind}/preview`, {
+        csv: next.csv,
+        fileName: next.name,
+        ...(nextMapping ? { mapping: nextMapping } : {}),
+      });
       setPreview(p);
       setMapping(p.mapping);
     } catch (e) {
@@ -117,7 +140,8 @@ function ImportSection() {
     setBusy(true);
     setError("");
     try {
-      setResult(await api<Result>("POST", `/api/import/${kind}`, { csv: file.csv, fileName: file.name, mapping }));
+      // The import is the write (the preview above only reads), so only it drives Saving… / Saved.
+      setResult(await track(api<Result>("POST", `/api/import/${kind}`, { csv: file.csv, fileName: file.name, mapping })));
       setPreview(null);
       setFile(null);
       if (kind === "leads") announceLeadsChanged();
@@ -132,15 +156,19 @@ function ImportSection() {
 
   return (
     <>
-      <p className="section-title">Import</p>
       <p>
         Bring records in from a CSV, such as an export from HubSpot, Pipedrive or a spreadsheet. You'll see what will happen before anything is added.
         Duplicates are skipped, never merged.
       </p>
-      <div className="row-actions" style={{ alignItems: "center", marginBottom: 14 }}>
-        <label className="dlg-field" style={{ margin: 0 }}>
-          What's in the file
+      <div className="list gap">
+        <div className="item">
+          <span className="grow">
+            <b>What's in the file</b>
+            <span>One kind of record per file</span>
+          </span>
           <select
+            className="inline"
+            aria-label="What's in the file"
             value={kind}
             onChange={(e) => {
               const next = e.target.value as Kind;
@@ -154,12 +182,17 @@ function ImportSection() {
               </option>
             ))}
           </select>
-        </label>
-        <label className="btn" style={{ alignSelf: "flex-end" }}>
-          {file ? "Choose another file" : "Choose CSV file"}
-          <input type="file" accept=".csv,text/csv" onChange={(e) => void choose(e)} style={{ display: "none" }} aria-label="CSV file" />
-        </label>
-        {file && <span className="muted" style={{ alignSelf: "flex-end", fontSize: ".8125rem" }}>{file.name}</span>}
+        </div>
+        <div className="item">
+          <span className="grow">
+            <b>CSV file</b>
+            <span>{file ? file.name : "Up to 5 MB"}</span>
+          </span>
+          <label className="btn">
+            {file ? "Choose another file" : "Choose CSV file"}
+            <input type="file" accept=".csv,text/csv" onChange={(e) => void choose(e)} style={{ display: "none" }} aria-label="CSV file" />
+          </label>
+        </div>
       </div>
 
       {preview && mapping && file && (
@@ -167,7 +200,7 @@ function ImportSection() {
           <p className="muted" style={{ fontSize: ".8125rem" }}>
             {PRESET_NOTE[preview.preset]}
           </p>
-          <div className="list" aria-label="Columns">
+          <div className="list gap" aria-label="Columns">
             {preview.headers.map((h) => (
               <div className="item" key={h}>
                 <span className="grow">
@@ -222,8 +255,7 @@ function ImportSection() {
       )}
       {result && (
         <p role="status" className="muted">
-          Imported {plural(result.created, ONE[kind], MANY[kind])}.
-          {result.skipped > 0 && ` Skipped ${plural(result.skipped, "duplicate")}.`}
+          Imported {plural(result.created, ONE[kind], MANY[kind])}.{result.skipped > 0 && ` Skipped ${plural(result.skipped, "duplicate")}.`}
           {result.failed > 0 && ` Left out ${plural(result.failed, "row")} with a problem.`}
           {result.companiesCreated > 0 && ` Added ${plural(result.companiesCreated, "company", "companies")}.`}
         </p>

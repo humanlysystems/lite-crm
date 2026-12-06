@@ -19,8 +19,10 @@ test("add a passkey on first sign-in, sign out, sign back in with it, then renam
   await page.getByRole("button", { name: "Add passkey" }).click();
   await expect(page).toHaveURL(/\/leads$/);
 
-  await page.goto("/settings/profile");
+  await page.goto("/settings/profile/passkeys");
   await expect(page.getByText("Passkey", { exact: true })).toBeVisible();
+  // Sign out is on Your profile's Sessions tab.
+  await page.getByRole("link", { name: "Sessions", exact: true }).click();
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
 
@@ -29,7 +31,7 @@ test("add a passkey on first sign-in, sign out, sign back in with it, then renam
   await page.getByRole("button", { name: "Sign in with passkey" }).click();
   await expect(page).toHaveURL(/\/leads$/);
 
-  await page.goto("/settings/profile");
+  await page.goto("/settings/profile/passkeys");
   await page.getByRole("button", { name: "Rename Passkey" }).click();
   const dialog = page.getByRole("dialog", { name: "Rename passkey" });
   await dialog.getByLabel("Name").fill("Work laptop");

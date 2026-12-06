@@ -1,10 +1,10 @@
 import { AppError } from "../lib/errors";
 import { COMPANY_NAME_KEY, getSetting } from "../settings-repo";
-import { type BusinessProfile, getBusinessProfile, sellerName } from "./billing-settings";
+import { type BusinessProfile, getBusinessProfile, getInvoiceApproval, getSealMode, getStripeSwitch, needsApproval, sealApplies, sellerName } from "./billing-settings";
 import { dataUrl } from "./images";
-import type { BankAccountBlock, InvoiceView, PartyBlock } from "./render";
+import type { ApprovedBy, BankAccountBlock, InvoiceView, PartyBlock } from "./render";
 import { type TemplateLayout, type TemplateOptions, parseTemplateOptions } from "./templates";
-import { type LineAmounts, type TaxAmount, type TaxRateRef, invoiceTotals, lineAmounts } from "./totals";
+import { type LineAmounts, type TaxAmount, type TaxPart, type TaxRateRef, invoiceTotals, lineAmounts, taxRateLabel } from "./totals";
 
 export type InvoiceStatus = "draft" | "awaiting_approval" | "sent" | "paid" | "void";
 
@@ -55,6 +55,11 @@ export interface LineRow {
   unit_price_minor: number;
   tax_rate_ids: string;
   taxes: string;
+  /**
+   * JSON {rateId: label}, captured with `taxes` at save (migration 0019). A rate missing from it prints from its
+   * parts. NULL on lines saved before labels were recorded; see usedTaxLabels.
+   */
+  tax_labels: string | null;
   subtotal_minor: number;
   tax_minor: number;
   total_minor: number;
@@ -80,16 +85,34 @@ export interface InvoiceSnapshot {
   paymentMethods: InvoiceView["paymentMethods"];
   template: { name: string; layout: TemplateLayout; title: string; options: TemplateOptions };
   creditsNumber: string | null;
-  /** Set when an approval route finished; printed when the template shows the approver. */
-  approvedBy?: { name: string; at: string } | null;
+  /** Set when an approval route finished; printed beside the seal, or alone when the template shows the approver. */
+  approvedBy?: ApprovedBy | null;
   /** Whether the PDF carries the company seal. The seal image itself is never stored here. */
   sealed?: boolean;
+  /**
+   * The R2 key of the seal in use at Send, so the preview and public page show the same seal as the PDF even
+   * after an Admin uploads a new one (old files are kept). Missing on invoices sent before it was recorded.
+   */
+  sealKey?: string | null;
+  /**
+   * Each used tax rate's label by rate id, as the Tax column prints it, frozen at Send so renaming a rate later
+   * never changes a sent invoice. Missing on invoices sent before it was recorded: those rebuild it from parts.
+   */
+  taxLabels?: Record<string, string>;
 }
 
 export const notFound = () => new AppError(404, "not_found", "Not found.");
 
 /** "Today" for issue and due dates, in UTC. Plan 9b may use the workspace time zone; UTC is unambiguous. */
 export const todayIso = (now = new Date()) => now.toISOString().slice(0, 10);
+/** Today's date (YYYY-MM-DD) in an IANA time zone, such as the workspace's. */
+export const todayInZone = (timeZone: string, now = new Date()) =>
+  new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+/**
+ * The latest date it is anywhere on Earth right now (UTC+14). A date after this is in the future for everyone, so
+ * a person ahead of UTC can still pick their own today (their browser's) without it reading as a future date.
+ */
+export const latestTodayIso = (now = new Date()) => todayInZone("Pacific/Kiritimati", now);
 export function addDays(isoDay: string, days: number): string {
   const d = new Date(`${isoDay}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);
@@ -107,15 +130,20 @@ export async function loadLines(db: D1Database, invoiceId: string): Promise<Line
   return results;
 }
 
+/** The stored `tax_rates.parts` JSON; null when the rate has no parts of its own (see taxPartsOf). */
+export function parseTaxParts(raw: string | null): TaxPart[] | null {
+  return raw === null ? null : (JSON.parse(raw) as TaxPart[]);
+}
+
 /** Live tax rates by id, archived ones included: a draft may still carry a rate archived since. */
 export async function taxRatesById(db: D1Database, ids: string[]): Promise<Map<string, TaxRateRef>> {
   if (ids.length === 0) return new Map();
   const unique = [...new Set(ids)];
   const { results } = await db
-    .prepare(`SELECT id, name, rate_bp FROM tax_rates WHERE id IN (${unique.map(() => "?").join(", ")})`)
+    .prepare(`SELECT id, name, rate_bp, parts FROM tax_rates WHERE id IN (${unique.map(() => "?").join(", ")})`)
     .bind(...unique)
-    .all<{ id: string; name: string; rate_bp: number }>();
-  return new Map(results.map((r) => [r.id, { id: r.id, name: r.name, rateBp: r.rate_bp }]));
+    .all<{ id: string; name: string; rate_bp: number; parts: string | null }>();
+  return new Map(results.map((r) => [r.id, { id: r.id, name: r.name, rateBp: r.rate_bp, parts: parseTaxParts(r.parts) }]));
 }
 
 export interface LineInput {
@@ -141,6 +169,9 @@ export async function replaceLinesStatements(
     if (!rates.has(id)) throw new AppError(400, "unknown_tax_rate", "One of the tax rates no longer exists. Pick another.");
   }
   const amounts: LineAmounts[] = input.map((l) => lineAmounts({ ...l, rates: l.taxRateIds.map((id) => rates.get(id)!) }));
+  // The labels come from the same rate rows as the amounts, so the paper never names a rate the amount wasn't
+  // worked out at, whatever happens to the rate before Send.
+  const labelsPerLine = input.map((l) => taxLabelsFor(l.taxRateIds, rates));
   const totals = invoiceTotals(amounts);
   const statements = [db.prepare(`DELETE FROM invoice_lines WHERE invoice_id = ? AND ${onlyIf.sql}`).bind(invoiceId, ...onlyIf.binds)];
   input.forEach((l, i) => {
@@ -148,8 +179,8 @@ export async function replaceLinesStatements(
     statements.push(
       db
         .prepare(
-          `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, subtotal_minor, tax_minor, total_minor)
-           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${onlyIf.sql}`,
+          `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, tax_labels, subtotal_minor, tax_minor, total_minor)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${onlyIf.sql}`,
         )
         .bind(
           `${invoiceId}-${i + 1}`,
@@ -160,6 +191,7 @@ export async function replaceLinesStatements(
           l.unitPriceMinor,
           JSON.stringify(l.taxRateIds),
           JSON.stringify(a.taxes),
+          JSON.stringify(labelsPerLine[i]),
           a.subtotalMinor,
           a.taxMinor,
           a.totalMinor,
@@ -173,6 +205,16 @@ export async function replaceLinesStatements(
       .bind(totals.subtotalMinor, totals.taxMinor, totals.totalMinor, JSON.stringify(totals.taxes), invoiceId, ...onlyIf.binds),
   );
   return statements;
+}
+
+/** Each rate's label by id, for the rates found; a missing rate gets no label and prints from its parts. */
+export function taxLabelsFor(taxRateIds: string[], rates: Map<string, TaxRateRef>): Record<string, string> {
+  const labels: Record<string, string> = {};
+  for (const id of taxRateIds) {
+    const rate = rates.get(id);
+    if (rate) labels[id] = taxRateLabel(rate);
+  }
+  return labels;
 }
 
 async function imageDataUrl(files: R2Bucket, key: string | null): Promise<string | null> {
@@ -226,27 +268,205 @@ export async function templateFor(db: D1Database, id: string): Promise<InvoiceSn
   return { name: row.name, layout: row.layout, title: row.title, options: parseTemplateOptions(row.options) };
 }
 
-/** Everything Send freezes, built from today's settings. Also what a draft preview shows. */
-export async function buildSnapshot(env: Env, invoice: InvoiceRow): Promise<InvoiceSnapshot> {
+/**
+ * Everything Send freezes, built from today's settings. Also what a draft preview shows. `purpose` only changes
+ * what happens to an old line whose tax rate changed since it was saved: Send refuses, a preview prints that
+ * line's tax from its stored parts (see usedTaxLabels).
+ */
+export async function buildSnapshot(env: Env, invoice: InvoiceRow, purpose: TaxLabelPurpose = "preview"): Promise<InvoiceSnapshot> {
   const billTo = JSON.parse(invoice.bill_to) as BillTo;
   const [seller, paymentMethods, template, credited] = await Promise.all([
     getBusinessProfile(env.DB).then((p) => sellerBlock(env, p)),
     paymentBlock(env.DB, JSON.parse(invoice.payment_methods) as PaymentMethodChoice),
     templateFor(env.DB, invoice.template_id),
-    invoice.credits_invoice_id ? env.DB.prepare("SELECT number FROM invoices WHERE id = ?").bind(invoice.credits_invoice_id).first<{ number: string | null }>() : null,
+    invoice.credits_invoice_id
+      ? env.DB.prepare("SELECT number, snapshot FROM invoices WHERE id = ?").bind(invoice.credits_invoice_id).first<{ number: string | null; snapshot: string | null }>()
+      : null,
   ]);
+  // A credit note copies the credited invoice's amounts, so its labels come from that invoice's frozen snapshot,
+  // for lines that still mirror the credited ones (see legacyCreditNoteTaxLabels).
+  const labelsFromCreditedInvoice =
+    invoice.kind === "credit_note" && credited && invoice.credits_invoice_id
+      ? legacyCreditNoteTaxLabels(credited, await loadLines(env.DB, invoice.credits_invoice_id))
+      : null;
+  const taxLabels = await usedTaxLabels(env.DB, invoice.id, purpose, labelsFromCreditedInvoice);
   return {
     seller,
     billTo: { name: billTo.name, contactName: billTo.contactName, email: billTo.email, address: billTo.address, taxIds: billTo.taxIds },
     paymentMethods,
     template,
     creditsNumber: credited?.number ?? null,
+    taxLabels,
   };
 }
 
+/**
+ * Labels for a credit note's lines, which copy the credited invoice's amounts: the labels that invoice was sent
+ * with (its snapshot), never today's rates. An invoice sent before labels were frozen gives none ({}), so the
+ * credit note prints its parts, as that invoice did, and Send has nothing to check against today's rates.
+ */
+export function creditNoteTaxLabels(credited: Pick<InvoiceRow, "snapshot">): (line: Pick<LineRow, "tax_rate_ids">) => Record<string, string> {
+  const sentLabels = credited.snapshot ? ((JSON.parse(credited.snapshot) as InvoiceSnapshot).taxLabels ?? {}) : {};
+  return (line) => {
+    const labels: Record<string, string> = {};
+    for (const id of JSON.parse(line.tax_rate_ids) as string[]) if (sentLabels[id] !== undefined) labels[id] = sentLabels[id];
+    return labels;
+  };
+}
+
+/**
+ * Labels for a credit-note line saved before labels were stored with it (tax_labels NULL). Borrowed from the
+ * credited invoice's snapshot only while the line still mirrors the credited line at the same position: same
+ * rates and the very same stored taxes. A draft re-saved at a since-edited rate before migration 0019 holds taxes
+ * worked out at today's rate, so the credited label would contradict them; such a line gets no label and the
+ * paper prints its stored parts. Credit notes are never refused for this: their amounts are what they hold.
+ */
+export function legacyCreditNoteTaxLabels(
+  credited: Pick<InvoiceRow, "snapshot">,
+  creditedLines: readonly LineRow[],
+): (line: LineRow) => Record<string, string> {
+  const labelsAsSent = creditNoteTaxLabels(credited);
+  const creditedByPosition = new Map(creditedLines.map((line) => [line.position, line]));
+  return (line) => {
+    const mirrored = creditedByPosition.get(line.position);
+    if (!mirrored || !sameStoredTaxes(line, mirrored)) return {};
+    return labelsAsSent(line);
+  };
+}
+
+function sameStoredTaxes(line: LineRow, creditedLine: LineRow): boolean {
+  return (
+    sameJson(line.tax_rate_ids, creditedLine.tax_rate_ids) &&
+    sameJson(line.taxes, creditedLine.taxes) &&
+    line.tax_minor === creditedLine.tax_minor
+  );
+}
+
+/** Compared parsed, so a difference in JSON spacing between writers never counts as a change. */
+const sameJson = (a: string, b: string) => JSON.stringify(JSON.parse(a)) === JSON.stringify(JSON.parse(b));
+
+export type TaxLabelPurpose = "send" | "preview";
+
+export const taxRatesChangedSinceSave = () =>
+  new AppError(409, "tax_rates_changed", "A tax rate on this invoice changed after it was last saved. Open the draft and save it again to update its taxes, then send.");
+
+/**
+ * The label of every tax rate the invoice's lines use, by rate id (see InvoiceSnapshot.taxLabels): the labels each
+ * line stored with its amounts at save.
+ *
+ * A line saved before labels were stored (tax_labels NULL) has only today's rate to go by. Today's label is used
+ * when today's rate still works out the very amounts the line holds, so the label is true of them. When it doesn't
+ * (the rate was edited after the save), Send refuses rather than recompute amounts nobody looked at or print a
+ * label that contradicts them; saving the draft again works the taxes out afresh. A preview leaves that rate
+ * unlabelled, and the paper prints the line's stored parts instead.
+ *
+ * A credit note's lines are never checked against today's rates: they copy the amounts the credited invoice was
+ * sent with, so `labelsFromCreditedInvoice` (that invoice's snapshot) names the lines that still mirror it, and
+ * rate drift never refuses it.
+ */
+async function usedTaxLabels(
+  db: D1Database,
+  invoiceId: string,
+  purpose: TaxLabelPurpose,
+  labelsFromCreditedInvoice: ((line: LineRow) => Record<string, string>) | null = null,
+): Promise<Record<string, string>> {
+  const lines = await loadLines(db, invoiceId);
+  const labels: Record<string, string> = {};
+  const linesWithoutLabels = lines.filter((line) => line.tax_labels === null);
+  for (const line of lines) if (line.tax_labels !== null) Object.assign(labels, JSON.parse(line.tax_labels) as Record<string, string>);
+  if (linesWithoutLabels.length === 0) return labels;
+  if (labelsFromCreditedInvoice) {
+    // A rate the credited snapshot doesn't name, or a line that no longer mirrors the credited one, stays
+    // unlabelled: the paper prints that line's stored parts.
+    for (const line of linesWithoutLabels) Object.assign(labels, labelsFromCreditedInvoice(line));
+    return labels;
+  }
+
+  const currentRates = await taxRatesById(db, linesWithoutLabels.flatMap((line) => JSON.parse(line.tax_rate_ids) as string[]));
+  for (const line of linesWithoutLabels) {
+    const rateIds = JSON.parse(line.tax_rate_ids) as string[];
+    // A rate row that is gone can't be checked or named: the paper prints that line's stored parts.
+    if (!rateIds.every((id) => currentRates.has(id))) continue;
+    if (currentRatesReproduceLine(line, rateIds, currentRates)) Object.assign(labels, taxLabelsFor(rateIds, currentRates));
+    else if (purpose === "send") throw taxRatesChangedSinceSave();
+  }
+  return labels;
+}
+
+function currentRatesReproduceLine(line: LineRow, rateIds: string[], currentRates: Map<string, TaxRateRef>): boolean {
+  const recomputed = lineAmounts({ quantityMilli: line.quantity_milli, unitPriceMinor: line.unit_price_minor, rates: rateIds.map((id) => currentRates.get(id)!) });
+  return JSON.stringify(recomputed.taxes) === JSON.stringify(JSON.parse(line.taxes)) && recomputed.taxMinor === line.tax_minor;
+}
+
+/**
+ * A line's Tax cell as the mock prints it: the label of the group the line picked (M:1422). Undefined when a
+ * label is missing (older snapshots), so the paper falls back to rebuilding it from the parts.
+ */
+function lineTaxLabelFromSnapshot(taxRateIdsJson: string, taxLabels: Record<string, string> | undefined): string | undefined {
+  if (!taxLabels) return undefined;
+  const ids = JSON.parse(taxRateIdsJson) as string[];
+  if (ids.length === 0) return "No tax";
+  const labels = ids.map((id) => taxLabels[id]);
+  return labels.every((label): label is string => label !== undefined) ? labels.join(" + ") : undefined;
+}
+
+/** Stripe Checkout is on when both secrets are set. Inlined rather than imported: stripe.ts imports this module. */
+const stripeConfigured = (env: Env) => Boolean(env.STRIPE_SECRET_KEY && env.STRIPE_WEBHOOK_SECRET);
+
+/**
+ * The seal of a sent, sealed invoice as a data URL: the file recorded at Send, else (older invoices) today's.
+ * Null for anything not sealed. Callers decide who may see it; see invoiceView's `withSeal`.
+ */
+export async function sealDataUrlFor(env: Env, invoice: Pick<InvoiceRow, "number" | "snapshot">): Promise<string | null> {
+  if (!invoice.number || !invoice.snapshot) return null;
+  const snapshot = JSON.parse(invoice.snapshot) as InvoiceSnapshot;
+  if (!snapshot.sealed) return null;
+  const key = snapshot.sealKey ?? (await getBusinessProfile(env.DB)).sealKey;
+  const object = key ? await env.FILES.get(key) : null;
+  return object ? dataUrl("image/png", await object.arrayBuffer()) : null;
+}
+
+/** Whether a draft or waiting invoice will carry the seal once it goes out: the paper shows the placeholder. */
+async function sealPendingFor(env: Env, invoice: InvoiceRow): Promise<boolean> {
+  if (invoice.number || (invoice.status !== "draft" && invoice.status !== "awaiting_approval")) return false;
+  return sealApplies(await getSealMode(env.DB), invoice.apply_seal);
+}
+
+/**
+ * Who the seal placeholder names as approving: null for the default any-approver route (worded "Accounts"),
+ * else the people on the last step, which completes approval and applies the seal. Read from the live rule: a
+ * waiting invoice's route was made from it at Send, and this is only the placeholder's wording.
+ */
+async function finalApproverNames(db: D1Database): Promise<string[] | null> {
+  const steps = (await getInvoiceApproval(db)).steps.filter((step) => step.length > 0);
+  const lastStep = steps.at(-1);
+  if (!lastStep) return null;
+  const { results } = await db
+    .prepare(`SELECT name, email FROM users WHERE id IN (${lastStep.map(() => "?").join(", ")}) ORDER BY name, email`)
+    .bind(...lastStep)
+    .all<{ name: string; email: string }>();
+  return results.length ? results.map((u) => u.name || u.email) : null;
+}
+
+export interface InvoiceViewOptions {
+  /**
+   * Put the seal image in the view. Only for the signed-in preview (same access as the invoice), the invoice's
+   * own public page and the PDF: the customer already receives the sealed PDF, so those show nothing new.
+   */
+  withSeal?: boolean;
+}
+
 /** The HTML view of an invoice: from its frozen snapshot once sent, from live settings while a draft. */
-export async function invoiceView(env: Env, invoice: InvoiceRow, lineRows: LineRow[]): Promise<InvoiceView> {
+export async function invoiceView(env: Env, invoice: InvoiceRow, lineRows: LineRow[], options: InvoiceViewOptions = {}): Promise<InvoiceView> {
   const snapshot = invoice.snapshot ? (JSON.parse(invoice.snapshot) as InvoiceSnapshot) : await buildSnapshot(env, invoice);
+  const [seal, sealPending, approvalNeeded, stripeOn, approverNames] = await Promise.all([
+    options.withSeal ? sealDataUrlFor(env, invoice) : Promise.resolve(null),
+    sealPendingFor(env, invoice),
+    invoice.number ? Promise.resolve(false) : getInvoiceApproval(env.DB).then((rule) => needsApproval(rule, invoice)),
+    // Settings' Stripe on/off switch, as the public page's Pay button follows it (stripe.ts canPayOnline).
+    stripeConfigured(env) ? getStripeSwitch(env.DB) : Promise.resolve(false),
+    invoice.number ? Promise.resolve(null) : finalApproverNames(env.DB),
+  ]);
   return {
     kind: invoice.kind,
     number: invoice.number,
@@ -262,6 +482,7 @@ export async function invoiceView(env: Env, invoice: InvoiceRow, lineRows: LineR
       unitPriceMinor: l.unit_price_minor,
       taxes: JSON.parse(l.taxes) as TaxAmount[],
       subtotalMinor: l.subtotal_minor,
+      taxLabel: lineTaxLabelFromSnapshot(l.tax_rate_ids, snapshot.taxLabels),
     })),
     subtotalMinor: invoice.subtotal_minor,
     taxes: JSON.parse(invoice.taxes) as TaxAmount[],
@@ -272,7 +493,11 @@ export async function invoiceView(env: Env, invoice: InvoiceRow, lineRows: LineR
     creditsNumber: snapshot.creditsNumber,
     paidAt: invoice.paid_at,
     approvedBy: snapshot.approvedBy ?? null,
-    seal: null,
+    seal,
+    sealPending,
+    approvalNeeded: approvalNeeded || invoice.status === "awaiting_approval",
+    approverNames,
+    payOnline: stripeOn && invoice.kind === "invoice" && invoice.status !== "paid" && invoice.status !== "void",
   };
 }
 

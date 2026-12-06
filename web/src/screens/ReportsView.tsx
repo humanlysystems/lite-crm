@@ -5,11 +5,12 @@ import { errorMessage } from "../lib/errors";
 import { formatMoney } from "../lib/money";
 
 type Period = "30" | "90" | "365" | "all";
-const PERIODS: { period: Period; label: string }[] = [
-  { period: "30", label: "30 days" },
-  { period: "90", label: "90 days" },
-  { period: "365", label: "12 months" },
-  { period: "all", label: "All time" },
+// phone: false hides the period on phones, so the toolbar fits like the mock's phone toolbars (M:486, 724-737).
+const PERIODS: { period: Period; label: string; phone: boolean }[] = [
+  { period: "30", label: "30 days", phone: false },
+  { period: "90", label: "90 days", phone: true },
+  { period: "365", label: "12 months", phone: true },
+  { period: "all", label: "All time", phone: false },
 ];
 
 interface Figures {
@@ -56,7 +57,7 @@ export function ReportsView() {
         <h2>Reports</h2>
         <div className="seg" role="group" aria-label="Period">
           {PERIODS.map((p) => (
-            <button key={p.period} type="button" aria-pressed={period === p.period} onClick={() => setPeriod(p.period)}>
+            <button key={p.period} type="button" className={p.phone ? undefined : "hide-m"} aria-pressed={period === p.period} onClick={() => setPeriod(p.period)}>
               {p.label}
             </button>
           ))}

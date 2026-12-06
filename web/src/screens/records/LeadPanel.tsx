@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Composer } from "../../components/Composer";
 import { Icon } from "../../components/Icon";
 import { OwnerSelect } from "../../components/OwnerSelect";
-import { PanelHeader } from "../../components/RecordList";
+import { PanelHeader, RECORD_AVATAR_STYLE } from "../../components/RecordList";
 import { Timeline } from "../../components/Timeline";
 import { ApiError, api } from "../../lib/api";
 import { EDITABLE_STATUSES, LEAD_STATUS_LABEL, type Lead, type LeadStatus, type TimelineEntry, announceLeadsChanged, leadName } from "../../lib/crm";
@@ -45,6 +45,36 @@ function sourceRows(lead: Lead): [string, string][] {
   return rows;
 }
 
+type MatchedContact = NonNullable<LeadDetail["matchedContact"]>;
+
+/**
+ * The mock's duplicate notice. A contact the reader can't open can't be linked on conversion (ConvertSheet gets
+ * no match then), so that case keeps its own wording instead of promising a link.
+ */
+function DuplicateNotice({ contact }: { contact: MatchedContact }) {
+  const at = contact.companyName ? ` at ${contact.companyName}` : "";
+  return (
+    <div className="notice">
+      <Icon name="alert" />
+      {contact.canOpen ? (
+        <div>
+          {/* The mock bolds the name; it is also a link so the reader can check the contact before converting,
+              as the company suggestion below links to its company. */}
+          A contact with this email already exists. Converting will link to{" "}
+          <b>
+            <Link to={`/contacts/${contact.id}`}>{contact.name || "that contact"}</Link>
+          </b>
+          {at} instead of creating a new one.
+        </div>
+      ) : (
+        <div>
+          A contact with this email already exists: {contact.name || "a contact"}, owned by someone else{at}.
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps) {
   const detail = useLoad(() => api<LeadDetail>("GET", `/api/leads/${id}`), [id]);
   const [editing, setEditing] = useState(false);
@@ -78,7 +108,11 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
       <PanelHeader
         title={leadName(lead)}
         sub={[lead.title, lead.companyName].filter(Boolean).join(", ") || undefined}
-        avatar={<span className="avatar lg">{initials(lead.name, lead.email ?? "")}</span>}
+        avatar={
+          <span className="avatar lg" style={RECORD_AVATAR_STYLE}>
+            {initials(lead.name, lead.email ?? "")}
+          </span>
+        }
         onClose={onClose}
       />
       {flash && (
@@ -93,20 +127,7 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
           <div>This lead is archived. Restore it to work on it again.</div>
         </div>
       )}
-      {matchedContact && (
-        <div className="notice">
-          <Icon name="alert" />
-          <div>
-            A contact with this email already exists:{" "}
-            {matchedContact.canOpen ? (
-              <Link to={`/contacts/${matchedContact.id}`}>{matchedContact.name || "open contact"}</Link>
-            ) : (
-              <>{matchedContact.name || "a contact"}, owned by someone else</>
-            )}
-            {matchedContact.companyName ? ` at ${matchedContact.companyName}` : ""}.
-          </div>
-        </div>
-      )}
+      {matchedContact && <DuplicateNotice contact={matchedContact} />}
       {!matchedContact && suggestedCompany && (
         <div className="notice">
           <Icon name="building" />
@@ -119,6 +140,7 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
       <div className="actions">
         {editable && (
           <button className="btn primary" type="button" onClick={() => setConverting(true)}>
+            <Icon name="convert" />
             Convert to deal
           </button>
         )}
@@ -154,19 +176,19 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
 
       <dl className="props">
         <dt>Email</dt>
-        <dd>{lead.email ? <a href={`mailto:${lead.email}`}>{lead.email}</a> : <span className="faint">None</span>}</dd>
+        <dd>{lead.email ? <a className="plain" href={`mailto:${lead.email}`}>{lead.email}</a> : <span className="faint">None</span>}</dd>
         {lead.phone && (
           <>
             <dt>Phone</dt>
             <dd>
-              <a href={`tel:${lead.phone.replace(/[^+\d]/g, "")}`}>{lead.phone}</a>
+              <a className="plain" href={`tel:${lead.phone.replace(/[^+\d]/g, "")}`}>{lead.phone}</a>
             </dd>
           </>
         )}
         {lead.message && (
           <>
             <dt>Message</dt>
-            <dd>{lead.message}</dd>
+            <dd className="typed-text">{lead.message}</dd>
           </>
         )}
       </dl>
@@ -191,7 +213,7 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
               {Object.entries(lead.extra).map(([k, v]) => (
                 <div key={k} style={{ display: "contents" }}>
                   <dt>{k}</dt>
-                  <dd>{v}</dd>
+                  <dd className="typed-text">{v}</dd>
                 </div>
               ))}
             </dl>

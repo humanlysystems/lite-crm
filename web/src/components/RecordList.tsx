@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type ReactNode, useEffect } from "react";
+import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect } from "react";
 import { Icon } from "./Icon";
 
 export interface Column<T> {
@@ -6,7 +6,10 @@ export interface Column<T> {
   cell: (row: T) => ReactNode;
   /** "wide": hidden while the panel is open. "mobile": one of the two cells shown on phones. */
   show?: "wide" | "mobile";
+  /** The last column, as in the mock: header and cell right-aligned with the row's 20px end padding. */
   align?: "right";
+  /** Only the cell right-aligned, the header left (the mock's Leads Status column). */
+  cellAlign?: "right";
 }
 
 interface RecordListProps<T extends { id: string }> {
@@ -42,7 +45,9 @@ export function RecordList<T extends { id: string }>({ label, rows, columns, sel
     if (event.key === "ArrowUp") (row.previousElementSibling as HTMLElement | null)?.focus();
   }
 
-  const cls = (c: Column<T>) => [c.show === "wide" ? "wide" : "", c.show === "mobile" ? "m-show" : "", c.align === "right" ? "right" : ""].join(" ").trim() || undefined;
+  const headerClass = (c: Column<T>) =>
+    [c.show === "wide" ? "wide" : "", c.show === "mobile" ? "m-show" : "", c.align === "right" ? "right" : ""].join(" ").trim() || undefined;
+  const cellClass = (c: Column<T>) => [headerClass(c) ?? "", c.cellAlign === "right" ? "cell-right" : ""].join(" ").trim() || undefined;
 
   return (
     <div className={open ? "split open" : "split"}>
@@ -54,7 +59,7 @@ export function RecordList<T extends { id: string }>({ label, rows, columns, sel
             <thead>
               <tr>
                 {columns.map((c) => (
-                  <th key={c.header} className={cls(c)}>
+                  <th key={c.header} className={headerClass(c)}>
                     {c.header}
                   </th>
                 ))}
@@ -71,7 +76,7 @@ export function RecordList<T extends { id: string }>({ label, rows, columns, sel
                   onKeyDown={(e) => onKeyDown(e, row.id)}
                 >
                   {columns.map((c) => (
-                    <td key={c.header} className={cls(c)}>
+                    <td key={c.header} className={cellClass(c)}>
                       {c.cell(row)}
                     </td>
                   ))}
@@ -94,6 +99,12 @@ export function RecordList<T extends { id: string }>({ label, rows, columns, sel
     </div>
   );
 }
+
+/**
+ * The large avatar in a record panel's header. The mock draws the lead's in #5B6577 (--ink-2): a lead, contact or
+ * company isn't a person on the team, so it never takes a palette colour from lib/avatar.
+ */
+export const RECORD_AVATAR_STYLE = { "--bgc": "#5B6577" } as CSSProperties;
 
 export function PanelHeader({ title, sub, avatar, onClose }: { title: string; sub?: ReactNode; avatar: ReactNode; onClose: () => void }) {
   return (

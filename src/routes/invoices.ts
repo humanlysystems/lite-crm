@@ -1,15 +1,15 @@
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { z } from "zod";
-import { auditStatement } from "../audit";
+import { auditStatement, auditStatementAfterChange } from "../audit";
 import { requireRole, requireUser } from "../auth/require-user";
 import { assertEnabledCurrency } from "../crm/currencies";
 import { canSee, ownerScope } from "../crm/visibility";
 import { documentOffersInvoice } from "../documents/repo";
 import { emitSafely } from "../events";
-import { getInvoiceSettings } from "../invoices/billing-settings";
+import { getInvoiceApproval, getInvoiceSettings, needsApproval } from "../invoices/billing-settings";
 import { renderInvoiceHtml } from "../invoices/render";
-import { approveInvoice, approvalRequired, canActOn, loadRoute, returnInvoice, submitForApproval } from "../invoices/approvals";
+import { ROLE_LABEL, approveInvoice, approvalRequired, canActOn, loadRoute, returnInvoice, submitForApproval, withdrawInvoice } from "../invoices/approvals";
 import { storedPdfResponse } from "../invoices/pdf";
 import { toCsv } from "../io/csv";
 import { MAX_EXPORT_ROWS, majorAmount } from "../io/export";
@@ -18,6 +18,7 @@ import {
   type InvoiceRow,
   type PaymentMethodChoice,
   addDays,
+  creditNoteTaxLabels,
   invoiceJson,
   invoiceView,
   isOverdue,
@@ -25,15 +26,30 @@ import {
   loadLines,
   notFound,
   replaceLinesStatements,
+  latestTodayIso,
+  todayInZone,
   todayIso,
 } from "../invoices/repo";
-import { type InvoiceDeliverJob, afterSend, sendInvoice, viewPath } from "../invoices/send";
+import {
+  DELIVERY_NOT_IN_PROGRESS,
+  EMAIL_NOT_QUEUED,
+  SendCommittedError,
+  afterSend,
+  claimStaleCutoff,
+  deliverCommittedSend,
+  deliveryInProgress,
+  queueDelivery,
+  sendInvoice,
+  showSentInvoice,
+  viewPath,
+} from "../invoices/send";
 import { randomToken, sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
+import { getTimeZone } from "../settings-repo";
 import { jsonCapForText, parseJson } from "../lib/validate";
-import type { AppEnv } from "../types";
+import type { AppEnv, Role } from "../types";
 
 // Invoices (design §7). Admin, Manager, Sales and Accounts create, send, mark paid and credit; Viewer reads.
 // With "Sales see only own records" on, a Sales rep sees the invoices of deals they own.
@@ -92,9 +108,16 @@ async function approvalJson(db: D1Database, invoiceId: string) {
   if (route.length === 0) return [];
   const ids = [...new Set(route.flatMap((r) => [r.user_id, r.acted_by]).filter((id): id is string => id !== null))];
   const names = new Map<string, string>();
+  const roles = new Map<string, string>();
   if (ids.length) {
-    const { results } = await db.prepare(`SELECT id, name, email FROM users WHERE id IN (${ids.map(() => "?").join(", ")})`).bind(...ids).all<{ id: string; name: string; email: string }>();
-    for (const u of results) names.set(u.id, u.name || u.email);
+    const { results } = await db
+      .prepare(`SELECT id, name, email, role FROM users WHERE id IN (${ids.map(() => "?").join(", ")})`)
+      .bind(...ids)
+      .all<{ id: string; name: string; email: string; role: Role }>();
+    for (const u of results) {
+      names.set(u.id, u.name || u.email);
+      roles.set(u.id, ROLE_LABEL[u.role]);
+    }
   }
   // A Return restarts the route with new rows; show only the latest round (all its rows share created_at).
   const latest = route.reduce((max, r) => (r.created_at > max ? r.created_at : max), "");
@@ -103,25 +126,105 @@ async function approvalJson(db: D1Database, invoiceId: string) {
     .map((r) => ({
       step: r.step,
       who: r.user_id ? (names.get(r.user_id) ?? "Someone") : "Any approver",
+      /** The named approver's role ("Accounts"), for the route card's second line. Null for "any approver". */
+      role: r.user_id ? (roles.get(r.user_id) ?? null) : null,
       status: r.status,
+      /** When this round started: "Waiting since 10:02". */
+      since: r.created_at,
       actedBy: r.acted_by ? (names.get(r.acted_by) ?? "Someone") : null,
       note: r.note,
       actedAt: r.acted_at,
     }));
 }
 
-/** The invoice as the app shows it: lines, related numbers, and the approval route with who may act now. */
+/**
+ * Who would approve a draft if it were sent now, step by step, for the side panel's "Approval and delivery"
+ * route. Empty when the approval rule doesn't apply to this draft. The server decides again at Send.
+ */
+async function plannedApproversJson(db: D1Database, invoice: InvoiceRow) {
+  if (invoice.status !== "draft") return [];
+  const rule = await getInvoiceApproval(db);
+  if (!needsApproval(rule, invoice)) return [];
+  const steps = rule.steps.length ? rule.steps : [[]];
+  const ids = [...new Set(steps.flat())];
+  const people = new Map<string, { who: string; role: string }>();
+  if (ids.length) {
+    const { results } = await db
+      .prepare(`SELECT id, name, email, role FROM users WHERE id IN (${ids.map(() => "?").join(", ")})`)
+      .bind(...ids)
+      .all<{ id: string; name: string; email: string; role: Role }>();
+    for (const u of results) people.set(u.id, { who: u.name || u.email, role: ROLE_LABEL[u.role] });
+  }
+  return steps.flatMap((ids, i) =>
+    ids.length ? ids.map((id) => ({ step: i + 1, who: people.get(id)?.who ?? "Someone", role: people.get(id)?.role ?? null })) : [{ step: i + 1, who: "Any approver", role: null }],
+  );
+}
+
+/**
+ * Audit actions the invoice's History shows, as the mock's History starts at "Sent for approval". Anything else
+ * in the audit log (creation, exports, link changes) stays out.
+ */
+const HISTORY_ACTIONS = [
+  "invoice.submitted",
+  "invoice.withdrawn",
+  "invoice.approved",
+  "invoice.returned",
+  "invoice.sent",
+  "credit_note.sent",
+  "invoice.seal_applied",
+  "invoice.emailed",
+  "invoice.opened",
+  "invoice.paid",
+] as const;
+/** Detail fields the History may show; the rest of an audit row's detail is never sent to the browser. */
+const HISTORY_DETAIL_KEYS = ["number", "paidOn", "step", "to", "copyTo"] as const;
+
+/** The invoice's History timeline, newest first, from its own audit rows with the actor's name. */
+async function historyJson(db: D1Database, invoiceId: string) {
+  const { results } = await db
+    .prepare(
+      `SELECT a.action, a.at, a.detail, u.name AS actor_name, u.email AS actor_email FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id
+        WHERE a.object_type = 'invoice' AND a.object_id = ? AND a.action IN (${HISTORY_ACTIONS.map(() => "?").join(", ")})
+        ORDER BY a.at DESC LIMIT 50`,
+    )
+    .bind(invoiceId, ...HISTORY_ACTIONS)
+    .all<{ action: string; at: string; detail: string; actor_name: string | null; actor_email: string | null }>();
+  return results.map((row) => {
+    const raw = JSON.parse(row.detail) as Record<string, unknown>;
+    const detail = Object.fromEntries(HISTORY_DETAIL_KEYS.filter((k) => raw[k] !== undefined && raw[k] !== null).map((k) => [k, String(raw[k])]));
+    return { action: row.action, at: row.at, actor: row.actor_name || row.actor_email || null, detail };
+  });
+}
+
+/** The invoice as the app shows it: lines, related numbers, the approval route with who may act now, and its history. */
 async function fullJson(c: Context<AppEnv>, invoice: InvoiceRow) {
   const db = c.env.DB;
-  const [lines, deal, credits, creditedBy, approval, canApprove] = await Promise.all([
+  const [lines, deal, credits, creditedBy, approval, canApprove, submitter, plannedApprovers, history] = await Promise.all([
     loadLines(db, invoice.id),
-    invoice.deal_id ? db.prepare("SELECT name FROM deals WHERE id = ?").bind(invoice.deal_id).first<{ name: string }>() : null,
+    invoice.deal_id
+      ? db
+          .prepare("SELECT d.name, d.owner_id, u.name AS owner_name, u.email AS owner_email FROM deals d LEFT JOIN users u ON u.id = d.owner_id WHERE d.id = ?")
+          .bind(invoice.deal_id)
+          .first<{ name: string; owner_id: string | null; owner_name: string | null; owner_email: string | null }>()
+      : null,
     invoice.credits_invoice_id ? db.prepare("SELECT number FROM invoices WHERE id = ?").bind(invoice.credits_invoice_id).first<{ number: string | null }>() : null,
     db.prepare("SELECT id, number FROM invoices WHERE credits_invoice_id = ? ORDER BY created_at DESC LIMIT 1").bind(invoice.id).first<{ id: string; number: string | null }>(),
     approvalJson(db, invoice.id),
     canActOn(db, invoice, c.get("user").id),
+    invoice.submitted_by ? db.prepare("SELECT id, name, email FROM users WHERE id = ?").bind(invoice.submitted_by).first<{ id: string; name: string; email: string }>() : null,
+    plannedApproversJson(db, invoice),
+    historyJson(db, invoice.id),
   ]);
-  return { ...invoiceJson(invoice, lines, { dealName: deal?.name ?? null, creditsNumber: credits?.number ?? null, creditedBy }), approval, canApprove };
+  return {
+    ...invoiceJson(invoice, lines, { dealName: deal?.name ?? null, creditsNumber: credits?.number ?? null, creditedBy }),
+    /** The deal owner gets a copy of the sent invoice (the side panel's "Copies" box). */
+    dealOwner: deal?.owner_id ? { id: deal.owner_id, name: deal.owner_name || deal.owner_email || "" } : null,
+    submittedBy: submitter ? { id: submitter.id, name: submitter.name || submitter.email } : null,
+    approval,
+    plannedApprovers,
+    history,
+    canApprove,
+  };
 }
 
 /** The draft filled from a won deal (design §7 flow step 2). */
@@ -138,7 +241,7 @@ async function draftFromDeal(c: Context<AppEnv>, dealId: string) {
     throw new AppError(409, "deal_not_won", "Invoices are created from won deals. Mark the deal won first.");
   }
 
-  const [company, contact, companyTaxIds, settings, template, defaultRate, bank, links] = await Promise.all([
+  const [company, contact, companyTaxIds, settings, template, defaultRate, bank, links, timeZone] = await Promise.all([
     deal.company_id ? db.prepare("SELECT name, address, country FROM companies WHERE id = ?").bind(deal.company_id).first<{ name: string; address: string; country: string }>() : null,
     deal.primary_contact_id ? db.prepare("SELECT first_name, last_name, email FROM contacts WHERE id = ?").bind(deal.primary_contact_id).first<{ first_name: string; last_name: string; email: string | null }>() : null,
     deal.company_id
@@ -149,6 +252,7 @@ async function draftFromDeal(c: Context<AppEnv>, dealId: string) {
     db.prepare("SELECT id FROM tax_rates WHERE is_default = 1 AND archived_at IS NULL").first<{ id: string }>(),
     db.prepare("SELECT id FROM bank_accounts WHERE currency = ? AND is_default = 1 AND enabled = 1 AND archived_at IS NULL").bind(deal.currency).first<{ id: string }>(),
     db.prepare("SELECT id FROM payment_links WHERE enabled = 1 AND archived_at IS NULL ORDER BY name").all<{ id: string }>(),
+    getTimeZone(db),
   ]);
   const billTo: BillTo = {
     name: company?.name ?? [contact?.first_name, contact?.last_name].filter(Boolean).join(" "),
@@ -158,7 +262,8 @@ async function draftFromDeal(c: Context<AppEnv>, dealId: string) {
     taxIds: companyTaxIds?.results ?? [],
   };
   const payment: PaymentMethodChoice = { bankAccountIds: bank ? [bank.id] : [], paymentLinkIds: links.results.map((l) => l.id) };
-  const today = todayIso();
+  // v3 differs: draft dates use the workspace's day, as send does, so a draft sent at once never falls due before its issue date.
+  const today = todayInZone(timeZone);
   return {
     deal,
     templateId: template?.id ?? "template-standard",
@@ -171,6 +276,20 @@ async function draftFromDeal(c: Context<AppEnv>, dealId: string) {
 }
 
 /** Strict CSP for invoice HTML: no script at all, images only from data: URLs, fonts from our own origin. */
+/**
+ * Queues the delivery job for a pending delivery whose link was just replaced. A failed queue call is already
+ * recorded by queueDelivery as a failed delivery; only a failure to record even that is caught here and logged,
+ * since the new link exists and is the reply. That delivery stays pending with no job queued for its link, which
+ * the cron's reconciler marks failed once its window passes.
+ */
+async function queueReplacementDelivery(env: Env, invoiceId: string, viewToken: string): Promise<void> {
+  try {
+    await queueDelivery(env, invoiceId, viewToken);
+  } catch (error) {
+    console.error(JSON.stringify({ level: "error", invoiceId, message: error instanceof Error ? error.message : String(error) }));
+  }
+}
+
 export const INVOICE_HTML_HEADERS = {
   "Content-Type": "text/html; charset=utf-8",
   "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -286,8 +405,24 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const invoice = await visibleInvoice(c);
     // The app shows this page in a sandboxed iframe, so only our own origin may frame it. The public /i view
     // keeps frame-ancestors 'none'.
-    const headers = { ...INVOICE_HTML_HEADERS, "Content-Security-Policy": INVOICE_HTML_HEADERS["Content-Security-Policy"].replace("frame-ancestors 'none'", "frame-ancestors 'self'") };
-    return new Response(renderInvoiceHtml(await invoiceView(c.env, invoice, await loadLines(c.env.DB, invoice.id))), { headers });
+    const headers = {
+      ...INVOICE_HTML_HEADERS,
+      "Content-Security-Policy": INVOICE_HTML_HEADERS["Content-Security-Policy"].replace("frame-ancestors 'none'", "frame-ancestors 'self'"),
+      // It may carry the company seal: never kept by a shared cache, only by nobody.
+      "Cache-Control": "private, no-store",
+    };
+    // The seal shows here, as in the mock, to signed-in people who can open this invoice (visibleInvoice above).
+    // The app's frame is as wide as the paper, so it says whether the window is a phone (see PhoneRules).
+    const phoneRules = c.req.query("phone") === "1" ? "always" : "never";
+    return new Response(renderInvoiceHtml(await invoiceView(c.env, invoice, await loadLines(c.env.DB, invoice.id), { withSeal: true }), { phoneRules }), { headers });
+  })
+
+  // What the paper prints around the lines, for the in-paper editor of a draft: seller, bill-to, template. The seal
+  // is never in this JSON; drafts have none and the editor shows the placeholder.
+  .get("/:id/paper", async (c) => {
+    const invoice = await visibleInvoice(c);
+    const view = await invoiceView(c.env, invoice, await loadLines(c.env.DB, invoice.id));
+    return c.json({ paper: { ...view, seal: null } }, 200, { "Cache-Control": "private, no-store" });
   })
 
   .put("/:id", INVOICE_WRITERS, async (c) => {
@@ -335,9 +470,17 @@ export const invoiceRoutes = new Hono<AppEnv>()
     if (await approvalRequired(c.env.DB, invoice)) {
       return c.json({ invoice: await fullJson(c, await submitForApproval(c.env, invoice.id, version, c.get("user").id)) });
     }
-    const { invoice: sent, viewToken } = await sendInvoice(c.env, invoice.id, version, c.get("user").id);
-    await afterSend(c.env, sent, viewToken);
-    return c.json({ invoice: await fullJson(c, sent) });
+    let delivered: InvoiceRow;
+    try {
+      const { invoice: sent, viewToken } = await sendInvoice(c.env, invoice.id, version, c.get("user").id);
+      delivered = await afterSend(c.env, sent, viewToken);
+    } catch (error) {
+      // Numbered and sent, but a step after the commit failed: still queue the email (or record why not).
+      if (!(error instanceof SendCommittedError)) throw error;
+      delivered = await deliverCommittedSend(c.env, error);
+    }
+    // Numbered and sent by now: a failure building the reply is SENT_NOT_SHOWN, so the app reloads the invoice.
+    return c.json({ invoice: await showSentInvoice(delivered.id, () => fullJson(c, delivered)) });
   })
 
   // Approvers act on their step whatever their role; the permission is checked against the route.
@@ -345,7 +488,16 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const { note } = await parseJson(c, z.object({ note: z.string().trim().max(1000).default("") }));
     const invoice = await visibleInvoice(c);
     const user = c.get("user");
-    return c.json({ invoice: await fullJson(c, await approveInvoice(c.env, invoice.id, { id: user.id, name: user.name, email: user.email }, note)) });
+    const approved = await approveInvoice(c.env, invoice.id, { id: user.id, name: user.name, email: user.email }, note);
+    // An approval that completed the route has numbered and sent the invoice: a failure building that reply is
+    // SENT_NOT_SHOWN, as on Send. An approval that sent nothing answers as any other request.
+    if (approved.number === null) return c.json({ invoice: await fullJson(c, approved) });
+    return c.json({ invoice: await showSentInvoice(approved.id, () => fullJson(c, approved)) });
+  })
+  // The sender takes it back to a draft while it waits (the mock's Withdraw).
+  .post("/:id/withdraw", INVOICE_WRITERS, async (c) => {
+    const invoice = await visibleInvoice(c);
+    return c.json({ invoice: await fullJson(c, await withdrawInvoice(c.env, invoice.id, c.get("user").id)) });
   })
   .post("/:id/return", async (c) => {
     const { note } = await parseJson(c, z.object({ note: z.string().trim().min(1, "Say what needs changing.").max(1000) }));
@@ -366,29 +518,73 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const invoice = await visibleInvoice(c);
     if (!invoice.number) throw new AppError(409, "not_sent", "Send the invoice first.");
     const viewToken = randomToken();
-    await c.env.DB.prepare("UPDATE invoices SET view_token_hash = ?, delivery_status = 'pending', delivery_error = '' WHERE id = ?").bind(await sha256Hex(viewToken), invoice.id).run();
-    const job: InvoiceDeliverJob = { type: "invoice.deliver", invoiceId: invoice.id, viewToken };
-    await c.env.JOBS.send(job);
+    // Refused while the current email may be on its way (a live claim by its job), as for a new view link: that
+    // email's link would die on arrival and the customer would get two. Checked in the same statement that replaces
+    // it. A stale claim (its consumer can no longer be running) is cleared here instead.
+    const viewTokenHash = await sha256Hex(viewToken);
+    const replaced = await c.env.DB.prepare(
+      `UPDATE invoices SET view_token_hash = ?, delivery_status = 'pending', delivery_error = '', delivery_pending_since = ?, delivery_pending_for = ?,
+              delivery_queued_at = NULL, delivery_claim_id = NULL, delivery_claimed_at = NULL
+        WHERE id = ? AND ${DELIVERY_NOT_IN_PROGRESS}`,
+    )
+      .bind(viewTokenHash, nowIso(), viewTokenHash, invoice.id, claimStaleCutoff())
+      .run();
+    if (replaced.meta.changes === 0) throw deliveryInProgress();
+    // A queue failure is recorded as "Email not delivered" (Email again stays available), as on Send. Unlike
+    // Send, nothing else happened on this request, so it is answered as an error rather than a success.
+    // The old link is already gone, so every failure from here on answers EMAIL_NOT_QUEUED, which makes the page
+    // reload the invoice; a database error inside queueDelivery is left for the reconciler to settle.
+    let queued = false;
+    try {
+      queued = await queueDelivery(c.env, invoice.id, viewToken);
+    } catch (error) {
+      console.error(JSON.stringify({ level: "error", route: "invoices.resend", message: error instanceof Error ? error.message : String(error) }));
+    }
+    if (!queued) throw new AppError(503, EMAIL_NOT_QUEUED, "The email could not be queued. Try Email again.");
     return c.json({ invoice: await fullJson(c, await loadInvoice(c.env.DB, invoice.id)) });
   })
 
-  // A new public link (shown once, to copy); the previous one stops working.
+  // A new public link (shown once, to copy); the previous one stops working. A delivery job still waiting then
+  // carries a dead link and does nothing (deliverInvoice), so while the delivery is pending a replacement job
+  // carrying the new link is queued here; if that fails, queueDelivery marks the delivery failed (Email again).
+  // Once that job has claimed the delivery the email may already be on its way with the current link, so the link
+  // is not replaced then (409 delivery_in_progress) until the job records its outcome, moments later, or its claim
+  // goes stale (CLAIM_STALE_AFTER_MS), which this clears.
   .post("/:id/view-link", INVOICE_WRITERS, async (c) => {
     const invoice = await visibleInvoice(c);
     if (!invoice.number) throw new AppError(409, "not_sent", "Send the invoice first.");
     const viewToken = randomToken();
     const actor = c.get("user");
-    await c.env.DB.batch([
-      c.env.DB.prepare("UPDATE invoices SET view_token_hash = ? WHERE id = ?").bind(await sha256Hex(viewToken), invoice.id),
-      auditStatement(c.env.DB, { actorId: actor.id, action: "invoice.view_link_created", objectType: "invoice", objectId: invoice.id }),
+    // Claimed or not, and pending or not, are read in the same statement that replaces the link: a job claiming
+    // meanwhile makes this match nothing, and a job finishing meanwhile can't leave a pending delivery without a
+    // job for the new link. The queued mark belongs to the old link. The audit row is written only on a change.
+    // The window (and the link it is for, delivery_pending_for) restarts only while pending.
+    const viewTokenHash = await sha256Hex(viewToken);
+    const [rotated] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE invoices SET view_token_hash = ?, delivery_queued_at = NULL, delivery_claim_id = NULL, delivery_claimed_at = NULL,
+                delivery_pending_since = CASE WHEN delivery_status = 'pending' THEN ? ELSE delivery_pending_since END,
+                delivery_pending_for = CASE WHEN delivery_status = 'pending' THEN ? ELSE delivery_pending_for END
+          WHERE id = ? AND ${DELIVERY_NOT_IN_PROGRESS} RETURNING delivery_status`,
+      ).bind(viewTokenHash, nowIso(), viewTokenHash, invoice.id, claimStaleCutoff()),
+      auditStatementAfterChange(c.env.DB, { actorId: actor.id, action: "invoice.view_link_created", objectType: "invoice", objectId: invoice.id }),
     ]);
+    const rotatedRows = rotated!.results as { delivery_status: string | null }[];
+    if (rotatedRows.length === 0) throw deliveryInProgress();
+    const deliveryPending = rotatedRows[0]!.delivery_status === "pending";
+    if (deliveryPending) await queueReplacementDelivery(c.env, invoice.id, viewToken);
     return c.json({ url: `${c.env.APP_ORIGIN}${viewPath(viewToken)}` });
   })
   .delete("/:id/view-link", INVOICE_WRITERS, async (c) => {
     const invoice = await visibleInvoice(c);
     const actor = c.get("user");
     await c.env.DB.batch([
-      c.env.DB.prepare("UPDATE invoices SET view_token_hash = NULL WHERE id = ?").bind(invoice.id),
+      // A pending delivery's queued job carries the revoked link and will do nothing (deliverInvoice): clearing
+      // its queued mark lets the reconciler mark it failed once its window passes, so Email again shows. Revoking is
+      // never refused, even while a job is mailing the link (claimed). Its claim is kept, so no new link's job can
+      // mail until that job exits: it looks at the link once more right before mailing, stops when it is gone, and
+      // never records a revoked link's email as sent (every outcome is guarded on the link too).
+      c.env.DB.prepare("UPDATE invoices SET view_token_hash = NULL, delivery_queued_at = NULL WHERE id = ?").bind(invoice.id),
       auditStatement(c.env.DB, { actorId: actor.id, action: "invoice.view_link_revoked", objectType: "invoice", objectId: invoice.id }),
     ]);
     return c.json({ ok: true });
@@ -398,7 +594,9 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const body = await parseJson(c, PaidBody);
     const invoice = await visibleInvoice(c);
     if (invoice.kind !== "invoice" || invoice.status !== "sent") throw new AppError(409, "not_payable", "Only a sent invoice can be marked paid.");
-    if (body.paidOn > todayIso()) throw new AppError(400, "future_date", "The payment date can't be in the future.");
+    // v3 differs: compared with UTC's date, a payment entered just after midnight ahead of UTC (Dubai 00:30) was
+    // refused as "in the future"; only a date later than anywhere on Earth is now.
+    if (body.paidOn > latestTodayIso()) throw new AppError(400, "future_date", "The payment date can't be in the future.");
     const actor = c.get("user");
     const now = nowIso();
     const [update] = await c.env.DB.batch([
@@ -426,10 +624,12 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const existing = await c.env.DB.prepare("SELECT id FROM invoices WHERE credits_invoice_id = ? AND status != 'void'").bind(invoice.id).first<{ id: string }>();
     if (existing) return c.json({ invoice: await fullJson(c, await loadInvoice(c.env.DB, existing.id)) });
     const lines = await loadLines(c.env.DB, invoice.id);
+    const creditedLabels = creditNoteTaxLabels(invoice);
     const actor = c.get("user");
     const id = newId();
     const now = nowIso();
-    const today = todayIso();
+    // The workspace's day, matching the issue date send gives it.
+    const today = todayInZone(await getTimeZone(c.env.DB));
     await c.env.DB.batch([
       c.env.DB.prepare(
         `INSERT INTO invoices (id, kind, status, template_id, deal_id, company_id, contact_id, credits_invoice_id, currency, issue_date, due_date, bill_to, payment_methods, notes, created_at, updated_at, created_by, updated_by)
@@ -438,9 +638,9 @@ export const invoiceRoutes = new Hono<AppEnv>()
       // Same lines with the tax rates they were sent with: the credit mirrors the invoice exactly.
       ...lines.map((l) =>
         c.env.DB.prepare(
-          `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, subtotal_minor, tax_minor, total_minor)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).bind(`${id}-${l.position}`, id, l.position, l.description, l.quantity_milli, l.unit_price_minor, l.tax_rate_ids, l.taxes, l.subtotal_minor, l.tax_minor, l.total_minor),
+          `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, tax_labels, subtotal_minor, tax_minor, total_minor)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(`${id}-${l.position}`, id, l.position, l.description, l.quantity_milli, l.unit_price_minor, l.tax_rate_ids, l.taxes, JSON.stringify(creditedLabels(l)), l.subtotal_minor, l.tax_minor, l.total_minor),
       ),
       c.env.DB.prepare("UPDATE invoices SET subtotal_minor = ?, tax_minor = ?, total_minor = ?, taxes = ? WHERE id = ?").bind(invoice.subtotal_minor, invoice.tax_minor, invoice.total_minor, invoice.taxes, id),
       auditStatement(c.env.DB, { actorId: actor.id, action: "credit_note.created", objectType: "invoice", objectId: id, detail: { credits: invoice.number } }),

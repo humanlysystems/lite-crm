@@ -16,7 +16,12 @@ export const TemplateOptionsSchema = z.object({
 });
 
 export type TemplateOptions = z.infer<typeof TemplateOptionsSchema>;
-export type TemplateLayout = "standard" | "modern" | "compact";
+/**
+ * Every paper layout, in the order the approved mock lists them (mocks/settings-regroup.html, TPLS). The database
+ * CHECK (migrations/0018) and the web app's list (web/src/lib/invoices.ts) must name the same ten.
+ */
+export const TEMPLATE_LAYOUTS = ["standard", "modern", "compact", "minimal", "ledger", "executive", "sidebar", "accent", "due", "boxed"] as const;
+export type TemplateLayout = (typeof TEMPLATE_LAYOUTS)[number];
 
 export const TEMPLATE_OPTIONS_DEFAULT: TemplateOptions = {
   showTaxIds: true,

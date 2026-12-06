@@ -6,6 +6,8 @@ export interface Owner {
   email: string;
   /** From the directory only: may approve documents (Plan 10 route picker). */
   canApproveDocuments?: boolean;
+  /** From the directory only: their main role's name ("Manager"). */
+  role?: string;
 }
 
 export type LeadStatus = "new" | "working" | "qualified" | "disqualified" | "converted";
@@ -98,6 +100,8 @@ export interface ActivityEntry {
   body: string;
   dueAt: string | null;
   doneAt: string | null;
+  /** Came in through the email intake: the timeline says "logged by email". */
+  loggedByEmail?: boolean;
 }
 
 export interface EventEntry {
@@ -108,6 +112,8 @@ export interface EventEntry {
   action: string;
   detail: {
     via?: string;
+    /** The form a received lead came through ("demo request"), recorded on lead.created. */
+    form?: string;
     fields?: string[];
     status?: { from: LeadStatus; to: LeadStatus };
     owner?: { from: string | null; to: string | null; fromName?: string | null; toName?: string | null };

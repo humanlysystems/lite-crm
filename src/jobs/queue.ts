@@ -1,10 +1,11 @@
 import type { WebhookDeliverJob } from "../events";
 import { type EmailReceivedJob, processEmail } from "../intake/email-intake";
-import { type InvoiceDeliverJob, deliverInvoice } from "../invoices/send";
+import { CLAIM_HELD_RETRY_SECONDS, type InvoiceDeliverJob, deliverInvoice, failDeadDeliveryJob } from "../invoices/send";
 import type { ApprovalNotifyJob } from "../invoices/approvals";
 import { type DocumentJob, completeDocument, prepareSentDocument, remindAndExpireDocuments } from "../documents/flow";
 import { type LeadAssignedJob, remindDueTasks, sendInvoiceApproval, sendLeadAssigned } from "../notify";
 import { cleanUp } from "./cleanup";
+import { reconcileInvoices } from "./invoice-reconciler";
 import { deliverWebhook, markDeliveryDead } from "./webhook-delivery";
 
 /** Every message on the JOBS queue. */
@@ -43,11 +44,15 @@ async function runJob(env: Env, message: Message<Job>): Promise<void> {
       await sendInvoiceApproval(env, job);
       message.ack();
       return;
-    case "invoice.deliver":
-      // Never throws on a failed send: the invoice records it and the app offers a retry.
-      await deliverInvoice(env, job);
-      message.ack();
+    case "invoice.deliver": {
+      // Never throws on a failed send: the invoice records it and the app offers a retry. Asks to come back later
+      // only while another consumer holds a live claim on the delivery, so a crashed holder's work is picked up
+      // once its claim is stale instead of being dropped.
+      const outcome = await deliverInvoice(env, job);
+      if (outcome.kind === "retry") message.retry({ delaySeconds: outcome.delaySeconds });
+      else message.ack();
       return;
+    }
     case "document.sent":
       // Throws when Browser Run fails, so the queue retries it; Remind in the app also re-queues it.
       await prepareSentDocument(env, job.documentId);
@@ -81,14 +86,23 @@ export async function handleJobs(batch: MessageBatch<Job>, env: Env): Promise<vo
 }
 
 /**
- * Messages that threw on every try. A webhook delivery is marked dead so the Admin sees it and can replay it;
- * anything else is logged (an email job's raw message is still in R2) and acked.
+ * Messages that threw on every try. A webhook delivery is marked dead so the Admin sees it and can replay it; an
+ * invoice email's delivery is marked failed so the invoice shows Email again; anything else is logged (an email
+ * job's raw message is still in R2) and acked.
  */
 async function handleDeadLetters(batch: MessageBatch<Job>, env: Env): Promise<void> {
   for (const message of batch.messages) {
     try {
-      if (message.body?.type === "webhook.deliver") await markDeliveryDead(env, message.body.deliveryId);
-      else logError(message.body?.type, message.attempts, new Error("job gave up after its retries"));
+      const job = message.body;
+      if (job?.type === "webhook.deliver") await markDeliveryDead(env, job.deliveryId);
+      else if (job?.type === "invoice.deliver") {
+        // A live claim means a duplicate of this job may be mailing right now: look again once it is stale. If the
+        // dead-letter retries run out first, the reconciler's backstop still fails the delivery.
+        if ((await failDeadDeliveryJob(env, job)) === "held") {
+          message.retry({ delaySeconds: CLAIM_HELD_RETRY_SECONDS });
+          continue;
+        }
+      } else logError(job?.type, message.attempts, new Error("job gave up after its retries"));
       message.ack();
     } catch (error) {
       logError(message.body?.type, message.attempts, error);
@@ -97,11 +111,15 @@ async function handleDeadLetters(batch: MessageBatch<Job>, env: Env): Promise<vo
   }
 }
 
-/** The cron (every 15 minutes): task reminders, document reminders and expiry, then cleanup. One failing never stops the rest. */
+/**
+ * The cron (every 15 minutes): task reminders, document reminders and expiry, repairs to invoice sends a failure
+ * left unfinished, then cleanup. One failing never stops the rest.
+ */
 export async function handleSchedule(env: Env, now = new Date()): Promise<void> {
   const steps: Array<[string, () => Promise<unknown>]> = [
     ["remindDueTasks", () => remindDueTasks(env, now)],
     ["remindAndExpireDocuments", () => remindAndExpireDocuments(env, now)],
+    ["reconcileInvoices", () => reconcileInvoices(env, now)],
     ["cleanUp", () => cleanUp(env.DB, now)],
   ];
   for (const [name, run] of steps) {

@@ -1,7 +1,8 @@
-import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "../../components/Icon";
 import { api } from "../../lib/api";
+import { avatarStyle } from "../../lib/avatar";
 import { type Deal, type Stage, useCurrencies } from "../../lib/deals";
 import { personLabel } from "../../lib/directory";
 import { errorMessage } from "../../lib/errors";
@@ -223,6 +224,18 @@ export function PipelineView({ me }: { me: Me }) {
     } else if (event.key === "Escape") closeMenu();
   }
 
+  /**
+   * Enter on a focused card opens its Move menu, as in the mock: the keyboard way to do what a drag does.
+   * A click still opens the deal. Readers have no menu, so Enter opens the deal for them.
+   */
+  function onBoardKey(event: React.KeyboardEvent<HTMLDivElement>) {
+    const card = (event.target as HTMLElement).closest<HTMLElement>(".card");
+    if (!card || event.target !== card || event.key !== "Enter") return;
+    const moreButton = card.querySelector<HTMLButtonElement>(".more");
+    if (moreButton) moreButton.click();
+    else navigate(`/deals/${card.dataset.id}`);
+  }
+
   const viewOptions = currencies?.enabled ?? [me.viewCurrency];
 
   return (
@@ -268,10 +281,7 @@ export function PipelineView({ me }: { me: Me }) {
           onPointerMove={onPointerMove}
           onPointerUp={() => endDrag(false)}
           onPointerCancel={() => endDrag(true)}
-          onKeyDown={(e) => {
-            const card = (e.target as HTMLElement).closest<HTMLElement>(".card");
-            if (card && e.target === card && e.key === "Enter") navigate(`/deals/${card.dataset.id}`);
-          }}
+          onKeyDown={onBoardKey}
         >
           {stages.map((stage) => {
             const list = deals.filter((d) => d.stage.id === stage.id);
@@ -364,8 +374,6 @@ export function PipelineView({ me }: { me: Me }) {
 }
 
 function DealCard({ deal, canWrite, onMenu }: { deal: Deal; canWrite: boolean; onMenu: (deal: Deal, trigger: HTMLElement) => void }) {
-  const next = deal.nextTask;
-  const late = next?.dueAt ? Date.parse(next.dueAt) < Date.now() : false;
   return (
     <article className="card" data-id={deal.id} tabIndex={0} aria-label={deal.name}>
       {canWrite && (
@@ -374,30 +382,49 @@ function DealCard({ deal, canWrite, onMenu }: { deal: Deal; canWrite: boolean; o
         </button>
       )}
       <span className="t">{deal.name}</span>
-      {deal.company && <span className="co">{deal.company.name}</span>}
-      {next ? (
-        <div className={late ? "next stale" : "next"}>
-          <Icon name="calendar" />
-          {next.subject}
-          {next.dueAt ? `, ${shortWhen(next.dueAt)}` : ""}
-        </div>
-      ) : deal.nextStep ? (
-        <div className="next">{deal.nextStep}</div>
-      ) : (
-        <div className="next stale">
-          <Icon name="alert" />
-          No next step
-        </div>
-      )}
+      {/* The mock gives every card a company line; a deal without one says so quietly. */}
+      {deal.company ? <span className="co">{deal.company.name}</span> : <span className="co faint">No company</span>}
+      <CardNextStep deal={deal} />
       <div className="row2">
         <span className="money num">{formatMoney(deal.amount, deal.currency)}</span>
         <span style={{ flex: 1 }} />
-        {deal.owner && (
-          <span className="avatar" title={personLabel(deal.owner)} style={{ "--bgc": "#2F86FF" } as CSSProperties}>
+        {deal.owner ? (
+          <span className="avatar" title={personLabel(deal.owner)} style={avatarStyle(deal.owner.id)}>
             {initials(deal.owner.name, deal.owner.email)}
           </span>
+        ) : (
+          <span className="faint">Unassigned</span>
         )}
       </div>
     </article>
+  );
+}
+
+/** The card's next-step line: the soonest open task, else the deal's next-step text, else a warning. */
+function CardNextStep({ deal }: { deal: Deal }) {
+  const next = deal.nextTask;
+  if (next) {
+    const late = next.dueAt ? Date.parse(next.dueAt) < Date.now() : false;
+    return (
+      <div className={late ? "next stale" : "next"}>
+        <Icon name="calendar" />
+        {next.subject}
+        {next.dueAt ? `, ${shortWhen(next.dueAt)}` : ""}
+      </div>
+    );
+  }
+  if (deal.nextStep) {
+    return (
+      <div className="next">
+        <Icon name="calendar" />
+        {deal.nextStep}
+      </div>
+    );
+  }
+  return (
+    <div className="next stale">
+      <Icon name="alert" />
+      No next step
+    </div>
   );
 }

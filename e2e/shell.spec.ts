@@ -42,17 +42,20 @@ test("desktop sidebar navigates and marks the current page", async ({ page, isMo
   await expect(sidebar.getByRole("link", { name: "Lite CRM", exact: true })).toHaveAttribute("href", "https://litecrm.org");
 });
 
-test("phone tab bar, with Companies, Settings and the credit under More", async ({ page, isMobile }) => {
+test("phone tab bar is the mock's five tabs; the other pages sit at the top of Settings", async ({ page, isMobile }) => {
   test.skip(!isMobile, "tab bar is phone only");
   setCompanyName("Acme Labs");
   await signInAs(page, "sales");
   const tabs = page.getByRole("navigation", { name: "Main" });
+  await expect(tabs.getByRole("link")).toHaveText(["Leads", "Pipeline", "Tasks", "Contacts", "Settings"]);
   await tabs.getByRole("link", { name: "Tasks" }).click();
   await expect(page.getByRole("heading", { name: "Tasks" })).toBeVisible();
-  await tabs.getByRole("button", { name: "More" }).click();
-  await expect(page.getByRole("link", { name: "Lite CRM is free and open source." })).toBeVisible();
-  await page.getByRole("link", { name: "Companies" }).click();
+  await tabs.getByRole("link", { name: "Settings" }).click();
+  const more = page.getByRole("navigation", { name: "More" });
+  await expect(more.getByRole("link", { name: "Approvals" })).toHaveCount(0);
+  await more.getByRole("link", { name: "Companies" }).click();
   await expect(page.getByRole("heading", { name: "Companies" })).toBeVisible();
+  await expect(tabs.getByRole("link", { name: "Settings" })).toHaveAttribute("aria-current", "page");
 });
 
 test("an unknown path inside the app says so", async ({ page }) => {
@@ -60,4 +63,25 @@ test("an unknown path inside the app says so", async ({ page }) => {
   await signInAs(page, "viewer");
   await page.goto("/nowhere");
   await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+});
+
+test("a saved name and email switch stay after leaving Your profile, and the sidebar shows the new name", async ({ page, isMobile }) => {
+  test.skip(isMobile, "sidebar is desktop only");
+  setCompanyName("Acme Labs");
+  await signInAs(page, "sales", "Marco Neri");
+  await page.goto("/settings/profile/profile");
+  const sidebar = page.getByRole("complementary", { name: "Main" });
+
+  await page.getByLabel("Name", { exact: true }).fill("Marco Rossi");
+  await page.getByLabel("Name", { exact: true }).press("Enter");
+  await expect(sidebar.getByText("Marco Rossi")).toBeVisible();
+  const notifySaved = page.waitForResponse((response) => response.url().endsWith("/api/me/notify-email") && response.ok());
+  await page.getByRole("checkbox", { name: "Email me about my work" }).click();
+  await notifySaved;
+
+  await page.getByRole("link", { name: "Passkeys", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings\/profile\/passkeys$/);
+  await page.getByRole("link", { name: "Profile", exact: true }).click();
+  await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Marco Rossi");
+  await expect(page.getByRole("checkbox", { name: "Email me about my work" })).not.toBeChecked();
 });

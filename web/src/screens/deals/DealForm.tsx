@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { CompanyPicker } from "../../components/CompanyPicker";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
@@ -36,9 +36,22 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  // Fill the form each time it opens, from the deal being edited or blank.
+  // Fill the form each time it opens, from the deal being edited or blank. Only on opening (or a different
+  // deal): the board behind the sheet reloads its stages and currency in the background, and refilling then
+  // wiped what the person had typed.
+  const filledFor = useRef<string | null>(null);
+  // The version the fields were filled from. Saving sends this one, not a newer deal that arrived while the
+  // sheet was open, so the server's version check still catches someone else's edit instead of overwriting it.
+  const filledVersion = useRef<number | null>(null);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      filledFor.current = null;
+      return;
+    }
+    const key = deal?.id ?? "new";
+    if (filledFor.current === key) return;
+    filledFor.current = key;
+    filledVersion.current = deal?.version ?? null;
     setName(deal?.name ?? "");
     setCurrency(deal?.currency ?? defaultCurrency);
     setAmount(deal ? toInputValue(deal.amount, deal.currency) : "");
@@ -49,6 +62,11 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
     setContact(deal?.primaryContact ?? null);
     setError("");
   }, [open, deal, defaultCurrency, initialStageId, stages]);
+  // Stages that arrive after the sheet opened still give it a starting stage, without touching typed fields.
+  useEffect(() => {
+    const firstStage = stages?.[0];
+    if (open && !stageId && firstStage) setStageId(initialStageId ?? firstStage.id);
+  }, [open, stageId, stages, initialStageId]);
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -76,7 +94,7 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
     };
     try {
       const result = deal
-        ? await api<{ deal: Deal }>("PATCH", `/api/deals/${deal.id}`, { ...fields, version: deal.version })
+        ? await api<{ deal: Deal }>("PATCH", `/api/deals/${deal.id}`, { ...fields, version: filledVersion.current ?? deal.version })
         : await api<{ deal: Deal }>("POST", "/api/deals", { ...fields, stageId: stageId || undefined });
       onSaved(result.deal);
     } catch (e) {

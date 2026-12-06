@@ -18,7 +18,7 @@ test("an Admin adds an outgoing webhook, sends a test event, sees the delivery a
   await page.getByRole("button", { name: "Not now" }).click();
   await page.setExtraHTTPHeaders({});
 
-  await page.goto("/settings/webhooks");
+  await page.goto("/settings/webhooks/outgoing");
   await page.getByRole("button", { name: "Add outgoing webhook" }).click();
   const add = page.getByRole("dialog", { name: "Add outgoing webhook" });
   await add.getByLabel("Address").fill("http://insecure.acme.example/x");
@@ -59,7 +59,7 @@ test("each person can turn notification email off", async ({ page }) => {
   await page.getByRole("button", { name: "Not now" }).click();
   await page.setExtraHTTPHeaders({});
 
-  await page.goto("/settings/profile");
+  await page.goto("/settings/profile/profile");
   const toggle = page.getByLabel("Email me about my work");
   await expect(toggle).toBeChecked();
   await toggle.click();

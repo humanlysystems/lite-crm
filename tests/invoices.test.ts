@@ -1,3 +1,4 @@
+import { latestTodayIso } from "../src/invoices/repo";
 import { describe, expect, it } from "vitest";
 import { app } from "../src/app";
 import { readImageInfo, imageProblem } from "../src/invoices/images";
@@ -197,7 +198,7 @@ describe("invoices", () => {
     const html = await preview.text();
     expect(html).not.toContain("<img src=x");
     expect(html).toContain("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;");
-    expect(html).toContain("Draft, not sent");
+    expect(html).toContain("Draft. Not sent yet.");
   });
 
   it("marks paid, then a credit note with its own series voids the invoice", async () => {
@@ -207,7 +208,13 @@ describe("invoices", () => {
     const inv = await newInvoice(env, cookie, dealId);
     const sentInv = (await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${inv.id}/send`, { version: inv.version })).body.invoice;
     expect((await json<Err>(env, cookie, "POST", `/api/invoices/${inv.id}/paid`, { paidOn: "2999-01-01" })).body.error.code).toBe("future_date");
-    const paid = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${inv.id}/paid`, { paidOn: new Date().toISOString().slice(0, 10), note: "Wire received" });
+    // Today somewhere ahead of UTC (UTC+14 tomorrow while UTC is still today) is not "the future": a person past
+    // midnight there picks their own today. A day beyond that is.
+    const latest = latestTodayIso();
+    const beyond = new Date(`${latest}T00:00:00Z`);
+    beyond.setUTCDate(beyond.getUTCDate() + 1);
+    expect((await json<Err>(env, cookie, "POST", `/api/invoices/${inv.id}/paid`, { paidOn: beyond.toISOString().slice(0, 10) })).body.error.code).toBe("future_date");
+    const paid = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${inv.id}/paid`, { paidOn: latest, note: "Wire received" });
     expect(paid.body.invoice.status).toBe("paid");
 
     const credit = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${inv.id}/credit-note`);

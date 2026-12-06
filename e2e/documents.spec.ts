@@ -28,24 +28,43 @@ async function signThroughLink(page: Page, documentTitle: string, email: string,
   // Each signer is a different visitor; one shared address would trip the signing rate limit across runs.
   await page.setExtraHTTPHeaders(freshIpHeader());
   await page.goto(`/s/${token}`);
-  await expect(page.getByText(documentTitle)).toBeVisible();
+  // Opening the link sends the first code by itself (the page posts it and comes back with ?m=sent).
+  await page.waitForURL(/\?m=sent$/);
+  await expect(page.getByRole("heading", { name: documentTitle, level: 1 })).toBeVisible();
+  await expect(page.getByText(/asked you to review and sign this\. We sent a 6-digit code to/)).toBeVisible();
   // No document before the code.
-  await expect(page.getByRole("button", { name: "Sign" })).toHaveCount(0);
-  await page.getByRole("button", { name: "Email me a code" }).click();
-  await expect(page.getByRole("status")).toHaveText(/We emailed you a code/);
+  await expect(page.getByRole("button", { name: "Sign", exact: true })).toHaveCount(0);
   sql(`UPDATE signer_codes SET code_hash = '${sha256(`${row!.id}:246810`)}' WHERE recipient_id = '${row!.id}'`);
-  await page.getByLabel("Code").fill("246810");
-  await page.getByRole("button", { name: "Open the document" }).click();
-  await expect(page.getByText(/Document SHA-256/)).toBeVisible();
-  await page.getByLabel("Your full name").fill(typedName);
-  await page.getByLabel(/I agree to sign this document electronically/).check();
-  await page.getByRole("button", { name: "Sign", exact: true }).click();
-  await expect(page.getByText(/signed this document|signed by everyone/)).toBeVisible();
+  // One character per box: typing moves along the six boxes (a paste spreads across them the same way).
+  await page.getByLabel("Digit 1").pressSequentially("246810");
+  await expect(page.getByLabel("Digit 6")).toHaveValue("0");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("heading", { name: /^Sign as / })).toBeVisible();
+  const sign = page.getByRole("button", { name: "Sign", exact: true });
+  await expect(sign).toBeDisabled();
+  await page.getByLabel("Type your full name").fill(typedName);
+  await page.getByLabel(/I agree to sign electronically/).check();
+  await sign.click();
+  // The paper stays beside the Signed panel, as in the mock.
+  await expect(page.getByRole("heading", { name: "Signed", level: 3 })).toBeVisible();
+  await expect(page.getByText(`Thank you, ${typedName}.`, { exact: false })).toBeVisible();
+}
+
+/** Adds one card to the draft's route through the "Add person" sheet. */
+async function addPerson(page: Page, role: "Approve" | "Sign" | "Copy", person: { id?: string; name?: string; email?: string }) {
+  await page.getByRole("button", { name: "Add person" }).click();
+  const sheet = page.getByRole("dialog", { name: "Add person" });
+  await sheet.getByLabel("Role").selectOption({ label: role });
+  if (person.id) await sheet.getByLabel("Person").selectOption(person.id);
+  if (person.name) await sheet.getByLabel("Name").fill(person.name);
+  if (person.email) await sheet.getByLabel("Email").fill(person.email);
+  await sheet.getByRole("button", { name: "Add" }).click();
+  await expect(sheet).toHaveCount(0);
 }
 
 test.beforeEach(() => setCompanyName("Acme Labs"));
 
-test("an NDA goes from a deal through approval and two signatures to a verified signed PDF", async ({ page, context }) => {
+test("an NDA goes from a deal through approval and two signatures to a verified signed PDF", async ({ page, context, isMobile }) => {
   test.slow();
   // A Manager: they both edit templates and send documents (Sales send documents but don't edit templates).
   const sender = seedUser("manager", "Sol Sender");
@@ -75,35 +94,51 @@ test("an NDA goes from a deal through approval and two signatures to a verified 
   await sheet.getByRole("button", { name: "Create deal" }).click();
   await expect(page.getByRole("heading", { name: dealName, level: 1 })).toBeVisible();
   await page.getByRole("button", { name: "Send document" }).click();
-  await page.getByRole("dialog", { name: "Send a document" }).getByRole("button", { name: new RegExp(templateName) }).click();
-  await expect(page.getByRole("form", { name: "Edit document" })).toBeVisible();
+  const picker = page.getByRole("dialog", { name: "Send a document" });
+  // The radio sits inside its list row, which takes the click, as a person picks it.
+  await picker.locator("label", { hasText: templateName }).click();
+  await expect(picker.getByRole("radio", { name: new RegExp(templateName) })).toBeChecked();
+  await picker.getByRole("button", { name: "Create draft" }).click();
+  // The Send document page: a draft, previewed, with one primary action.
+  // A direct child: the toolbar's Saving… / Saved indicator holds a .status of its own.
+  const status = page.locator(".toolbar > .status");
+  await expect(status).toHaveText("Draft");
+  const sendForSigning = page.getByRole("button", { name: "Send for signing" });
 
   const title = `${templateName} for ${dealName}`;
-  const editor = page.getByRole("form", { name: "Edit document" });
-  // The deal has no company: the client field is left for the sender, and Send is blocked until it's filled.
-  await expect(page.getByText(/Fill in before sending: \{\{client\.company\}\}/)).toBeVisible();
-  await editor.getByLabel("Text", { exact: true }).fill("## Mutual NDA\n\nBetween Acme Labs and Initech.");
-  await editor.getByRole("button", { name: "Add approver" }).click();
-  await editor.getByLabel("Row 1 approver").selectOption(approver.id);
-  await editor.getByRole("button", { name: "Add signer" }).click();
-  await editor.getByLabel("Row 2 name").fill("Peter Gibbons");
-  await editor.getByLabel("Row 2 email").fill("peter@initech.example");
-  await editor.getByRole("button", { name: "Add signer" }).click();
-  await editor.getByLabel("Row 3 person").selectOption(director.id);
-  await editor.getByRole("button", { name: "Save draft" }).click();
-  await expect(page.getByText(/Fill in before sending/)).toHaveCount(0);
-  await page.getByRole("button", { name: "Send", exact: true }).click();
-  await page.getByRole("dialog", { name: "Send for signing?" }).getByRole("button", { name: "Send" }).click();
-  await expect(page.locator(".invoice-head .status")).toHaveText("Out for signing");
+  // The deal has no company: the preview marks the field, and Send is blocked until it's filled.
+  await expect(page.getByRole("article", { name: "Document" }).locator("mark.f.missing")).toHaveText("{{client.company}}");
+  await expect(page.getByText(/\{\{client\.company\}\} is empty on this deal/)).toBeVisible();
+  await expect(sendForSigning).toBeDisabled();
+  // The mock hides Edit on phones (preview only), so the text is fixed at desktop width.
+  const phoneViewport = page.viewportSize();
+  if (isMobile) await page.setViewportSize({ width: 1280, height: 900 });
+  await page.getByRole("group", { name: "Mode" }).getByRole("button", { name: "Edit" }).click();
+  await page.getByLabel("Document text").fill("## Mutual NDA\n\nBetween Acme Labs and Initech.");
+  await page.getByRole("group", { name: "Mode" }).getByRole("button", { name: "Preview" }).click();
+  if (isMobile && phoneViewport) await page.setViewportSize(phoneViewport);
+  await expect(page.getByText(/is empty on this deal/)).toHaveCount(0);
+
+  await addPerson(page, "Approve", { id: approver.id });
+  await addPerson(page, "Sign", { name: "Peter Gibbons", email: "peter@initech.example" });
+  await addPerson(page, "Sign", { id: director.id });
+  await expect(page.getByLabel("Route").getByRole("listitem")).toHaveCount(3);
+  await sendForSigning.click();
+  const sendSheet = page.getByRole("dialog", { name: "Send for signing?" });
+  await expect(sendSheet.getByText(/It goes first to Lee Legal\./)).toBeVisible();
+  await sendSheet.getByRole("button", { name: "Send" }).click();
+  await expect(status).toHaveText("Waiting for approval");
   const documentUrl = page.url();
 
   // The approver approves in the app, from Approvals.
   await signInAs(page, approver.id);
   await page.goto("/approvals");
-  await page.getByLabel("Documents waiting for you").getByText(title).click();
-  await page.getByRole("button", { name: "Approve" }).click();
+  await page.getByRole("table", { name: "Approvals" }).getByText(`Document: ${title}`).click();
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
   await page.getByRole("dialog", { name: "Approve this document?" }).getByRole("button", { name: "Approve" }).click();
-  await expect(page.getByLabel("Route").getByText("Approved")).toBeVisible();
+  // The card ticks; when it was approved sits in its tooltip, as the mock shows no times on the cards.
+  await expect(page.getByLabel("Route").locator("li.ok[title^=\"Approved\"]")).toBeVisible();
+  await expect(page.locator(".toolbar > .status")).toHaveText("Signing");
 
   // The client signs, then our director countersigns, each through their own link and code.
   const visitor = await context.browser()!.newContext({ baseURL: new URL(page.url()).origin });
@@ -114,17 +149,52 @@ test("an NDA goes from a deal through approval and two signatures to a verified 
 
   // Completed, with a signed PDF whose hash /verify recognises.
   await page.goto(documentUrl);
-  await expect(page.locator(".invoice-head .status")).toHaveText("Signed");
+  await expect(page.locator(".toolbar > .status")).toHaveText("Completed");
   await expect.poll(async () => {
     await page.reload();
     // count() does not wait, so wait for the page to load the document before looking for the hash.
-    await expect(page.locator(".invoice-head .status")).toHaveText("Signed");
-    return page.getByText(/Signed PDF SHA-256/).count();
+    await expect(page.locator(".toolbar > .status")).toHaveText("Completed");
+    return page.locator('[data-hash="final"]').count();
   }, { timeout: 45_000 }).toBe(1);
-  const finalHash = (await page.locator(".hash-line code").last().textContent())!;
+  await expect(page.getByRole("link", { name: "Download signed PDF" })).toBeVisible();
+  await expect(page.getByRole("article", { name: "Document" }).getByText("Certificate of completion is attached as the last page.", { exact: false })).toBeVisible();
+  const finalHash = (await page.locator('[data-hash="final"]').textContent())!;
   await signerPage.goto("/verify");
   await signerPage.getByLabel("SHA-256").fill(finalHash);
   await signerPage.getByRole("button", { name: "Check" }).click();
   await expect(signerPage.getByText(/Matched\./)).toBeVisible();
   await visitor.close();
+});
+
+test("a draft whose save fails isn't sent, and only template editors change the seal on a copy", async ({ page }) => {
+  const sender = seedUser("sales", "Sal Sales");
+  const director = seedUser("admin", "Dana Director");
+  const leadId = `lead-${tag()}${tag()}`;
+  const docId = `doc-${tag()}${tag()}`;
+  const now = new Date().toISOString();
+  const route = JSON.stringify([{ role: "sign", step: 1, userId: director.id, email: director.email, name: "Dana Director" }]);
+  sql(`INSERT INTO leads (id, name, owner_id, created_at, updated_at) VALUES ('${leadId}', 'Lou Lead', '${sender.id}', '${now}', '${now}')`);
+  sql(
+    `INSERT INTO documents (id, subject_type, subject_id, title, type_label, status, body_markdown, route_draft, options, created_at, updated_at, created_by, updated_by)
+     VALUES ('${docId}', 'lead', '${leadId}', 'Plain NDA', 'NDA', 'draft', 'Plain text.', '${route}', '{"remindEveryDays":3,"needsSeal":true,"onComplete":{}}', '${now}', '${now}', '${sender.id}', '${sender.id}')`,
+  );
+
+  await signInAs(page, sender.id);
+  await page.goto(`/documents/${docId}`);
+  await expect(page.locator(".toolbar > .status")).toHaveText("Draft");
+  // Sales send documents but the seal is the template's rule: shown, not changeable.
+  await expect(page.getByLabel(/Apply company seal when Dana Director signs/)).toBeChecked();
+  await expect(page.getByLabel(/Apply company seal when Dana Director signs/)).toBeDisabled();
+
+  // The save before Send fails: Send stops there and says why, instead of sending the older saved copy.
+  await page.route(`**/api/documents/${docId}`, (route) =>
+    route.request().method() === "PUT"
+      ? route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: { code: "stale", message: "This document changed since you opened it. Reload and try again." } }) })
+      : route.fallback(),
+  );
+  await page.getByLabel("Title").fill("Plain NDA, changed");
+  await page.getByRole("button", { name: "Send for signing" }).click();
+  await expect(page.getByText("This document changed since you opened it. Reload and try again.")).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Send for signing?" })).toHaveCount(0);
+  expect(query<{ status: string; title: string }>(`SELECT status, title FROM documents WHERE id = '${docId}'`)[0]).toEqual({ status: "draft", title: "Plain NDA" });
 });

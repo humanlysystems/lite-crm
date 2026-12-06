@@ -1,8 +1,9 @@
 import { notFound } from "../crm/common";
+import { scopeFilter } from "../crm/visibility";
 import { getBusinessProfile } from "../invoices/billing-settings";
 import { formatAmount } from "../invoices/render";
 import { getTimeZone } from "../settings-repo";
-import type { RouteRole, RouteStatus } from "../routing/engine";
+import { type RouteRole, type RouteStatus, openRows } from "../routing/engine";
 import type { MergeValues } from "./merge";
 import { remainingPlaceholders } from "./merge";
 
@@ -102,6 +103,39 @@ export async function loadDocRoute(db: D1Database, documentId: string): Promise<
     .bind(documentId, documentId)
     .all<DocRouteRow>();
   return results;
+}
+
+/**
+ * A route row without the drawn signature (a data URL of up to hundreds of KB) and the signer's link hash.
+ * Lists, status lines and the signer's pages only need who, what and when; only the final PDF needs the image.
+ */
+export type DocRouteSummaryRow = Omit<DocRouteRow, "signature_image" | "token_hash">;
+
+const ROUTE_SUMMARY_COLUMNS = "r.id, r.step, r.role, r.user_id, r.email, r.name, r.status, r.acted_by, r.note, r.acted_at, r.typed_name, r.created_at";
+
+/** loadDocRoute's live rows, light: see DocRouteSummaryRow. */
+export async function loadDocRouteSummary(db: D1Database, documentId: string): Promise<DocRouteSummaryRow[]> {
+  return (await loadDocRouteSummaries(db, [documentId])).get(documentId) ?? [];
+}
+
+/**
+ * The live route of many documents in one query, keyed by document id (every id is in the map, empty when it has
+ * no rows). The ids go in as one JSON array, so a long list never runs into D1's limit on bound parameters.
+ */
+export async function loadDocRouteSummaries(db: D1Database, documentIds: readonly string[]): Promise<Map<string, DocRouteSummaryRow[]>> {
+  const byDocument = new Map<string, DocRouteSummaryRow[]>(documentIds.map((id) => [id, []]));
+  if (documentIds.length === 0) return byDocument;
+  const { results } = await db
+    .prepare(
+      `SELECT r.subject_id, ${ROUTE_SUMMARY_COLUMNS}
+         FROM route_recipients r JOIN documents d ON d.id = r.subject_id
+        WHERE r.subject_type = 'document' AND r.subject_id IN (SELECT value FROM json_each(?)) AND r.created_at >= COALESCE(d.sent_at, '')
+        ORDER BY r.subject_id, r.step, r.created_at, r.id`,
+    )
+    .bind(JSON.stringify(documentIds))
+    .all<DocRouteSummaryRow & { subject_id: string }>();
+  for (const { subject_id, ...row } of results) byDocument.get(subject_id)?.push(row);
+  return byDocument;
 }
 
 export interface SubjectInfo {
@@ -217,18 +251,33 @@ export function parseRouteDraft(raw: string): RouteDraftRow[] {
   return JSON.parse(raw || "[]") as RouteDraftRow[];
 }
 
-/** The document as the app API shows it. */
-export function documentJson(row: DocumentRow, extra: { subjectName?: string; senderName?: string | null } = {}) {
+/**
+ * Where a live document is: an approve row is open ("Waiting for approval") or a sign row is ("Signing").
+ * Null for anything not out for signing. The status column alone can't tell the two apart.
+ */
+export type DocumentPhase = "approval" | "signing" | null;
+
+export function documentPhase(status: DocumentStatus, route: readonly DocRouteSummaryRow[]): DocumentPhase {
+  if (status !== "sent" && status !== "partially_signed") return null;
+  return openRows(route).some((r) => r.role === "approve") ? "approval" : "signing";
+}
+
+/**
+ * The document as the app API shows it. `missing` defaults to every {{…}} in the text; the detail endpoint
+ * passes the narrower list the record can't fill (a draft keeps its fields until Send fills them).
+ */
+export function documentJson(row: DocumentRow, extra: { subjectName?: string; senderName?: string | null; phase?: DocumentPhase; missing?: string[] } = {}) {
   return {
     id: row.id,
     title: row.title,
     typeLabel: row.type_label,
     status: row.status,
+    phase: extra.phase ?? null,
     subject: { type: row.subject_type, id: row.subject_id, name: extra.subjectName ?? null },
     body: row.body_markdown,
     route: parseRouteDraft(row.route_draft),
     options: parseOptions(row.options),
-    missing: row.status === "draft" ? remainingPlaceholders(row.body_markdown) : [],
+    missing: row.status === "draft" ? (extra.missing ?? remainingPlaceholders(row.body_markdown)) : [],
     originalSha256: row.original_sha256,
     finalSha256: row.final_sha256,
     hasPdf: row.final_key !== null || row.original_key !== null,
@@ -246,4 +295,35 @@ export function documentJson(row: DocumentRow, extra: { subjectName?: string; se
 export async function documentOffersInvoice(db: D1Database, dealId: string): Promise<boolean> {
   const { results } = await db.prepare("SELECT options FROM documents WHERE subject_type = 'deal' AND subject_id = ? AND status = 'completed'").bind(dealId).all<{ options: string }>();
   return results.some((r) => parseOptions(r.options).onComplete.offerInvoice === true);
+}
+
+/**
+ * Signers' job titles for the paper's signature block (mock sigBlock: "Halima Rahman, Head of Risk"), keyed by
+ * lowercase email. From the contact with that email, else a lead's. People who use the CRM have no job title,
+ * so our own signers print their name alone.
+ *
+ * `viewerOwnerScope` is the reader's ownerScope (src/crm/visibility.ts), or null for no limit. The route's emails
+ * are typed by the person editing the draft, so without it a limited Sales rep could add another rep's contact
+ * as a signer and read that hidden contact's title. Leads and contacts outside the scope give no title. Pages
+ * for outside signers pass null: the route there was set by the sender, not by the person reading it.
+ */
+export async function signerJobTitles(db: D1Database, emails: readonly string[], viewerOwnerScope: string | null = null): Promise<Map<string, string>> {
+  const wanted = [...new Set(emails.map((email) => email.trim().toLowerCase()).filter(Boolean))];
+  const titles = new Map<string, string>();
+  if (wanted.length === 0) return titles;
+  const marks = wanted.map(() => "?").join(", ");
+  const scope = scopeFilter(viewerOwnerScope, "owner_id");
+  const [leads, contacts] = await Promise.all([
+    db
+      .prepare(`SELECT email, title FROM leads WHERE email IN (${marks}) AND title != ''${scope.sql} ORDER BY created_at`)
+      .bind(...wanted, ...scope.binds)
+      .all<{ email: string; title: string }>(),
+    db
+      .prepare(`SELECT email, title FROM contacts WHERE email IN (${marks}) AND title != ''${scope.sql}`)
+      .bind(...wanted, ...scope.binds)
+      .all<{ email: string; title: string }>(),
+  ]);
+  // Contacts last, so a contact's title wins over a lead's with the same email.
+  for (const row of [...leads.results, ...contacts.results]) titles.set(row.email, row.title);
+  return titles;
 }

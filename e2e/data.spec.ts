@@ -39,7 +39,7 @@ test("an Admin checks a Pipedrive file, imports it, exports leads and finds both
   ].join("\r\n");
 
   await signIn(page, admin.id);
-  await page.goto("/settings/data");
+  await page.goto("/settings/data/import");
   await page.getByLabel("CSV file").setInputFiles({ name: "pipedrive-leads.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
 
   const check = page.getByLabel("Import check");
@@ -51,6 +51,9 @@ test("an Admin checks a Pipedrive file, imports it, exports leads and finds both
   await check.getByRole("button", { name: "Import 2 leads" }).click();
   await expect(page.getByRole("status")).toContainText("Imported 2 leads.");
 
+  // Export is the page's other tab, with its own URL.
+  await page.getByRole("link", { name: "Export", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings\/data\/export$/);
   const downloadPromise = page.waitForEvent("download");
   await page.getByRole("link", { name: "Download leads" }).click();
   const download = await downloadPromise;
@@ -59,13 +62,15 @@ test("an Admin checks a Pipedrive file, imports it, exports leads and finds both
   expect(exported).toContain(`Grace ${tag}`);
   expect(exported).toContain(`Linus ${tag}`);
 
+  // The old audit URL lands on Security › Audit log.
   await page.goto("/settings/audit");
+  await expect(page).toHaveURL(/\/settings\/security\/audit$/);
   const entries = page.getByLabel("Audit entries");
   await expect(entries).toContainText("Import completed");
   await expect(entries).toContainText("Export downloaded");
 });
 
-test("Reports shows the summary and switches period", async ({ page }) => {
+test("Reports shows the summary and switches period", async ({ page, isMobile }) => {
   const manager = seedUser("manager", "Max Manager");
   await signIn(page, manager.id);
   await page.goto("/reports");
@@ -73,8 +78,10 @@ test("Reports shows the summary and switches period", async ({ page }) => {
   const summary = page.getByLabel("Summary");
   await expect(summary).toContainText("Win rate");
   await expect(summary).toContainText("Cost per won deal");
-  await page.getByRole("button", { name: "All time" }).click();
-  await expect(page.getByRole("button", { name: "All time" })).toHaveAttribute("aria-pressed", "true");
+  // Phones show the two middle periods only, as the mock's phone toolbars drop secondary filters.
+  const period = isMobile ? "12 months" : "All time";
+  await page.getByRole("button", { name: period }).click();
+  await expect(page.getByRole("button", { name: period })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByLabel("Open pipeline")).toBeVisible();
 });
 
@@ -90,8 +97,8 @@ test("with own records on, a Sales rep sees only their leads and ticks off their
   );
 
   await signIn(page, admin.id);
-  await page.goto("/settings/general");
-  const toggle = page.getByLabel("Sales see only their own records");
+  await page.goto("/settings/general/visibility");
+  const toggle = page.getByLabel("Sales see only records they own");
   await toggle.click();
   await expect(toggle).toBeChecked();
 

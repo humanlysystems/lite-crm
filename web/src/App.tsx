@@ -105,7 +105,10 @@ export function App() {
   return (
     <Shell
       me={session.me}
-      onCompanySaved={(name) => setSession({ state: "signed_in", me: { ...session.me, company: { name } } })}
+      // Only the company changes, on whatever `me` holds by then: a save that lands late must not bring back
+      // profile values saved since.
+      onCompanySaved={(name) => setSession((current) => (current.state === "signed_in" ? { ...current, me: { ...current.me, company: { name } } } : current))}
+      onMeChanged={(change) => setSession((current) => (current.state === "signed_in" ? { ...current, me: change(current.me) } : current))}
     />
   );
 }

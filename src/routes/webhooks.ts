@@ -157,7 +157,7 @@ export const webhookRoutes = new Hono<AppEnv>()
   .post("/:id/test", async (c) => {
     const hook = await loadWebhook(c.env.DB, c.req.param("id"));
     if (hook.active !== 1) throw new AppError(409, "inactive", "Turn this webhook on before sending a test.");
-    await emitEvent(c.env, "webhook.test", { message: "A test event from Settings." }, hook.id);
+    await emitEvent(c.env, "webhook.test", { message: "A test event from Settings." }, { onlyWebhookId: hook.id });
     return c.json({ ok: true }, 202);
   })
 

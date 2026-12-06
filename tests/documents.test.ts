@@ -101,7 +101,8 @@ async function signAs(s: Session, token: string, email: string, typedName: strin
   const verified = await form(s.env, `/s/${token}/verify`, { code: codeIn(mailTo(s, email).at(-1)) });
   expect(verified.location).toBe(`/s/${token}`);
   const signed = await form(s.env, `/s/${token}/sign`, { typedName, consent: "1", signatureImage: "" }, verified.cookie);
-  expect(signed.location).toBe(`/s/${token}`);
+  // Signing answers with the paper beside the Signed panel, not a redirect (the session ends with the act).
+  expect(signed.status).toBe(200);
   return verified.cookie;
 }
 
@@ -120,7 +121,8 @@ describe("document templates", () => {
     // An editor working from version 1 is stopped.
     expect((await json<Err>(s.env, s.cookie, "PUT", `/api/doc-templates/${t.id}`, { version: 1, name: "NDA", body: "Stale." })).status).toBe(409);
     const second = await newDoc(s, s.cookie, t.id, dealId);
-    expect(first.body).toMatch(/^Version one for Globex /);
+    // A draft keeps the template's fields as written; Send fills them.
+    expect(first.body).toBe("Version one for {{client.company}}.");
     expect(second.body).toBe("Version two.");
     const rows = await s.env.DB.prepare("SELECT v.version FROM documents d JOIN doc_template_versions v ON v.id = d.template_version_id WHERE d.id IN (?, ?) ORDER BY d.created_at").bind(first.id, second.id).all<{ version: number }>();
     expect(rows.results.map((r) => r.version)).toEqual([1, 2]);
@@ -151,18 +153,23 @@ describe("document templates", () => {
 });
 
 describe("drafts and merge fields", () => {
-  it("fills fields from the record, lists what's left, and blocks Send until it's filled", async () => {
+  it("previews fields filled from the record, lists what's left, blocks Send until it's filled, and fills at Send", async () => {
     const s = await sessionAs("sales");
     const { dealId, tag } = await openDeal(s.env, s.user.id);
     const t = await template(s, `${NDA} Pilot {{poc.start}}.`);
-    let doc = await newDoc(s, s.cookie, t.id, dealId);
-    expect(doc.body).toContain(`Globex ${tag}`);
-    expect(doc.body).toContain("Hank Scorpio");
+    const created = await json<DocResponse & { bodyHtml: string }>(s.env, s.cookie, "POST", "/api/documents", { templateId: t.id, subjectType: "deal", subjectId: dealId });
+    let doc = created.body.document;
+    // The draft keeps the fields; the preview shows each value highlighted, and the unfillable ones in red.
+    expect(doc.body).toContain("{{client.company}}");
+    expect(created.body.bodyHtml).toContain(`<mark class="f">Globex ${tag}</mark>`);
+    expect(created.body.bodyHtml).toContain('<mark class="f">Hank Scorpio</mark>');
     // The company address has a newline: merged values are flattened to one line.
-    expect(doc.body).toContain("(1 Main St Springfield)");
+    expect(created.body.bodyHtml).toContain('<mark class="f">1 Main St Springfield</mark>');
+    expect(created.body.bodyHtml).toContain('<mark class="f missing">{{poc.start}}</mark>');
     expect(doc.missing).toEqual(["company.legal_name", "poc.start"]);
     const preview = await (await app.request(`/api/documents/${doc.id}/preview`, { headers: { Cookie: s.cookie } }, s.env)).text();
     expect(preview).toContain("<mark>{{poc.start}}</mark>");
+    expect(preview).toContain(`Globex ${tag}`);
 
     doc = await saveDraft(s, s.cookie, doc, { route: [{ role: "sign", step: 1, userId: null, email: "hank@globex.example", name: "Hank" }] });
     const blocked = await json<Err>(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version });
@@ -170,7 +177,75 @@ describe("drafts and merge fields", () => {
     expect(blocked.body.error.code).toBe("missing_fields");
     doc = await saveDraft(s, s.cookie, doc, { body: doc.body.replace("{{company.legal_name}}", "Acme Labs Ltd").replace("{{poc.start}}", "1 March") });
     expect(doc.missing).toEqual([]);
-    expect((await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).status).toBe(200);
+    const sent = await json<DocResponse>(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version });
+    expect(sent.status).toBe(200);
+    // Send froze the filled text: no fields left, the record's values in place.
+    expect(sent.body.document.body).toContain(`Globex ${tag} (1 Main St Springfield). Contact: Hank Scorpio.`);
+    expect(sent.body.document.body).not.toContain("{{");
+  });
+
+  it("a value can't inject markup into the preview", async () => {
+    const s = await sessionAs("sales");
+    const { dealId } = await openDeal(s.env, s.user.id);
+    await s.env.DB.prepare("UPDATE deals SET name = ? WHERE id = ?").bind("<img src=x onerror=alert(1)> **bold**", dealId).run();
+    const t = await template(s, "## Deal\n\n{{deal.name}} 0");
+    const created = await json<{ bodyHtml: string }>(s.env, s.cookie, "POST", "/api/documents", { templateId: t.id, subjectType: "deal", subjectId: dealId });
+    expect(created.body.bodyHtml).toContain('<mark class="f">&lt;img src=x onerror=alert(1)&gt; **bold**</mark>');
+    expect(created.body.bodyHtml).not.toContain("<img");
+    // The body's own headings step down under the paper's title.
+    expect(created.body.bodyHtml).toMatch(/^<h2>.+<\/h2><h3>Deal<\/h3>/);
+  });
+
+  it("a draft keeps its own seal, reminder and completion choices, and can start again from another template", async () => {
+    const s = await sessionAs("sales");
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const first = await template(s, "First.", { options: { remindEveryDays: 3, needsSeal: true, onComplete: {} } });
+    const second = await template(s, "Second {{deal.name}}.", { defaultRoute: [{ role: "sign", step: 1, who: "primary_contact" }] });
+    let doc = await newDoc(s, s.cookie, first.id, dealId);
+    const options = { remindEveryDays: 0, needsSeal: false, onComplete: { stageId: "stage-negotiation", createTask: true, offerInvoice: true } };
+    const saved = await json<DocResponse & { document: { options: unknown } }>(s.env, s.cookie, "PUT", `/api/documents/${doc.id}`, { version: doc.version, title: "SOW", body: doc.body, route: doc.route, options });
+    expect(saved.status).toBe(200);
+    // Sales sets reminders and completion, but the seal is the template's rule: only Admins and Managers change it.
+    expect(saved.body.document.options).toEqual({ ...options, needsSeal: true });
+    doc = saved.body.document;
+    const manager = await person(s, "manager");
+    const byManager = await json<DocResponse & { document: { options: unknown } }>(s.env, manager.cookie, "PUT", `/api/documents/${doc.id}`, { version: doc.version, title: "SOW", body: doc.body, route: doc.route, options });
+    expect(byManager.body.document.options).toEqual(options);
+    doc = byManager.body.document;
+    // ...and Sales saving again keeps the Manager's choice rather than putting it back.
+    const again = await json<DocResponse & { document: { options: unknown } }>(s.env, s.cookie, "PUT", `/api/documents/${doc.id}`, { version: doc.version, title: "SOW", body: doc.body, route: doc.route, options: { ...options, needsSeal: true } });
+    expect(again.body.document.options).toEqual(options);
+    doc = again.body.document;
+    // A stage that doesn't exist is refused.
+    const badStage = await json<Err>(s.env, s.cookie, "PUT", `/api/documents/${doc.id}`, { version: doc.version, title: "SOW", body: doc.body, route: doc.route, options: { ...options, onComplete: { stageId: "nope" } } });
+    expect(badStage.body.error.code).toBe("bad_stage");
+
+    // Switching template replaces the text, route and options, keeps the id, and is guarded by version.
+    expect((await json<Err>(s.env, s.cookie, "POST", `/api/documents/${doc.id}/template`, { version: doc.version - 1, templateId: second.id })).status).toBe(409);
+    const switched = await json<DocResponse & { templateId: string; document: { options: { needsSeal: boolean } } }>(s.env, s.cookie, "POST", `/api/documents/${doc.id}/template`, {
+      version: doc.version,
+      templateId: second.id,
+    });
+    expect(switched.status).toBe(200);
+    expect(switched.body.document.id).toBe(doc.id);
+    expect(switched.body.templateId).toBe(second.id);
+    expect(switched.body.document.body).toBe("Second {{deal.name}}.");
+    expect(switched.body.document.route).toMatchObject([{ role: "sign", step: 1, userId: null, name: "Hank Scorpio" }]);
+    const audit = await s.env.DB.prepare("SELECT 1 FROM audit_log WHERE action = 'document.template_changed' AND object_id = ?").bind(doc.id).first();
+    expect(audit).not.toBeNull();
+    // Sales switching template keeps the seal choice the Manager made on this copy, not the template's...
+    expect(switched.body.document.options.needsSeal).toBe(false);
+    const back = await json<DocResponse & { document: { options: { needsSeal: boolean; remindEveryDays: number } } }>(s.env, s.cookie, "POST", `/api/documents/${doc.id}/template`, {
+      version: switched.body.document.version,
+      templateId: first.id,
+    });
+    expect(back.body.document.options).toMatchObject({ needsSeal: false, remindEveryDays: 3 });
+    // ...while a Manager switching takes the template's seal rule.
+    const byManagerSwitch = await json<DocResponse & { document: { options: { needsSeal: boolean } } }>(s.env, manager.cookie, "POST", `/api/documents/${doc.id}/template`, {
+      version: back.body.document.version,
+      templateId: first.id,
+    });
+    expect(byManagerSwitch.body.document.options.needsSeal).toBe(true);
   });
 
   it("needs a signer with an email, and named approvers must be able to approve", async () => {
@@ -222,10 +297,20 @@ describe("the route and the signer", () => {
     // A seal image in R2, so the countersigner's signature carries it.
     await s.env.FILES.put("business/seal-test.png", new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
     await s.env.DB.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('business_profile', ?, ?)").bind(JSON.stringify({ legalName: "Acme Labs Ltd", sealKey: "business/seal-test.png" }), now()).run();
-    const { approver, director, docId } = await sentNda(s);
+    const { approver, director, docId, dealId } = await sentNda(s);
+    // The deal page's one-line summary: who it waits for, and which step of how many.
+    const progressOnDeal = async () =>
+      (await json<{ documents: { id: string; progress: unknown }[] }>(s.env, s.cookie, "GET", `/api/documents?subjectType=deal&subjectId=${dealId}`)).body.documents.find(
+        (d) => d.id === docId,
+      )?.progress;
+    expect(await progressOnDeal()).toEqual({ waitingFor: ["Lee Legal"], step: 1, steps: 3 });
 
     let doc = (await json<DocResponse>(s.env, s.cookie, "GET", `/api/documents/${docId}`)).body;
     expect(doc.document.originalSha256).toMatch(/^[a-f0-9]{64}$/);
+    // An approve step is open: "Waiting for approval", here and in the record's list.
+    expect((doc.document as Doc & { phase: string }).phase).toBe("approval");
+    const list = await json<{ documents: { id: string; phase: string | null }[] }>(s.env, s.cookie, "GET", `/api/documents?subjectType=deal&subjectId=${(await loadDocument(s.env.DB, docId)).subject_id}`);
+    expect(list.body.documents.find((d) => d.id === docId)?.phase).toBe("approval");
     // Step 1 only: the approver is told; the client isn't yet.
     expect(mailTo(s, approver.email).some((m) => m.subject?.startsWith("Approve:"))).toBe(true);
     expect(mailTo(s, "hank@globex.example")).toHaveLength(0);
@@ -237,7 +322,11 @@ describe("the route and the signer", () => {
     // Step 2: the client gets their link. Opening it shows no document until the code is entered.
     const token = linkIn(mailTo(s, "hank@globex.example")[0]);
     const before = await page(s.env, `/s/${token}`);
-    expect(before).toContain("Email me a code");
+    // The code gate, with the address masked, and a form that asks for the first code on its own.
+    expect(before).toContain("asked you to review and sign this. We sent a 6-digit code to");
+    expect(before).toContain("h***@globex.example");
+    expect(before).toContain('id="auto-code"');
+    expect(before).toContain("Step 2 of 3");
     expect(before).not.toContain("Mutual NDA for");
     // A forwarded link with no code can't sign.
     const forwarded = await form(s.env, `/s/${token}/sign`, { typedName: "Mallory", consent: "1" });
@@ -246,13 +335,18 @@ describe("the route and the signer", () => {
     await signAs(s, token, "hank@globex.example", "Hank Scorpio");
     doc = (await json<DocResponse>(s.env, s.cookie, "GET", `/api/documents/${docId}`)).body;
     expect(doc.document.status).toBe("partially_signed");
-    expect(await page(s.env, `/s/${token}`)).toContain("signed this document");
+    expect(await progressOnDeal()).toEqual({ waitingFor: ["Dana Director"], step: 3, steps: 3 });
+    expect((doc.document as Doc & { phase: string }).phase).toBe("signing");
+    const afterSigning = await page(s.env, `/s/${token}`);
+    expect(afterSigning).toContain("<h1>Signed</h1>");
+    expect(afterSigning).toMatch(/Thank you, Hank Scorpio\. Next, Dana Director at .+ countersigns\./);
 
     // Step 3: our director signs through the same kind of link; the Copy recipient never acts.
     const directorToken = linkIn(mailTo(s, director.email).find((m) => m.subject?.startsWith("Please sign")));
     await signAs(s, directorToken, director.email, "Dana Director");
     doc = (await json<DocResponse>(s.env, s.cookie, "GET", `/api/documents/${docId}`)).body;
     expect(doc.document.status).toBe("completed");
+    expect(await progressOnDeal()).toBeNull();
     expect(s.jobs.map((j) => j.type)).toContain("document.complete");
 
     await runJobs(s.env, s.jobs);
@@ -268,8 +362,33 @@ describe("the route and the signer", () => {
       const finalMail = mailTo(s, to).find((m) => m.subject?.startsWith("Signed:"));
       expect(finalMail?.attachments?.[0]).toMatchObject({ type: "application/pdf" });
     }
-    const audit = await s.env.DB.prepare("SELECT 1 FROM audit_log WHERE action = 'document.seal_applied' AND object_id = ?").bind(docId).first();
-    expect(audit).not.toBeNull();
+    const audit = await s.env.DB.prepare("SELECT detail FROM audit_log WHERE object_type = 'document' AND action = 'document.seal_applied' AND object_id = ?").bind(docId).first<{ detail: string }>();
+    expect(JSON.parse(audit!.detail)).toEqual({ sealKey: "business/seal-test.png" });
+    // The paper in the app shows the applied seal, and the signers' typed names for the signature block.
+    const completed = await json<{ sealImage: string | null; tracker: { typedName: string; role: string }[] }>(s.env, s.cookie, "GET", `/api/documents/${docId}`);
+    expect(completed.body.sealImage).toMatch(/^data:image\/png;base64,/);
+    expect(completed.body.tracker.filter((r) => r.role === "sign").map((r) => r.typedName)).toEqual(["Hank Scorpio", "Dana Director"]);
+    // A new seal uploaded later doesn't change the paper of a copy already sealed.
+    await s.env.FILES.put("business/seal-new.png", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    await s.env.DB.prepare("UPDATE settings SET value = ? WHERE key = 'business_profile'").bind(JSON.stringify({ legalName: "Acme Labs Ltd", sealKey: "business/seal-new.png" })).run();
+    const sealNow = async () => (await json<{ sealImage: string | null }>(s.env, s.cookie, "GET", `/api/documents/${docId}`)).body.sealImage;
+    expect(await sealNow()).toBe(completed.body.sealImage);
+    // A copy sealed before the key was recorded: the seal uploaded last before it was applied, from the audit
+    // trail, never today's.
+    await s.env.DB.prepare("UPDATE audit_log SET detail = '{}' WHERE object_type = 'document' AND action = 'document.seal_applied' AND object_id = ?").bind(docId).run();
+    // No upload on record by then (the test put the seal in settings directly): no seal on the paper.
+    expect(await sealNow()).toBeNull();
+    const appliedAt = (await s.env.DB.prepare("SELECT at FROM audit_log WHERE object_type = 'document' AND action = 'document.seal_applied' AND object_id = ?").bind(docId).first<{ at: string }>())!.at;
+    const sealAudit = (action: string, at: string, detail: object) =>
+      s.env.DB.prepare("INSERT INTO audit_log (id, at, actor_id, action, object_type, object_id, detail) VALUES (?, ?, NULL, ?, 'settings', NULL, ?)")
+        .bind(crypto.randomUUID(), at, action, JSON.stringify(detail))
+        .run();
+    await sealAudit("billing.seal_uploaded", "2000-01-01T00:00:00.000Z", { key: "business/seal-test.png", type: "image/png" });
+    await sealAudit("billing.seal_uploaded", "9999-01-01T00:00:00.000Z", { key: "business/seal-new.png", type: "image/png" });
+    expect(await sealNow()).toBe(completed.body.sealImage);
+    // Removed before it was applied: no seal on the paper.
+    await sealAudit("billing.seal_removed", appliedAt, {});
+    expect(await sealNow()).toBeNull();
 
     // Both hashes verify; anything else doesn't.
     const verify = async (hash: string) => (await app.request("/verify", { method: "POST", headers: { Origin: ORIGIN, "Content-Type": "application/x-www-form-urlencoded" }, body: `hash=${hash}` }, s.env)).text();
@@ -294,9 +413,77 @@ describe("the route and the signer", () => {
     const kinds = results.map((r) => r.kind);
     for (const k of ["sent", "approved", "viewed", "code_sent", "code_verified", "signed", "completed"]) expect(kinds).toContain(k);
     const hank = results.filter((r) => r.email === "hank@globex.example" && r.kind !== "sent");
-    expect(hank.map((r) => r.kind)).toEqual(["viewed", "code_sent", "code_verified", "signed"]);
+    // "viewed" comes with the first right code, not the code request a script-running scanner could make.
+    expect(hank.map((r) => r.kind)).toEqual(["code_sent", "viewed", "code_verified", "signed"]);
     expect(hank.every((r) => r.ip === "local" && r.document_sha256.length === 64)).toBe(true);
     expect(hank.at(-1)!.typed_name).toBe("Hank Scorpio");
+  });
+
+  it("opening the link asks for a code once: not again while it's live, after a redirect, or once locked out", async () => {
+    const s = await sessionAs("sales");
+    htmlDependentBrowser(s);
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const t = await template(s, "## Terms\n\nOne signer.");
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    doc = await saveDraft(s, s.cookie, doc, { route: [{ role: "sign", step: 1, userId: null, email: "e@globex.example", name: "Eve Example" }] });
+    await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version });
+    await runJobs(s.env, s.jobs);
+    const link = linkIn(mailTo(s, "e@globex.example")[0]);
+    const recipient = (await s.env.DB.prepare("SELECT id FROM route_recipients WHERE email = 'e@globex.example' AND subject_id = ?").bind(doc.id).first<{ id: string }>())!;
+
+    // Opening the page only renders; no code is mailed until the page's form posts (scanners send nothing).
+    expect(await page(s.env, `/s/${link}`)).toContain('id="auto-code"');
+    expect(mailTo(s, "e@globex.example").filter((m) => m.subject?.startsWith("Your code"))).toHaveLength(0);
+    expect((await form(s.env, `/s/${link}/code`, {})).location).toBe(`/s/${link}?m=sent`);
+    // A scanner that runs the page's script gets this far too, so nothing counts as opened yet.
+    const kinds = async () =>
+      (await s.env.DB.prepare("SELECT kind FROM doc_events WHERE recipient_id = ? ORDER BY at, id").bind(recipient.id).all<{ kind: string }>()).results.map((r) => r.kind);
+    expect(await kinds()).toEqual(["sent", "code_sent"]);
+    expect((await json<DocResponse>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`)).body.tracker[0]!.viewedAt).toBeNull();
+    // Live code: a reload doesn't send another, and neither does any page reached by a redirect.
+    expect(await page(s.env, `/s/${link}`)).not.toContain('id="auto-code"');
+    expect(await page(s.env, `/s/${link}?m=sent`)).not.toContain('id="auto-code"');
+    await s.env.DB.prepare("UPDATE signer_codes SET expires_at = '2000-01-01T00:00:00.000Z', created_at = '2000-01-01T00:00:00.000Z' WHERE recipient_id = ?").bind(recipient.id).run();
+    expect(await page(s.env, `/s/${link}`)).toContain('id="auto-code"');
+    expect(await page(s.env, `/s/${link}?m=code_expired`)).not.toContain('id="auto-code"');
+    // "Send a new code" says so; the resend gap still applies to it.
+    expect((await form(s.env, `/s/${link}/code`, { resend: "1" })).location).toBe(`/s/${link}?m=resent`);
+    expect((await form(s.env, `/s/${link}/code`, { resend: "1" })).location).toBe(`/s/${link}?m=code_recently_sent`);
+    // The first right code is what counts as opened, and only once.
+    const verifyLatest = async () => (await form(s.env, `/s/${link}/verify`, { code: codeIn(mailTo(s, "e@globex.example").at(-1)) })).location;
+    expect(await verifyLatest()).toBe(`/s/${link}`);
+    expect(await kinds()).toEqual(["sent", "code_sent", "code_sent", "viewed", "code_verified"]);
+    await s.env.DB.prepare("UPDATE signer_codes SET created_at = '2000-01-01T00:00:00.000Z' WHERE recipient_id = ?").bind(recipient.id).run();
+    expect((await form(s.env, `/s/${link}/code`, { resend: "1" })).location).toBe(`/s/${link}?m=resent`);
+    expect(await verifyLatest()).toBe(`/s/${link}`);
+    expect((await kinds()).filter((k) => k === "viewed")).toHaveLength(1);
+    await s.env.DB.prepare("UPDATE signer_codes SET failed_total = 15, expires_at = '2000-01-01T00:00:00.000Z' WHERE recipient_id = ?").bind(recipient.id).run();
+    expect(await page(s.env, `/s/${link}`)).not.toContain('id="auto-code"');
+  });
+
+  it("the six digit boxes open the document beside the signing panel", async () => {
+    const s = await sessionAs("sales");
+    htmlDependentBrowser(s);
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const t = await template(s, "## Terms\n\nOne signer.");
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    doc = await saveDraft(s, s.cookie, doc, { route: [{ role: "sign", step: 1, userId: null, email: "f@globex.example", name: "Fay Example" }] });
+    await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version });
+    await runJobs(s.env, s.jobs);
+    const link = linkIn(mailTo(s, "f@globex.example")[0]);
+    await form(s.env, `/s/${link}/code`, {});
+    const digits = Object.fromEntries([...codeIn(mailTo(s, "f@globex.example").at(-1))].map((d, i) => [`d${i}`, d]));
+    const verified = await form(s.env, `/s/${link}/verify`, digits);
+    expect(verified.location).toBe(`/s/${link}`);
+    const html = await page(s.env, `/s/${link}`, verified.cookie);
+    expect(html).toContain("<h3>Sign as Fay Example</h3>");
+    expect(html).toContain("Read the whole document before you sign.");
+    expect(html).toContain("<h2>Mutual NDA</h2><h3>Terms</h3>");
+    expect(html).toContain('<div class="lbl">For the Customer</div>');
+    expect(html).toContain("Not signed yet");
+    expect(html).toContain("I agree to sign electronically and that my typed name is my signature.");
+    expect(html).toMatch(/this document's fingerprint: [a-f0-9]{8}…[a-f0-9]{4}/);
+    expect(html).toContain("ibm-plex-sans-latin-400-normal.woff2");
   });
 
   it("codes expire, allow five tries, and only work on their own link", async () => {
@@ -412,7 +599,8 @@ describe("the route and the signer", () => {
     const token = linkIn(mailTo(s, "hank@globex.example").at(-1));
     await form(s.env, `/s/${token}/code`, {});
     const session = (await form(s.env, `/s/${token}/verify`, { code: codeIn(mailTo(s, "hank@globex.example").at(-1)) })).cookie;
-    expect((await form(s.env, `/s/${token}/decline`, { reason: "" }, session)).location).toBe(`/s/${token}?m=reason_needed`);
+    // A missing reason comes back with the decline sheet open.
+    expect((await form(s.env, `/s/${token}/decline`, { reason: "" }, session)).location).toBe(`/s/${token}?m=reason_needed#decline`);
     await form(s.env, `/s/${token}/decline`, { reason: "Not now" }, session);
     const declined = (await json<DocResponse>(s.env, s.cookie, "GET", `/api/documents/${docId}`)).body;
     expect(declined.document.status).toBe("declined");
@@ -449,6 +637,30 @@ describe("after completion, reminders and expiry", () => {
     const task = await s.env.DB.prepare("SELECT owner_id FROM activities WHERE deal_id = ? AND type = 'task'").bind(dealId).first<{ owner_id: string }>();
     expect(task!.owner_id).toBe(s.user.id);
     expect((await json(s.env, s.cookie, "POST", "/api/invoices", { dealId })).status).toBe(201);
+
+    // The document page lists what completion did, from the audit trail.
+    const detail = await json<{ afterCompletion: { kind: string; to?: string; from?: string | null; subject?: string }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`);
+    const kinds = detail.body.afterCompletion.map((i) => i.kind);
+    expect(kinds).toEqual(["emailed", "stage", "task"]);
+    expect(detail.body.afterCompletion[1]).toMatchObject({ kind: "stage", to: "Negotiation", from: "Proposal" });
+    expect(detail.body.afterCompletion[2]).toMatchObject({ kind: "task", subject: "Follow up: Mutual NDA is signed", owner: s.user.email });
+    // Read from the document's own rows (the object index), not by searching the deal's and task's details.
+    const own = await s.env.DB.prepare("SELECT detail FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.on_complete' ORDER BY at, id")
+      .bind(doc.id)
+      .all<{ detail: string }>();
+    expect(own.results.map((r) => JSON.parse(r.detail).kind)).toEqual(["stage", "task"]);
+    // A copy completed before those rows existed reads the deal's and the task's own rows instead.
+    await s.env.DB.prepare("DELETE FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.on_complete'").bind(doc.id).run();
+    const older = await json<{ afterCompletion: { kind: string; to?: string; from?: string | null; subject?: string }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`);
+    // The fallback reads the deal's and the task's rows, whose times can be a millisecond off the document's own.
+    const withoutTimes = (items: object[]) => items.map(({ at: _at, ...rest }: { at?: string }) => rest);
+    expect(withoutTimes(older.body.afterCompletion)).toEqual(withoutTimes(detail.body.afterCompletion));
+    // Rows about another document on the same deal don't count.
+    await s.env.DB.prepare("UPDATE audit_log SET detail = json_set(detail, '$.documentId', 'other') WHERE action IN ('deal.stage_changed', 'activity.created') AND json_extract(detail, '$.documentId') = ?")
+      .bind(doc.id)
+      .run();
+    const unrelated = await json<{ afterCompletion: { kind: string }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`);
+    expect(unrelated.body.afterCompletion.map((i) => i.kind)).toEqual(["emailed"]);
   });
 
   it("the cron reminds open steps every N days and expires documents after 30 days", async () => {

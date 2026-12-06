@@ -284,6 +284,36 @@ describe("notifications", () => {
     expect(jobs.length).toBe(before);
   });
 
+  it("a person renames themselves in Your profile; blank names are refused", async () => {
+    const { env, cookie } = await sessionAs("viewer");
+    expect((await json(env, cookie, "PUT", "/api/me/name", { name: "  Jo Doyle  " })).body).toEqual({ name: "Jo Doyle" });
+    expect((await json<{ user: { name: string } }>(env, cookie, "GET", "/api/me")).body.user.name).toBe("Jo Doyle");
+    expect((await json(env, cookie, "PUT", "/api/me/name", { name: "   " })).status).toBe(400);
+  });
+
+  it("refuses a notification write made for another person", async () => {
+    const { env, cookie, user } = await sessionAs("sales");
+    // Queued as someone who has since signed out in another tab: the session now belongs to this person.
+    const other = await json<{ error: { code: string } }>(env, cookie, "PUT", "/api/me/notify-email", { on: false, userId: "someone-else" });
+    expect(other.status).toBe(409);
+    expect(other.body.error.code).toBe("signed_in_as_someone_else");
+    expect((await json<{ notifyEmail: boolean }>(env, cookie, "GET", "/api/me")).body.notifyEmail).toBe(true);
+    expect((await json(env, cookie, "PUT", "/api/me/notify-email", { on: false, userId: user.id })).status).toBe(200);
+    expect((await json<{ notifyEmail: boolean }>(env, cookie, "GET", "/api/me")).body.notifyEmail).toBe(false);
+  });
+
+  it("refuses a name or view currency write made for another person", async () => {
+    const { env, cookie, user } = await sessionAs("sales", { name: "Sam Sales" });
+    const name = await json<{ error: { code: string } }>(env, cookie, "PUT", "/api/me/name", { name: "Someone Else", userId: "someone-else" });
+    expect(name.status).toBe(409);
+    expect(name.body.error.code).toBe("signed_in_as_someone_else");
+    const currency = await json<{ error: { code: string } }>(env, cookie, "PUT", "/api/me/view-currency", { currency: null, userId: "someone-else" });
+    expect(currency.status).toBe(409);
+    expect((await json<{ user: { name: string } }>(env, cookie, "GET", "/api/me")).body.user.name).toBe("Sam Sales");
+    expect((await json(env, cookie, "PUT", "/api/me/name", { name: "Sam Seller", userId: user.id })).status).toBe(200);
+    expect((await json<{ user: { name: string } }>(env, cookie, "GET", "/api/me")).body.user.name).toBe("Sam Seller");
+  });
+
   it("the profile switch turns notification email off", async () => {
     const { env, cookie, sent } = await sessionAs("sales");
     expect((await json<{ notifyEmail: boolean }>(env, cookie, "GET", "/api/me")).body.notifyEmail).toBe(true);

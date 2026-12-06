@@ -4,7 +4,12 @@ import { Sheet } from "../../components/Sheet";
 import { ApiError, api } from "../../lib/api";
 import { type CloseReason, type Deal, loadCloseReasons } from "../../lib/deals";
 import { errorMessage } from "../../lib/errors";
-import { formatMoney, parseMoney, toInputValue } from "../../lib/money";
+import { formatMoney, parseMoney } from "../../lib/money";
+
+// The field hints are 12px as the mock writes them (M:968-969). The won legend's hint has no size of its own in the
+// mock (M:978), so it takes the legend's 13px (M:279).
+const OPTIONAL_HINT_STYLE = { fontSize: ".75rem" } as const;
+const LEGEND_OPTIONAL_HINT_STYLE = { fontWeight: 400, fontSize: ".8125rem" } as const;
 
 interface CloseDialogProps {
   deal: Deal;
@@ -29,14 +34,18 @@ export function CloseDialog({ deal, outcome, pocLive, onClose, onClosed }: Close
   const [pocOutcome, setPocOutcome] = useState<"passed" | "failed">("passed");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // The mock shows the missing-reason message right under the reasons, apart from other errors.
+  const [reasonError, setReasonError] = useState("");
 
   useEffect(() => {
     if (!outcome) return;
     void loadCloseReasons().then(setReasons, () => setError("Couldn't load the reasons. Close and try again."));
     setReasonId("");
+    setReasonError("");
     setNote("");
     setLostTo("");
-    setAmount(toInputValue(deal.amount, deal.currency));
+    // The mock prefills the signed value as it reads elsewhere ("AED 780,000"); parseMoney accepts that form.
+    setAmount(formatMoney(deal.amount, deal.currency));
     setAskPoc(pocLive);
     setPocOutcome(outcome === "lost" ? "failed" : "passed");
     setError("");
@@ -49,9 +58,10 @@ export function CloseDialog({ deal, outcome, pocLive, onClose, onClosed }: Close
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (lost && !reasonId) {
-      setError("Pick why it was lost.");
+      setReasonError("Choose a reason to mark this deal lost.");
       return;
     }
+    setReasonError("");
     const signed = lost ? undefined : parseMoney(amount, deal.currency);
     if (signed === null) {
       setError(`Enter the signed value in ${deal.currency}, like 780000 or 780,000.`);
@@ -83,7 +93,15 @@ export function CloseDialog({ deal, outcome, pocLive, onClose, onClosed }: Close
           <div className="dlg-warn">
             <Icon name="alert" />
             <div>
-              The PoC is still running and ends with this deal. How did it go?
+              {lost ? (
+                <>
+                  The PoC is still running. Marking the deal lost also sets the PoC to <b>{pocOutcome === "failed" ? "Failed" : "Passed"}</b>. Change it on the deal
+                  first if it passed.
+                </>
+              ) : (
+                // App-only: the mock has no PoC note on Mark won; a won deal's PoC usually passed, so that's the default.
+                "The PoC is still running and ends with this deal. How did it go?"
+              )}
               <div className="seg" role="group" aria-label="PoC outcome" style={{ marginTop: 8, display: "flex", width: "fit-content" }}>
                 {(["passed", "failed"] as const).map((o) => (
                   <button key={o} type="button" aria-pressed={pocOutcome === o} onClick={() => setPocOutcome(o)}>
@@ -98,7 +116,7 @@ export function CloseDialog({ deal, outcome, pocLive, onClose, onClosed }: Close
           <legend>
             {lost ? "Why was it lost?" : "Why did we win?"}
             {!lost && (
-              <span className="faint" style={{ fontWeight: 400 }}>
+              <span className="faint" style={LEGEND_OPTIONAL_HINT_STYLE}>
                 {" "}
                 Optional
               </span>
@@ -111,22 +129,33 @@ export function CloseDialog({ deal, outcome, pocLive, onClose, onClosed }: Close
             </label>
           ))}
         </fieldset>
+        {lost && (
+          <p className="err" aria-live="polite">
+            {reasonError}
+          </p>
+        )}
         {lost ? (
           <label className="dlg-field">
             <span>
-              Lost to competitor <span className="faint">Optional</span>
+              Lost to competitor{" "}
+              <span className="faint" style={OPTIONAL_HINT_STYLE}>
+                Optional
+              </span>
             </span>
             <input value={lostTo} onChange={(e) => setLostTo(e.target.value)} maxLength={200} placeholder="Company name" />
           </label>
         ) : (
           <label className="dlg-field">
-            Signed value ({deal.currency})
+            Signed value
             <input className="num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
           </label>
         )}
         <label className="dlg-field">
           <span>
-            Note <span className="faint">Optional</span>
+            Note{" "}
+            <span className="faint" style={OPTIONAL_HINT_STYLE}>
+              Optional
+            </span>
           </span>
           <textarea
             rows={2}
