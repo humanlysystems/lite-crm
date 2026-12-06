@@ -89,8 +89,27 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
     void withToken(async (turnstileToken) => {
       const { passkey } = await api<{ passkey: boolean }>("POST", "/api/auth/start", { email, turnstileToken });
       // Without WebAuthn in this browser the passkey button could never work, so it isn't offered.
-      setStep({ kind: "choose", passkey: passkey && browserSupportsWebAuthn() });
+      const offerPasskey = passkey && browserSupportsWebAuthn();
+      if (offerPasskey && (await tryPasskeyAtOnce())) return;
+      setStep({ kind: "choose", passkey: offerPasskey });
     });
+  }
+
+  /**
+   * With a passkey on file, its prompt opens straight after Continue, saving a click. If the person cancels it, or
+   * it fails, the choices show instead: the passkey again or an email link. Cancelling is a choice, not an error.
+   * Some browsers open the prompt only from a click; there it fails at once and the choices show, as before.
+   */
+  async function tryPasskeyAtOnce(): Promise<boolean> {
+    try {
+      if (!botCheck.current) return false;
+      await signInWithPasskey(email, await botCheck.current.token());
+      await onSignedIn();
+      return true;
+    } catch (e) {
+      if (!(e instanceof Error && e.name === "NotAllowedError")) setError(errorMessage(e));
+      return false;
+    }
   }
 
   const sendLink = () =>
@@ -132,7 +151,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
         <div>
           <h1>Sign in</h1>
           <p className="lead">Use your work email.</p>
-          <form className="email-field" onSubmit={submitEmail} autoComplete="on">
+          <form className={busy ? "email-field busy" : "email-field"} onSubmit={submitEmail} autoComplete="on" aria-busy={busy}>
             <label className="sr-only" htmlFor="email">
               Work email
             </label>
@@ -151,6 +170,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
                 if (step.kind === "choose") setStep({ kind: "email" });
               }}
             />
+            {busy && <span className="working" role="status" aria-label="Working…" />}
             <button className="go" type="submit" aria-label="Continue" disabled={busy}>
               <Icon name="arrow" />
             </button>
