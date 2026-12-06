@@ -659,7 +659,7 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const body = await parseJson(c, PaidBody);
     const invoice = await visibleInvoice(c);
     if (invoice.kind !== "invoice" || invoice.status !== "sent") throw new AppError(409, "not_payable", "Only a sent invoice can be marked paid.");
-    // v3 differs: compared with UTC's date, a payment entered just after midnight ahead of UTC (Dubai 00:30) was
+    // v3 differs: compared with UTC's date, a payment entered just after midnight ahead of UTC (UTC+4 at 00:30) was
     // refused as "in the future"; only a date later than anywhere on Earth is now.
     if (body.paidOn > latestTodayIso()) throw new AppError(400, "future_date", "The payment date can't be in the future.");
     const actor = c.get("user");

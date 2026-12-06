@@ -49,21 +49,30 @@ const PAPER_WIDTH = 794;
 const PAPER_HEIGHT = 1123;
 
 /**
- * The server's sample paper in a frame. sandbox="" gives it an opaque origin and no script; the server's own
- * CSP allows none either. The frame takes no pointer or focus: the card around it is the control.
+ * The server's sample paper in a frame, as tall as the paper itself: a layout that runs past A4 (Amount first,
+ * Executive) would otherwise scroll inside the frame as well as in the sheet around it. sandbox="allow-same-origin"
+ * lets the app read the paper's height; scripts stay off (no allow-scripts, and the server's CSP allows none), so
+ * the paper can't act on the app. The frame takes no pointer or focus: the card around it is the control.
  */
 function SamplePaper({ template, scaled }: { template: InvoiceTemplate; scaled: boolean }) {
+  const [height, setHeight] = useState(PAPER_HEIGHT);
+  const fitToPaper = (frame: HTMLIFrameElement) => {
+    const paperHeight = frame.contentDocument?.documentElement.scrollHeight ?? 0;
+    setHeight(Math.max(PAPER_HEIGHT, paperHeight));
+  };
   return (
     <iframe
       className="tpl-paper"
       src={sampleUrl(template)}
-      sandbox=""
+      sandbox="allow-same-origin"
       title={scaled ? "" : `${template.name} preview`}
       aria-hidden={scaled || undefined}
       tabIndex={-1}
       loading="lazy"
+      scrolling="no"
       width={PAPER_WIDTH}
-      height={PAPER_HEIGHT}
+      height={height}
+      onLoad={(event) => fitToPaper(event.currentTarget)}
     />
   );
 }

@@ -44,7 +44,7 @@ export function CloseDialog({ deal, outcome, pocLive, onClose, onClosed }: Close
     setReasonError("");
     setNote("");
     setLostTo("");
-    // The mock prefills the signed value as it reads elsewhere ("AED 780,000"); parseMoney accepts that form.
+    // The mock prefills the signed value as it reads elsewhere ("USD 780,000"); parseMoney accepts that form.
     setAmount(formatMoney(deal.amount, deal.currency));
     setAskPoc(pocLive);
     setPocOutcome(outcome === "lost" ? "failed" : "passed");

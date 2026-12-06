@@ -49,7 +49,7 @@ export async function loadRoute(db: D1Database, invoiceId: string): Promise<Rout
 // Plan 10: the step rules live in the shared routing engine; re-exported for existing callers.
 export { currentStep };
 
-/** Role names as the app shows them; the paper prints the approver's main role ("Approved by Nadia, Accounts, …"). */
+/** Role names as the app shows them; the paper prints the approver's main role ("Approved by Jordan, Accounts, …"). */
 export const ROLE_LABEL: Record<Role, string> = { admin: "Admin", manager: "Manager", sales: "Sales", accounts: "Accounts", viewer: "Viewer" };
 
 export async function mainRoleLabel(db: D1Database, userId: string): Promise<string | undefined> {

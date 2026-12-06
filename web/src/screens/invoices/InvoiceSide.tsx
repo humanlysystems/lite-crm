@@ -106,7 +106,7 @@ function approverSub(entry: ApprovalEntry, current: number | null): string {
 }
 
 /**
- * Who the rule names, as "Accounts approval" (the default any-approver route, M:1467) or "Nadia Saleh's approval".
+ * Who the rule names, as "Accounts approval" (the default any-approver route, M:1467) or "Jordan Lee's approval".
  * Named steps whose people this invoice doesn't list (a draft under the amount) fall back to plain "approval".
  */
 function ruleApproval(lists: BillingLists, invoice: Invoice): string {
@@ -115,7 +115,7 @@ function ruleApproval(lists: BillingLists, invoice: Invoice): string {
   return names ? `${approverWords(names).possessive} approval` : "approval";
 }
 
-/** The rule in one faint line under the route, as the mock's "Invoices over AED 50,000 need Accounts approval". */
+/** The rule in one faint line under the route, as the mock's "Invoices over USD 50,000 need Accounts approval". */
 function approvalRuleNote(lists: BillingLists, invoice: Invoice): string {
   const rule = lists.approval;
   const where = "Change it in Settings, Invoices.";
@@ -376,7 +376,7 @@ function TaxIdsEditor({ taxIds, onChange }: { taxIds: BillTo["taxIds"]; onChange
       <span>Their tax IDs</span>
       {taxIds.map((t, i) => (
         <div key={i} style={{ display: "flex", gap: 6 }}>
-          <input aria-label={`Tax ID ${i + 1} label`} placeholder="VAT" value={t.label} maxLength={60} style={{ width: 80 }} onChange={(e) => onChange(taxIds.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))} />
+          <input aria-label={`Tax ID ${i + 1} label`} placeholder="EIN" value={t.label} maxLength={60} style={{ width: 80 }} onChange={(e) => onChange(taxIds.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))} />
           <input aria-label={`Tax ID ${i + 1} number`} value={t.value} maxLength={80} style={{ flex: 1, minWidth: 0 }} onChange={(e) => onChange(taxIds.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))} />
           <button className="btn quiet" type="button" aria-label={`Remove tax ID ${i + 1}`} onClick={() => onChange(taxIds.filter((_, j) => j !== i))}>
             <Icon name="close" />
@@ -512,7 +512,7 @@ interface HistoryLine {
 
 /**
  * History in the mock's wording. Approval and numbering are one step to a reader, so the last approval, the
- * number and the seal read as one line: "Approved by Nadia Saleh. Number INV-0042 given, seal applied".
+ * number and the seal read as one line: "Approved by Jordan Lee. Number INV-0042 given, seal applied".
  */
 export function historyLines(invoice: Pick<Invoice, "history" | "billTo" | "paidNote">): HistoryLine[] {
   const history = invoice.history ?? [];

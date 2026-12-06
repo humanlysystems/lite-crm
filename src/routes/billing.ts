@@ -27,7 +27,7 @@ import { TEMPLATE_LAYOUTS, type TemplateLayout, TemplateOptionsSchema, parseTemp
 import { renderInvoiceHtml } from "../invoices/render";
 import { sampleInvoiceView } from "../invoices/sample";
 import { INVOICE_HTML_HEADERS } from "./invoices";
-import { parseTaxParts } from "../invoices/repo";
+import { parseTaxParts, sampleIssuer } from "../invoices/repo";
 import { TAX_PRESETS, TAX_PRESET_KEYS, TAX_PRESET_SETTING_KEY } from "../invoices/tax-presets";
 import type { TaxPart } from "../invoices/totals";
 import { readBodyCapped } from "../lib/body";
@@ -531,7 +531,7 @@ export const billingRoutes = new Hono<AppEnv>()
       email: string;
       role: Role;
     }>();
-    // The main role, as the paper prints it beside "Approved by" and the mock's "Nadia Saleh (Accounts)".
+    // The main role, as the paper prints it beside "Approved by" and the mock's "Jordan Lee (Accounts)".
     return c.json({ approvers: results.map((u) => ({ id: u.id, name: u.name || u.email, role: ROLE_LABEL[u.role] })) });
   })
   .get("/seal", async (c) => {
@@ -863,17 +863,18 @@ export const billingRoutes = new Hono<AppEnv>()
     const { results } = await c.env.DB.prepare("SELECT id, name, layout, title, options, is_default FROM invoice_templates WHERE archived_at IS NULL ORDER BY name").all<TemplateRow>();
     return c.json({ templates: results.map(templateOut) });
   })
-  // A template's card in Settings: the paper it prints, drawn with the fixed sample invoice (src/invoices/sample.ts)
-  // by the same renderer as real invoices. Admin and Accounts, as the routes that change templates.
+  // A template's card in Settings: the paper it prints, drawn with the sample invoice (src/invoices/sample.ts)
+  // from the default profile, by the same renderer as real invoices. Admin and Accounts, as the routes that change templates.
   .get("/templates/:id/sample", BILLING_MANAGERS, async (c) => {
     const row = await c.env.DB.prepare("SELECT id, name, layout, title, options, is_default FROM invoice_templates WHERE id = ? AND archived_at IS NULL")
       .bind(c.req.param("id"))
       .first<TemplateRow>();
     if (!row) throw notFound();
     const template = templateOut(row);
-    const html = renderInvoiceHtml(sampleInvoiceView({ layout: template.layout as TemplateLayout, title: template.title, options: template.options }), { phoneRules: "never" });
-    // The app frames it in sandbox="" (an opaque origin, no script), so 'self' may not match there: the fonts'
-    // own origin is named too. Everything else stays as strict as the invoice preview.
+    const issuer = await sampleIssuer(c.env);
+    const html = renderInvoiceHtml(sampleInvoiceView({ layout: template.layout as TemplateLayout, title: template.title, options: template.options }, issuer), { phoneRules: "never" });
+    // The app frames it with sandbox="allow-same-origin" and no scripts, so it can read the paper's height. The
+    // fonts' own origin is named as well as 'self', which an older opaque-origin frame didn't match. Everything else stays as strict as the invoice preview.
     const csp = INVOICE_HTML_HEADERS["Content-Security-Policy"]
       .replace("frame-ancestors 'none'", "frame-ancestors 'self'")
       .replace("font-src 'self'", `font-src 'self' ${new URL(c.env.APP_ORIGIN).origin}`);

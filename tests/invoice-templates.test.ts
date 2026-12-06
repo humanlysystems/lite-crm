@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { paperStyle, scopePaperCss } from "../src/invoices/paper-css";
 import { type InvoiceView, renderInvoiceHtml } from "../src/invoices/render";
-import { sampleInvoiceView } from "../src/invoices/sample";
+import { type SampleIssuer, sampleInvoiceView } from "../src/invoices/sample";
 import { TEMPLATE_LAYOUTS, TEMPLATE_OPTIONS_DEFAULT, type TemplateLayout } from "../src/invoices/templates";
 import { call, json, sessionAs } from "./helpers";
 
@@ -11,8 +11,26 @@ import { call, json, sessionAs } from "./helpers";
 
 const OPTIONS = { ...TEMPLATE_OPTIONS_DEFAULT, accent: "#2F86FF", showApprover: true };
 
+/** A fixed seller for the layout checks; the route draws the workspace's default profile instead. */
+const ISSUER: SampleIssuer = {
+  seller: {
+    name: "Acme Labs",
+    legalName: "Acme Labs Inc",
+    email: "billing@acme.example",
+    address: "400 Example Avenue\nSan Francisco, CA 94105",
+    country: "United States",
+    taxIds: [{ label: "EIN", value: "12-3456789" }],
+    logo: null,
+    icon: null,
+  },
+  currency: "USD",
+  bankAccounts: [
+    { label: "USD account", holder: "Acme Labs Inc", bankName: "First Example Bank", bankAddress: "", iban: "", swift: "FEXBUS33", accountNumber: "000123456789", routingCode: "" },
+  ],
+};
+
 function view(layout: TemplateLayout, patch: Partial<InvoiceView> = {}): InvoiceView {
-  return { ...sampleInvoiceView({ layout, title: "Invoice", options: OPTIONS }), ...patch };
+  return { ...sampleInvoiceView({ layout, title: "Invoice", options: OPTIONS }, ISSUER), ...patch };
 }
 
 /** The markup between two markers, to check which part of the page a block landed in. */
@@ -29,12 +47,12 @@ describe("the ten paper layouts", () => {
       const html = renderInvoiceHtml(view(layout, { template: { layout, title: "Invoice", options: { ...OPTIONS, footer: "Thanks <3" } } }));
       expect(html, layout).toContain(`<main class="page tpl-${layout}">`);
       expect(html, layout).toContain("Meridian Insurance");
-      expect(html, layout).toContain("TRN 100 9876 5432 0003");
+      expect(html, layout).toContain("Tax ID 98 765 432 100");
       expect(html, layout).toContain("Platform licence<br>12 months, 50 seats");
-      expect(html, layout).toContain("AED 27,300.00");
-      expect(html, layout).toContain("IBAN AE07 0331 2345 6789 0123 456");
+      expect(html, layout).toContain("USD 28,080.00");
+      expect(html, layout).toContain("000123456789");
       expect(html, layout).toContain('alt="Company seal"');
-      expect(html, layout).toContain("Approved by <b>Nadia Saleh</b>");
+      expect(html, layout).toContain("Approved by <b>Jordan Lee</b>");
       expect(html, layout).toContain("Thanks &lt;3");
       expect(html, layout).toContain("--accent:#2F86FF");
     }
@@ -45,7 +63,7 @@ describe("the ten paper layouts", () => {
     expect(html).not.toContain('class="due-band"');
     expect(html).not.toContain('class="side"');
     expect(html).not.toContain('class="seller-line"');
-    expect(html).toContain('<div class="ph"><div><div class="mark">A</div><div class="brand-text"><b>Acme Labs FZ-LLC</b>');
+    expect(html).toContain('<div class="ph"><div><div class="mark">A</div><div class="brand-text"><b>Acme Labs Inc</b>');
   });
 
   it("Modern fills the total with the accent", () => {
@@ -77,15 +95,15 @@ describe("the ten paper layouts", () => {
     const html = renderInvoiceHtml(view("executive"));
     const head = between(html, '<div class="ph">', '<div class="seller-line">');
     expect(head).toContain('<div class="mark">A</div>');
-    expect(head).not.toContain("Acme Labs FZ-LLC");
-    expect(between(html, '<div class="seller-line">', '<div class="parties">')).toContain("<b>Acme Labs FZ-LLC</b>");
+    expect(head).not.toContain("Acme Labs Inc");
+    expect(between(html, '<div class="seller-line">', '<div class="parties">')).toContain("<b>Acme Labs Inc</b>");
     expect(html).toContain("border-bottom:2px solid var(--ink)");
   });
 
   it("Sidebar puts the seller, customer and payment in the side column and the lines beside it", () => {
     const html = renderInvoiceHtml(view("sidebar", { status: "draft", number: null, seal: null, sealPending: true }));
     const side = between(html, '<aside class="sidecol">', "</aside>");
-    expect(side).toContain("Acme Labs FZ-LLC");
+    expect(side).toContain("Acme Labs Inc");
     expect(side).toContain("Bill to");
     expect(side).toContain("Pay by bank transfer");
     expect(side).not.toContain("<table>");
@@ -113,7 +131,7 @@ describe("the ten paper layouts", () => {
     const html = renderInvoiceHtml(view("due"));
     const band = between(html, '<div class="due-band">', '<div class="parties">');
     expect(band).toContain("Amount due by 4 Jan 2027");
-    expect(band).toContain("<strong>AED 27,300.00</strong>");
+    expect(band).toContain("<strong>USD 28,080.00</strong>");
     expect(band).toContain("Invoice 2026-0042");
     const credit = renderInvoiceHtml(view("due", { kind: "credit_note", number: "CN-0001", creditsNumber: "2026-0042" }));
     expect(between(credit, '<div class="due-band">', '<div class="parties">')).toContain("Total credit");
@@ -253,6 +271,36 @@ describe("template sample paper", () => {
       expect((await call(other.env, "GET", "/api/billing/templates/template-due/sample", { cookie: other.cookie })).status, role).toBe(403);
     }
     expect((await call(admin.env, "GET", "/api/billing/templates/template-due/sample")).status).toBe(401);
+  });
+
+  it("is from the default profile: its name, currency and default bank account, never a made-up seller", async () => {
+    const { env: e, cookie } = await sessionAs("admin");
+    await e.DB.prepare("UPDATE business_profiles SET legal_name = 'Harbour & Co Inc', default_currency = 'USD' WHERE is_default = 1").run();
+    const sample = async () => (await call(e, "GET", "/api/billing/templates/template-standard/sample", { cookie })).text();
+
+    let html = await sample();
+    expect(html).toContain("Harbour &amp; Co Inc");
+    expect(html).toContain("USD 28,080.00");
+    expect(html).not.toContain("Acme");
+    expect(html).not.toContain("Emirates NBD");
+    expect(html).not.toContain("Account number");
+
+    const bank = await json(e, cookie, "POST", "/api/billing/bank-accounts", {
+      businessId: "business-main",
+      currency: "USD",
+      label: "Operating",
+      bankName: "Harbour Bank",
+      holder: "Harbour & Co Inc",
+      iban: "",
+      swift: "HRBRUS33",
+      accountNumber: "000987654321",
+      bankAddress: "",
+      routingCode: "",
+    });
+    expect(bank.status, JSON.stringify(bank.body)).toBe(201);
+    html = await sample();
+    expect(html).toContain("Harbour Bank");
+    expect(html).toContain("000987654321");
   });
 
   it("draws an edited template as it now is, and not an unknown or removed one", async () => {

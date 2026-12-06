@@ -222,13 +222,13 @@ export function statusLabel(inv: Pick<Invoice, "status" | "overdue" | "kind" | "
   return { draft: "Draft", awaiting_approval: "Waiting for approval", sent: inv.kind === "credit_note" ? "Issued" : "Sent", paid: "Paid", void: "Void" }[inv.status];
 }
 
-/** The amount as the paper and the mock print it: "AED 819,000.00", always with the currency's decimals. */
+/** The amount as the paper and the mock print it: "USD 819,000.00", always with the currency's decimals. */
 export function invoiceMoney(minor: number, currency: string): string {
   const digits = minorDigits(currency);
   return `${currency} ${(minor / 10 ** digits).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 }
 
-/** A threshold as the mock's rule note prints it (M:1467): "AED 50,000" when whole, decimals only when it has them. */
+/** A threshold as the mock's rule note prints it (M:1467): "USD 50,000" when whole, decimals only when it has them. */
 export function thresholdMoney(minor: number, currency: string): string {
   const digits = minorDigits(currency);
   const hasFraction = minor % 10 ** digits !== 0;
@@ -368,7 +368,7 @@ export function paperDate(isoDay: string): string {
   return `${d} ${month} ${y}`;
 }
 
-/** "Nadia Saleh", "Nadia Saleh and Aisha Khan", "A, B and C". */
+/** "Jordan Lee", "Jordan Lee and Sam Rivera", "A, B and C". */
 function joinNames(names: string[]): string {
   if (names.length <= 1) return names[0] ?? "";
   return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;

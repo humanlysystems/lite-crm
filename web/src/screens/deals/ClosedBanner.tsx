@@ -14,7 +14,7 @@ export function closedHeadline(deal: DealDetail["deal"]): string {
 }
 
 /**
- * The mock's cycle summary: "16 days from lead to close. PoC ran 3 days. Spent AED 18,400 to win AED 780,000."
+ * The mock's cycle summary: "16 days from lead to close. PoC ran 3 days. Spent USD 18,400 to win USD 780,000."
  * A deal made by hand counts from the deal instead (mock departure: the mock's deal always came from a lead).
  * The PoC and Spent sentences drop out when there was no PoC or no cost.
  */

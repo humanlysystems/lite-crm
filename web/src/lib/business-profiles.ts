@@ -70,7 +70,7 @@ export const formatNumber = (prefix: string, n: number) => `${prefix}${String(n)
 const regionNames = typeof Intl.DisplayNames === "function" ? new Intl.DisplayNames("en", { type: "region" }) : null;
 let regionCodes: Map<string, string> | null = null;
 
-/** Every two-letter region code by its English name in lower case: "united arab emirates" → "AE". */
+/** Every two-letter region code by its English name in lower case: "united states" → "US". */
 function codesByName(): Map<string, string> {
   if (regionCodes) return regionCodes;
   regionCodes = new Map();
@@ -90,7 +90,7 @@ function codesByName(): Map<string, string> {
 }
 
 /**
- * The short code a list row shows (mock: AE, US, SG). Country is free text, so it's matched against the browser's
+ * The short code a list row shows (US). Country is free text, so it's matched against the browser's
  * region names; a two-letter country is taken as typed; anything else falls back to the name's first letters.
  */
 export function profileCode(p: Pick<BusinessProfile, "country" | "legalName" | "tradingName">): string {

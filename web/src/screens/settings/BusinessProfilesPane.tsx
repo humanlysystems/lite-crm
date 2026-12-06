@@ -501,7 +501,7 @@ function ProfilePage({ me, id, tab }: { me: Me; id: string; tab: ProfileTab }) {
           <div className="list">
             {taxIds.length === 0 && (
               <div className="item empty-row">
-                <span className="grow">None yet. Add your VAT, GST or TRN number to print it on invoices.</span>
+                <span className="grow">None yet. Add your EIN or another tax ID to print it on invoices.</span>
               </div>
             )}
             {taxIds.map((t) => (
@@ -668,7 +668,7 @@ function TaxIdSheet({
     <Sheet
       open={target !== null}
       title={target === "new" ? "Add ID" : "Edit ID"}
-      sub="A tax or company registration: TRN, GSTIN, VAT number, D-U-N-S, trade licence."
+      sub="A tax or company registration: EIN, state tax ID, D-U-N-S number."
       onClose={onClose}
     >
       <form onSubmit={submit}>
@@ -679,7 +679,7 @@ function TaxIdSheet({
             maxLength={60}
             required
             autoFocus
-            placeholder="TRN (VAT)"
+            placeholder="EIN"
             onChange={(e) => setForm({ ...form, label: e.target.value })}
           />
         </label>

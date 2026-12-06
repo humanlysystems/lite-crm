@@ -149,7 +149,7 @@ export function bodyText(email: Email): string {
 }
 
 /**
- * The first "From:" line inside a forwarded message's body: "From: Omar Haddad <omar@haddad.example>".
+ * The first "From:" line inside a forwarded message's body: "From: Sam Rivera <sam@rivera.example>".
  * Mail clients write the forwarded header block in the body, so this is where the original sender is.
  */
 export function forwardedSender(text: string, ignore: Set<string>): { address: string; name: string } | null {
