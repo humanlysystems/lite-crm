@@ -136,10 +136,18 @@ function eventText(e: EventEntry): string {
   if (verb === "restored") return `Restored${by(e)}`;
   const parts: string[] = [];
   if (e.detail.status) parts.push(`Status changed to ${LEAD_STATUS_LABEL[e.detail.status.to] ?? e.detail.status.to}`);
+  if (e.detail.via === PERSON_DELETED && e.detail.owner) return personDeletedText(e.detail.owner, e);
   if (e.detail.owner) parts.push(e.detail.owner.to ? `Assigned to ${e.detail.owner.toName || "someone"}` : "Unassigned");
   const fields = (e.detail.fields ?? []).filter((f) => f !== "matched_contact_id").map((f) => FIELD_LABEL[f] ?? f.replace(/_/g, " "));
   if (fields.length) parts.push(`Edited ${[...new Set(fields)].join(", ")}`);
   return `${parts.join(". ") || "Updated"}${by(e)}`;
+}
+
+/** Owner changes made by deleting the old owner in Settings › People (src/people/delete-person.ts). */
+const PERSON_DELETED = "person_deleted";
+function personDeletedText(owner: { fromName?: string | null; toName?: string | null }, e: EventEntry): string {
+  const from = owner.fromName || "the previous owner";
+  return `Owner changed from ${from} to ${owner.toName || "someone"} when ${from} was deleted${by(e)}`;
 }
 
 /** A record that came in from a form, the API, a hook or email (not typed in, imported or converted). */

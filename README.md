@@ -138,9 +138,7 @@ In **Settings → Security**, an Admin chooses who must use a passkey:
 
 Someone the requirement covers can't use emailed links once they have a passkey. Someone without one yet (a new invitee) signs in once by link and must add a passkey before they can do anything else. They can't remove their last passkey.
 
-Nobody can change their own role, deactivate themselves or reset their own passkeys from **Settings → People**; another Admin does that.
-
-**Lost device:** an Admin opens **Settings → People** and chooses **Reset passkeys** for that person. Their passkeys are removed, they're signed out everywhere and emailed, and they sign in once by link to add a new one. If the only Admin has lost theirs, run this from the install's folder:
+**Lost device:** an Admin opens **Settings → People**, edits that person and chooses **Reset passkeys**. Their passkeys are removed, they're signed out everywhere and emailed, and they sign in once by link to add a new one. If the only Admin has lost theirs, run this from the install's folder:
 
 ```bash
 npm run reset:passkeys -- you@company.example --remote

@@ -79,7 +79,7 @@ export function InvoicesPane({ me, tab }: { me: Me; tab: InvoicesTab }) {
       {billing && tab === "templates" && <InvoiceTemplatesSection templates={billing.templates} run={run} />}
       {billing && tab === "tax-rates" && <TaxRatesSection rates={billing.taxRates} preset={billing.taxPreset} run={run} errorNote={errorNote} />}
       {approval && tab === "approval" && (
-        <ApprovalSection rule={approval.rule} approvers={approval.approvers} seal={approval.seal} isAdmin={hasAnyRole(me.user, "admin")} run={run} />
+        <ApprovalSection rule={approval.rule} approvers={approval.approvers} seal={approval.seal} isAdmin={hasAnyRole(me.user, "admin")} myId={me.user.id} run={run} />
       )}
     </div>
   );
