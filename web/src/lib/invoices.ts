@@ -1,5 +1,7 @@
 // Shapes the Worker's invoice and billing routes return (src/routes/invoices.ts, billing.ts). Kept by hand.
 import { api } from "./api";
+import { type BusinessProfileSummary, loadProfiles } from "./business-profiles";
+import { loadCurrencies } from "./deals";
 import { minorDigits } from "./money";
 
 export type InvoiceStatus = "draft" | "awaiting_approval" | "sent" | "paid" | "void";
@@ -39,6 +41,8 @@ export interface Invoice {
   deal: { id: string; name: string } | null;
   credits: { id: string; number: string | null } | null;
   creditedBy: { id: string; number: string | null } | null;
+  /** The business profile it is issued from (its From); fixed once sent. */
+  businessId: string;
   currency: string;
   issueDate: string;
   dueDate: string;
@@ -147,6 +151,8 @@ export function printsAs(r: Pick<TaxRate, "name" | "rateBp" | "parts">): string 
 
 export interface BankAccount {
   id: string;
+  /** The business profile it belongs to: only that profile's invoices offer it. */
+  businessId: string;
   currency: string;
   label: string;
   holder: string;
@@ -290,6 +296,10 @@ export interface BillingLists {
   seal: { mode: SealMode; hasSeal: boolean };
   /** Stripe Checkout is set up and switched on in Settings: invoices offer "Pay online with Stripe". */
   stripeOn: boolean;
+  /** What a draft's From can pick. */
+  profiles: BusinessProfileSummary[];
+  /** What a draft's Currency can pick: the currencies turned on in Settings › Currencies. */
+  currencies: string[];
 }
 
 /** Everything the invoice editor offers to pick from, in one go. */
@@ -300,13 +310,15 @@ export async function loadBillingLists(): Promise<BillingLists> {
     api<{ paymentLinks: PaymentLink[] }>("GET", "/api/billing/payment-links"),
     api<{ templates: InvoiceTemplate[] }>("GET", "/api/billing/templates"),
   ]);
-  const [approval, seal, stripe] = await Promise.all([
+  const [approval, seal, stripe, profiles, currencies] = await Promise.all([
     api<ApprovalRule>("GET", "/api/billing/approval"),
     api<BillingLists["seal"]>("GET", "/api/billing/seal"),
     api<{ configured: boolean; enabled: boolean }>("GET", "/api/billing/stripe"),
+    loadProfiles(),
+    loadCurrencies(),
   ]);
   const stripeOn = stripe.configured && stripe.enabled;
-  return { taxRates: taxRates.taxRates, archivedTaxRates: taxRates.archivedInUse ?? [], ...bankAccounts, ...paymentLinks, ...templates, approval, seal, stripeOn };
+  return { taxRates: taxRates.taxRates, archivedTaxRates: taxRates.archivedInUse ?? [], ...bankAccounts, ...paymentLinks, ...templates, approval, seal, stripeOn, profiles, currencies: currencies.enabled };
 }
 
 /** "INV-0007", or "Draft" / "Draft credit note" before Send gives it a number. */

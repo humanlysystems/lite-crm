@@ -25,15 +25,15 @@ describe("billing settings", () => {
     const sales = await sessionAs("sales");
     expect((await json(sales.env, sales.cookie, "POST", "/api/billing/tax-rates", { name: "GST", ratePercent: 18 })).status).toBe(403);
     // Business identity is Admin only, even for Accounts.
-    expect((await json(env, cookie, "PUT", "/api/billing/profile", { legalName: "X", tradingName: "", address: "", country: "", billingEmail: "", phone: "", website: "" })).status).toBe(403);
+    expect((await json(env, cookie, "PUT", "/api/billing/profiles/business-main", { legalName: "X", tradingName: "", address: "", country: "", billingEmail: "", phone: "", website: "" })).status).toBe(403);
   });
 
   it("numbering only moves forward", async () => {
     const { env, cookie } = await sessionAs("admin");
-    const ok = await json(env, cookie, "PUT", "/api/billing/numbering", { prefix: "INV-", creditPrefix: "CN-", termsDays: 14, nextNumber: 1, nextCreditNumber: 1 });
+    const ok = await json(env, cookie, "PUT", "/api/billing/profiles/business-main/numbering", { prefix: "INV-", creditPrefix: "CN-", termsDays: 14, nextNumber: 1, nextCreditNumber: 1 });
     expect(ok.status).toBe(200);
-    await json(env, cookie, "PUT", "/api/billing/numbering", { prefix: "INV-", creditPrefix: "CN-", termsDays: 14, nextNumber: 5, nextCreditNumber: 1 });
-    const back = await json<Err>(env, cookie, "PUT", "/api/billing/numbering", { prefix: "INV-", creditPrefix: "CN-", termsDays: 14, nextNumber: 4, nextCreditNumber: 1 });
+    await json(env, cookie, "PUT", "/api/billing/profiles/business-main/numbering", { prefix: "INV-", creditPrefix: "CN-", termsDays: 14, nextNumber: 5, nextCreditNumber: 1 });
+    const back = await json<Err>(env, cookie, "PUT", "/api/billing/profiles/business-main/numbering", { prefix: "INV-", creditPrefix: "CN-", termsDays: 14, nextNumber: 4, nextCreditNumber: 1 });
     expect(back.body.error.code).toBe("number_backwards");
   });
 
@@ -53,15 +53,15 @@ describe("billing settings", () => {
 
     const { env, cookie } = await sessionAs("admin");
     const upload = await app.request(
-      "/api/billing/profile/logo",
+      "/api/billing/profiles/business-main/logo",
       { method: "PUT", headers: { Origin: "http://localhost:8787", "X-Requested-With": "lite-crm", Cookie: cookie, "Content-Type": "image/png" }, body: png(400, 100) },
       env,
     );
     expect(upload.status).toBe(200);
-    const profile = await json<{ hasLogo: boolean }>(env, cookie, "GET", "/api/billing/profile");
-    expect(profile.body.hasLogo).toBe(true);
+    const profile = await json<{ profile: { hasLogo: boolean } }>(env, cookie, "GET", "/api/billing/profiles/business-main");
+    expect(profile.body.profile.hasLogo).toBe(true);
     const lie = await app.request(
-      "/api/billing/profile/logo",
+      "/api/billing/profiles/business-main/logo",
       { method: "PUT", headers: { Origin: "http://localhost:8787", "X-Requested-With": "lite-crm", Cookie: cookie, "Content-Type": "image/png" }, body: "<svg/>" },
       env,
     );
@@ -137,12 +137,12 @@ describe("invoices", () => {
 
   it("sends with gapless numbers under concurrent sends, freezes the seller, emails a working view link", async () => {
     const { env, cookie, jobs, sent, user } = await sessionAs("admin");
-    await json(env, cookie, "PUT", "/api/billing/profile", { legalName: "Acme Labs Ltd", tradingName: "Acme Labs", address: "2 Side St", country: "GB", billingEmail: "billing@acme.example", phone: "", website: "" });
+    await json(env, cookie, "PUT", "/api/billing/profiles/business-main", { legalName: "Acme Labs Ltd", tradingName: "Acme Labs", address: "2 Side St", country: "GB", billingEmail: "billing@acme.example", phone: "", website: "" });
     const first = await wonDeal(env, user.id);
     const second = await wonDeal(env, user.id);
     const a = await newInvoice(env, cookie, first.dealId);
     const b = await newInvoice(env, cookie, second.dealId);
-    const before = Number((await env.DB.prepare("SELECT value FROM settings WHERE key = 'invoice_counter'").first<{ value: string }>())?.value ?? "1");
+    const before = (await env.DB.prepare("SELECT next_invoice FROM business_profiles WHERE id = 'business-main'").first<{ next_invoice: number }>())!.next_invoice;
 
     const [sa, sb] = await Promise.all([
       json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${a.id}/send`, { version: a.version }),
@@ -152,7 +152,7 @@ describe("invoices", () => {
     const numbers = [sa.body.invoice.number, sb.body.invoice.number].sort();
     const fmt = (n: number) => `INV-${String(n).padStart(4, "0")}`;
     expect(numbers).toEqual([fmt(before), fmt(before + 1)]);
-    expect((await env.DB.prepare("SELECT value FROM settings WHERE key = 'invoice_counter'").first<{ value: string }>())?.value).toBe(String(before + 2));
+    expect((await env.DB.prepare("SELECT next_invoice FROM business_profiles WHERE id = 'business-main'").first<{ next_invoice: number }>())?.next_invoice).toBe(before + 2);
 
     // Sending twice is refused; a sent invoice can't be edited or deleted.
     expect((await json<Err>(env, cookie, "POST", `/api/invoices/${a.id}/send`, { version: sa.body.invoice.version })).body.error.code).toBe("not_draft");
@@ -160,7 +160,7 @@ describe("invoices", () => {
     expect((await json<Err>(env, cookie, "DELETE", `/api/invoices/${a.id}`)).body.error.code).toBe("not_draft");
 
     // The profile changes after Send; the sent invoice keeps the old name.
-    await json(env, cookie, "PUT", "/api/billing/profile", { legalName: "Renamed Ltd", tradingName: "Renamed", address: "", country: "", billingEmail: "", phone: "", website: "" });
+    await json(env, cookie, "PUT", "/api/billing/profiles/business-main", { legalName: "Renamed Ltd", tradingName: "Renamed", address: "", country: "", billingEmail: "", phone: "", website: "" });
     const delivery = jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === a.id) as Extract<Job, { type: "invoice.deliver" }>;
     await runJobs(env, jobs);
     const mail = sent.find((m) => String(m.subject).includes(sa.body.invoice.number!));

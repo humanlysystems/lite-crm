@@ -365,7 +365,11 @@ function PaperFrame({ invoice }: { invoice: Invoice }) {
 
 /** The in-paper editor, once the paper's printed parts have loaded. */
 function EditingPaper({ invoice, lists, draft, onChange }: { invoice: Invoice; lists: BillingLists; draft: InvoiceDraft; onChange: (next: InvoiceDraft) => void }) {
-  const paper = useLoad(() => api<{ paper: PaperView }>("GET", `/api/invoices/${invoice.id}/paper`), [invoice.id, invoice.version]);
+  // The seller part follows the From picked while editing, before it's saved.
+  const paper = useLoad(
+    () => api<{ paper: PaperView }>("GET", `/api/invoices/${invoice.id}/paper?business=${encodeURIComponent(draft.businessId)}`),
+    [invoice.id, invoice.version, draft.businessId],
+  );
   if (paper.error) return <p className="err" role="alert">{paper.error}</p>;
   if (!paper.data) return null;
   return <InvoicePaper invoice={invoice} paper={paper.data.paper} lists={lists} draft={draft} onChange={onChange} />;

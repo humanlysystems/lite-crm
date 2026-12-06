@@ -62,6 +62,13 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
     setContact(deal?.primaryContact ?? null);
     setError("");
   }, [open, deal, defaultCurrency, initialStageId, stages]);
+  // A new deal's starting currency can arrive after the sheet opened (it waits for the business profiles): it's
+  // taken until the person picks a currency themselves.
+  const currencyPicked = useRef(false);
+  useEffect(() => {
+    if (!open) currencyPicked.current = false;
+    else if (!deal && !currencyPicked.current) setCurrency(defaultCurrency);
+  }, [open, deal, defaultCurrency]);
   // Stages that arrive after the sheet opened still give it a starting stage, without touching typed fields.
   useEffect(() => {
     const firstStage = stages?.[0];
@@ -122,7 +129,13 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
           </label>
           <label className="dlg-field">
             Currency
-            <select value={currency} onChange={(e) => setCurrency(e.target.value)}>
+            <select
+              value={currency}
+              onChange={(e) => {
+                currencyPicked.current = true;
+                setCurrency(e.target.value);
+              }}
+            >
               {currencyOptions.map((c) => (
                 <option key={c} value={c}>
                   {c}

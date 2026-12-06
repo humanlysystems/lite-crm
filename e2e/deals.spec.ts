@@ -51,7 +51,9 @@ test("convert a lead into a contact, a company and a deal", async ({ page }) => 
 
   await expect(page).toHaveURL(/\/deals\/[0-9A-Z]{26}$/);
   await expect(page.getByRole("heading", { name: company, level: 1 })).toBeVisible();
-  await expect(page.getByText("USD", { exact: true })).toBeVisible();
+  // The amount's currency label beside it; the Currency row in Details says the same.
+  await expect(page.locator(".amount small")).toHaveText("USD");
+  await expect(page.getByLabel("Currency")).toHaveValue("USD");
   await expect(page.getByText("Created from lead Priya Natarajan")).toBeVisible();
   await expect(page.getByRole("link", { name: "Open the lead" })).toBeVisible();
 });
@@ -174,9 +176,13 @@ test("an Admin turns on a currency and makes it the default", async ({ page }) =
   await expect(page.getByRole("alert")).toContainText("EUR is the default. Pick another default first");
   await expect(page.getByRole("checkbox", { name: "Euro" })).toBeChecked();
 
+  // A new deal starts in its business profile's default currency (USD here); Details' Currency moves it to EUR.
   const name = `Euro deal ${tag()}`;
   await newDeal(page, name, "5000");
-  await expect(page.getByText("EUR", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Currency")).toHaveValue("USD");
+  await page.getByLabel("Currency").selectOption("EUR");
+  await expect(page.getByLabel("Currency")).toHaveValue("EUR");
+  await expect(page.locator(".amount small")).toHaveText("EUR");
 });
 
 test("a Manager can give a deal to someone else; Sales can't", async ({ page, browser }) => {

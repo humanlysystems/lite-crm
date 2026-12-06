@@ -69,7 +69,7 @@ const toolbarStatus = (page: Page) => page.locator(".toolbar > .status");
 // rather than its visibility, and scope it to the toolbar so an open sheet's own heading isn't matched too.
 const toolbarHeading = (page: Page) => page.locator(".toolbar h2");
 
-test("Accounts sets up a tax rate and payment link; the business profile stays read-only for them", async ({ page }) => {
+test("Accounts sets up a tax rate and payment link; business profile details stay read-only for them", async ({ page }) => {
   await signInAs(page, "accounts", "Avery Accounts");
   // Accounts reads the CRM but doesn't edit it, and has the billing pages. The old Tax link lands on Invoices › Tax rates.
   await page.goto("/settings/tax");
@@ -84,10 +84,6 @@ test("Accounts sets up a tax rate and payment link; the business profile stays r
   // Exact: the row's "Prints as …" line repeats the label.
   await expect(page.getByText(`${rate} 5%`, { exact: true })).toBeVisible();
   await expect(page.getByText(`Prints as ${rate} 5%`)).toBeVisible();
-  await page.getByRole("link", { name: "Numbering", exact: true }).click();
-  await expect(page).toHaveURL(/\/settings\/invoices\/numbering$/);
-  await expect(page.getByLabel("Next invoice number")).toHaveValue(/\d{4}$/);
-
   // Templates: the mock's cards, each drawn from the server's sample paper. A card opens the wide preview;
   // "Copy and edit" starts a new template from it. Nothing is saved, so the default stays as other tests expect.
   await page.getByRole("link", { name: "Templates", exact: true }).click();
@@ -104,9 +100,9 @@ test("Accounts sets up a tax rate and payment link; the business profile stays r
   await editor.getByRole("button", { name: "Cancel" }).click();
   await expect(editor).toHaveCount(0);
 
+  // Payment methods is online payment only; bank accounts belong to a business profile.
   await page.goto("/settings/payment-details");
-  await expect(page).toHaveURL(/\/settings\/payment-methods\/bank-accounts$/);
-  await page.getByRole("link", { name: "Online", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings\/payment-methods$/);
   const link = `Card ${tag()}`;
   await page.getByRole("button", { name: "Add online method" }).click();
   const linkSheet = page.getByRole("dialog", { name: "Add online method" });
@@ -115,11 +111,19 @@ test("Accounts sets up a tax rate and payment link; the business profile stays r
   await linkSheet.getByRole("button", { name: "Add method" }).click();
   await expect(page.getByLabel("Online payment")).toContainText(link);
 
-  // Business profile: Accounts open it for the tax IDs, but only an Admin changes the details.
-  await page.getByRole("link", { name: "Business profile" }).click();
+  // Business profiles: Accounts open them for tax IDs, bank accounts and numbers, but only an Admin changes the
+  // details or adds a profile. The old Numbering link lands on the list.
+  await page.goto("/settings/invoices/numbering");
+  await expect(page).toHaveURL(/\/settings\/business$/);
+  await expect(page.getByRole("button", { name: "Add business profile" })).toHaveCount(0);
+  await page.getByRole("button", { name: /^Edit / }).first().click();
   await expect(page.getByLabel("Legal name")).toBeDisabled();
   await page.getByRole("link", { name: "Tax IDs", exact: true }).click();
   await expect(page.getByRole("button", { name: "Add ID" })).toBeVisible();
+  await page.getByRole("link", { name: "Invoice numbers", exact: true }).click();
+  await expect(page.getByLabel("Next invoice number")).toHaveValue(/\d{4}$/);
+  await page.getByRole("link", { name: "Bank accounts", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Add bank account" })).toBeVisible();
 });
 
 test("a draft shows the picked template's look while it's being edited", async ({ page }) => {

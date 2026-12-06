@@ -5,7 +5,8 @@ import { OwnerSelect } from "../../components/OwnerSelect";
 import { Sheet } from "../../components/Sheet";
 import { Timeline } from "../../components/Timeline";
 import { ApiError, api } from "../../lib/api";
-import { type Deal, type DealDetail, type Stage, calendarDate, days, loadStages } from "../../lib/deals";
+import { profileName, useProfiles } from "../../lib/business-profiles";
+import { type Deal, type DealDetail, type Stage, calendarDate, days, loadStages, useCurrencies } from "../../lib/deals";
 import { personLabel } from "../../lib/directory";
 import { errorMessage } from "../../lib/errors";
 import { formatMoney } from "../../lib/money";
@@ -74,6 +75,7 @@ export function DealPage({ me, id }: { me: Me; id: string }) {
 
   const moveTo = (stageId: string) => write(() => api("POST", `/api/deals/${deal.id}/stage`, { version: deal.version, stageId }));
   const setOwner = (ownerId: string | null) => write(() => api("PATCH", `/api/deals/${deal.id}`, { version: deal.version, ownerId }));
+  const setIssuer = (change: { businessId: string } | { currency: string }) => write(() => api("PATCH", `/api/deals/${deal.id}`, { version: deal.version, ...change }));
 
   // A stage that's since been removed from the pipeline still shows, so a deal sitting in it reads right.
   const bar = stages.some((s) => s.id === deal.stage.id) ? stages : [...stages, { ...deal.stage }];
@@ -219,6 +221,7 @@ export function DealPage({ me, id }: { me: Me; id: string }) {
               <dd>
                 <OwnerSelect me={me.user} owner={deal.owner} disabled={!editable} onChange={(ownerId) => void setOwner(ownerId)} />
               </dd>
+              <DealIssuerRows deal={deal} disabled={!editable} onChange={(change) => void setIssuer(change)} />
               {deal.sourceLeadId && (
                 <>
                   <dt>From lead</dt>
@@ -317,5 +320,44 @@ function ReopenDialog({ deal, open, onClose, onDone }: { deal: Deal; open: boole
         </div>
       </form>
     </Sheet>
+  );
+}
+
+/**
+ * Business and Currency (business-entities mock, frame 3): which entity the deal's invoices and documents come
+ * from, and in what currency. Both offer only what's live: profiles not deleted, currencies turned on. A value
+ * that is no longer offered (a currency turned off since) still shows as the selected option.
+ */
+function DealIssuerRows({ deal, disabled, onChange }: { deal: Deal; disabled: boolean; onChange: (change: { businessId: string } | { currency: string }) => void }) {
+  const profiles = useProfiles();
+  const currencies = useCurrencies();
+  const codes = [...new Set([deal.currency, ...(currencies?.enabled ?? [])])].sort();
+  return (
+    <>
+      {profiles && profiles.length > 0 && (
+        <>
+          <dt>Business</dt>
+          <dd>
+            <select className="inline" aria-label="Business" value={deal.businessId} disabled={disabled} onChange={(e) => onChange({ businessId: e.target.value })}>
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {profileName(p)}
+                </option>
+              ))}
+            </select>
+          </dd>
+        </>
+      )}
+      <dt>Currency</dt>
+      <dd>
+        <select className="inline" aria-label="Currency" value={deal.currency} disabled={disabled} onChange={(e) => onChange({ currency: e.target.value })}>
+          {codes.map((code) => (
+            <option key={code} value={code}>
+              {code}
+            </option>
+          ))}
+        </select>
+      </dd>
+    </>
   );
 }

@@ -13,6 +13,7 @@ import {
   MinorAmount,
   type PocRow,
   assertEnabledCurrency,
+  assertLiveProfile,
   assertLiveRecord,
   daysBetween,
   daysPerStage,
@@ -23,7 +24,7 @@ import {
   resolveStage,
   todayUtc,
 } from "../crm/deals";
-import { getCurrencies } from "../crm/currencies";
+import { newDealCurrency } from "../crm/currencies";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
 import { assertVisible, canSee, guardRecord, ownerScope, relatedScope, scopeFilter } from "../crm/visibility";
@@ -45,6 +46,7 @@ const DealFields = z.object({
   ownerId: Id.nullable().optional(),
   amount: MinorAmount.optional(),
   currency: Currency.optional(),
+  businessId: Id.optional(),
   expectedClose: DateOnly.nullable().optional(),
   nextStep: text(500).optional(),
 });
@@ -331,7 +333,8 @@ export const dealRoutes = new Hono<AppEnv>()
     // A deal you create is yours unless you say otherwise, as with leads.
     const ownerId = body.ownerId === undefined ? actor.id : body.ownerId;
     assertOwnerChangeAllowed(actor, null, ownerId);
-    const currency = body.currency ?? (await getCurrencies(db)).default;
+    const currency = body.currency ?? (await newDealCurrency(db));
+    if (body.businessId) await assertLiveProfile(db, body.businessId);
     const [stageId] = await Promise.all([
       resolveStage(db, body.stageId),
       assertActiveOwner(db, ownerId),
@@ -354,6 +357,7 @@ export const dealRoutes = new Hono<AppEnv>()
           stageId,
           amount: body.amount ?? 0,
           currency,
+          businessId: body.businessId ?? null,
           expectedClose: body.expectedClose ?? null,
           nextStep: body.nextStep ?? "",
           sourceLeadId: null,
@@ -385,6 +389,10 @@ export const dealRoutes = new Hono<AppEnv>()
     if (body.currency !== undefined) {
       await assertEnabledCurrency(db, body.currency);
       next.currency = body.currency;
+    }
+    if (body.businessId !== undefined) {
+      await assertLiveProfile(db, body.businessId);
+      next.business_id = body.businessId;
     }
     // An Admin may have linked another rep's company or contact, which the rep can't pick themselves. With other
     // reps' records visible, the form sends that link back unchanged on every save, so an unchanged link the

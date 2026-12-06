@@ -2,7 +2,7 @@ import { z } from "zod";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { notFound, text } from "./common";
-import { getCurrencies } from "./currencies";
+import { newDealCurrency } from "./currencies";
 import { DateOnly, MinorAmount, assertEnabledCurrency, assertLiveRecord, newDealStatements, resolveStage } from "./deals";
 import { type LeadRow, leadJson } from "./leads";
 import { InvalidDomainError, emailDomain, isFreeMailDomain, normaliseDomain } from "./normalise";
@@ -140,7 +140,7 @@ export async function convertLead(
   // ---- deal ----
   let deal: Parameters<typeof newDealStatements>[1] | null = null;
   if (input.deal) {
-    const currency = input.deal.currency ?? (await getCurrencies(db)).default;
+    const currency = input.deal.currency ?? (await newDealCurrency(db));
     await assertEnabledCurrency(db, currency);
     deal = {
       id: newId(),

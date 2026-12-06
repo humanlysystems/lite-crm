@@ -220,6 +220,16 @@ export const settingsRoutes = new Hono<AppEnv>()
     if (stranded.length) {
       throw new AppError(409, "currency_in_use", `Open deals still use ${stranded.join(", ")}. Change their currency or close them first.`);
     }
+    // A business profile's default currency is where its new deals start, so it stays on while a profile uses it.
+    const { results: profileDefaults } = await c.env.DB.prepare("SELECT legal_name, default_currency FROM business_profiles WHERE archived_at IS NULL").all<{
+      legal_name: string;
+      default_currency: string;
+    }>();
+    const usedAsDefault = profileDefaults.find((p) => !body.enabled.includes(p.default_currency));
+    if (usedAsDefault) {
+      const who = usedAsDefault.legal_name || "A business profile";
+      throw new AppError(409, "currency_profile_default", `${who} starts its deals in ${usedAsDefault.default_currency}. Change its default currency first.`);
+    }
     const actor = c.get("user");
     const value = { enabled: [...new Set(body.enabled)].sort(), default: body.default };
     await c.env.DB.batch([

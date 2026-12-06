@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Icon, type IconName } from "../../components/Icon";
+import { formatNumber, profileName } from "../../lib/business-profiles";
 import { dayOnly, longWhen, shortWhen } from "../../lib/format";
 import {
   type ApprovalEntry,
@@ -189,6 +190,7 @@ function DraftSide({ invoice, lists, canWrite, editing, draft, onDraft, actions 
       )}
       {editing && <EditFields invoice={invoice} draft={draft} onDraft={onDraft} />}
       <ApprovalRoute invoice={invoice} lists={lists} />
+      <IssuerRows invoice={invoice} lists={lists} canWrite={canWrite && !actions.busy} draft={draft} onDraft={onDraft} />
       <ShowOnInvoice invoice={invoice} lists={lists} canWrite={canWrite && !actions.busy} draft={draft} onDraft={onDraft} />
       {invoice.dealOwner && !isCredit && (
         <>
@@ -210,10 +212,73 @@ function DraftSide({ invoice, lists, canWrite, editing, draft, onDraft, actions 
   );
 }
 
+/** The default enabled account of a profile in a currency, as a new draft starts with it; none: no account. */
+function defaultBankIds(lists: BillingLists, businessId: string, currency: string): string[] {
+  const offered = lists.bankAccounts.filter((b) => b.enabled && b.businessId === businessId && b.currency === currency);
+  const pick = offered.find((b) => b.isDefault) ?? (offered.length === 1 ? offered[0] : undefined);
+  return pick ? [pick.id] : [];
+}
+
+/**
+ * Details (business-entities mock, frame 4): From and Currency start from the deal and can change while it's a
+ * draft; the ticked bank account moves with them, to that profile's default in that currency. A credit note keeps
+ * its invoice's, so both are text there. The number comes from From's series when it's sent.
+ */
+function IssuerRows({ invoice, lists, canWrite, draft, onDraft }: { invoice: Invoice; lists: BillingLists; canWrite: boolean; draft: InvoiceDraft; onDraft: (next: InvoiceDraft) => void }) {
+  const profile = lists.profiles.find((p) => p.id === draft.businessId);
+  const isCredit = invoice.kind === "credit_note";
+  const change = (businessId: string, currency: string) => onDraft({ ...draft, businessId, currency, bankAccountIds: defaultBankIds(lists, businessId, currency) });
+  const currencies = [...new Set([draft.currency, ...lists.currencies])].sort();
+  const next = profile && (isCredit ? formatNumber(profile.creditPrefix, profile.nextCredit) : formatNumber(profile.invoicePrefix, profile.nextInvoice));
+  return (
+    <>
+      <p className="section-title">Details</p>
+      <dl className="props">
+        <dt>From</dt>
+        <dd>
+          {isCredit ? (
+            profile && profileName(profile)
+          ) : (
+            <select className="inline" aria-label="From" value={draft.businessId} disabled={!canWrite} onChange={(e) => change(e.target.value, draft.currency)}>
+              {lists.profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {profileName(p)}
+                </option>
+              ))}
+            </select>
+          )}
+        </dd>
+        <dt>Currency</dt>
+        <dd>
+          {isCredit ? (
+            draft.currency
+          ) : (
+            <select className="inline" aria-label="Currency" value={draft.currency} disabled={!canWrite} onChange={(e) => change(draft.businessId, e.target.value)}>
+              {currencies.map((code) => (
+                <option key={code} value={code}>
+                  {code}
+                </option>
+              ))}
+            </select>
+          )}
+        </dd>
+        {next && (
+          <>
+            <dt>Number</dt>
+            <dd className="faint">{next} when sent</dd>
+          </>
+        )}
+      </dl>
+    </>
+  );
+}
+
 /** "Show on invoice": which bank accounts and payment links print, and the seal. */
 function ShowOnInvoice({ invoice, lists, canWrite, draft, onDraft }: { invoice: Invoice; lists: BillingLists; canWrite: boolean; draft: InvoiceDraft; onDraft: (next: InvoiceDraft) => void }) {
   const isInvoice = invoice.kind === "invoice";
-  const banks = isInvoice ? lists.bankAccounts.filter((b) => b.enabled && b.currency === invoice.currency) : [];
+  // Only the From profile's accounts in the draft's currency (mock frame 4): they follow both dropdowns.
+  const banks = isInvoice ? lists.bankAccounts.filter((b) => b.enabled && b.businessId === draft.businessId && b.currency === draft.currency) : [];
+  const profile = lists.profiles.find((p) => p.id === draft.businessId);
   const links = isInvoice ? lists.paymentLinks.filter((l) => l.enabled) : [];
   const sealMode = lists.seal.mode;
   const toggle = (list: string[], id: string, on: boolean) => (on ? [...list, id] : list.filter((x) => x !== id));
@@ -237,9 +302,9 @@ function ShowOnInvoice({ invoice, lists, canWrite, draft, onDraft }: { invoice: 
             Pay online with {l.name}
           </label>
         ))}
-        {isInvoice && banks.length === 0 && links.length === 0 && !lists.stripeOn && (
-          <p className="faint" style={{ fontSize: ".8125rem", margin: "0 0 8px" }}>
-            No {invoice.currency} bank account or payment link yet. An Admin or Accounts person adds them in Settings.
+        {isInvoice && banks.length === 0 && (
+          <p className="faint" style={{ margin: "0 0 8px" }}>
+            No {draft.currency} bank account on {profile ? profileName(profile) : "this business"}. Add one in its Bank accounts tab.
           </p>
         )}
         {sealMode !== "never" && (
@@ -287,7 +352,7 @@ function EditFields({ invoice, draft, onDraft }: { invoice: Invoice; draft: Invo
         </label>
         <TaxIdsEditor taxIds={draft.billTo.taxIds} onChange={(taxIds) => setBillTo({ taxIds })} />
       </div>
-      <p className="section-title">Details</p>
+      <p className="section-title">Due date and notes</p>
       <div className="box">
         {invoice.kind === "invoice" && (
           <label className="dlg-field">

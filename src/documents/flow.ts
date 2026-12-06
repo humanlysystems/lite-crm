@@ -1,6 +1,6 @@
 import { auditStatement } from "../audit";
 import { emitSafely } from "../events";
-import { getBusinessProfile } from "../invoices/billing-settings";
+import { DEFAULT_PROFILE_ID_SQL } from "../invoices/billing-settings";
 import { dataUrl } from "../invoices/images";
 import { sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
@@ -25,6 +25,7 @@ import {
   parseOptions,
   parseRouteDraft,
   subjectFacts,
+  profileForDocument,
 } from "./repo";
 
 // The life of a sent document (design §8): Send freezes the copy and writes the route; a job renders the
@@ -210,6 +211,7 @@ export async function sendDocument(env: Env, documentId: string, version: number
   if (doc.version !== version) throw new AppError(409, "stale", "This document changed since you opened it. Reload and try again.");
   // The draft keeps its {{fields}} so the preview can show where each value comes from; Send fills them
   // with the record's values as they are now, and the filled text is what gets frozen and hashed.
+  const issuer = await profileForDocument(env.DB, doc);
   const body = await bodyFilledForSend(env.DB, doc, actorId);
   const missing = remainingPlaceholders(body);
   if (missing.length) throw new AppError(400, "missing_fields", `Fill in ${missing.map((m) => `{{${m}}}`).join(", ")} before sending.`);
@@ -241,10 +243,13 @@ export async function sendDocument(env: Env, documentId: string, version: number
   );
   const statements = [
     env.DB.prepare(
-      `UPDATE documents SET status = 'sent', body_markdown = ?, sent_at = ?, expires_at = ?, sender_id = ?, original_key = NULL, original_sha256 = NULL, final_key = NULL,
-              final_sha256 = NULL, completed_at = NULL, last_reminded_at = NULL, version = version + 1, updated_at = ?, updated_by = ?
-        WHERE id = ? AND status = 'draft' AND version = ?`,
-    ).bind(body, at, expires, actorId, at, actorId, documentId, version),
+      `UPDATE documents SET status = 'sent', body_markdown = ?, sent_at = ?, expires_at = ?, sender_id = ?, business_id = ?, original_key = NULL, original_sha256 = NULL,
+              final_key = NULL, final_sha256 = NULL, completed_at = NULL, last_reminded_at = NULL, version = version + 1, updated_at = ?, updated_by = ?
+        WHERE id = ? AND status = 'draft' AND version = ?
+          -- The entity frozen on it is still the deal's (or the default, for a contact or lead): a deal moved to
+          -- another profile since the body was filled refuses the Send, rather than freeze a mismatch.
+          AND ? = COALESCE((SELECT business_id FROM deals WHERE id = ? AND ? = 'deal'), ${DEFAULT_PROFILE_ID_SQL})`,
+    ).bind(body, at, expires, actorId, issuer.id, at, actorId, documentId, version, issuer.id, doc.subject_id, doc.subject_type),
     // Rows of an earlier round (a returned send) stay for the record, cancelled.
     env.DB.prepare(`UPDATE route_recipients SET status = 'cancelled', token_hash = NULL WHERE subject_type = 'document' AND subject_id = ? AND status = 'waiting' AND ${guard}`).bind(
       documentId,
@@ -292,14 +297,14 @@ export async function sendDocument(env: Env, documentId: string, version: number
 
 // --- After Send: original PDF, then open the step ------------------------------------------------------
 
-async function companyName(env: Env): Promise<string> {
-  const profile = await getBusinessProfile(env.DB);
+async function companyName(env: Env, doc: DocumentRow): Promise<string> {
+  const profile = await profileForDocument(env.DB, doc);
   return profile.legalName || profile.tradingName || (await getSetting(env.DB, COMPANY_NAME_KEY)) || env.APP_NAME;
 }
 
 /** The view every render of this document uses. */
 export async function documentView(env: Env, doc: DocumentRow) {
-  return { title: doc.title, typeLabel: doc.type_label, companyName: await companyName(env), bodyMarkdown: doc.body_markdown };
+  return { title: doc.title, typeLabel: doc.type_label, companyName: await companyName(env, doc), bodyMarkdown: doc.body_markdown };
 }
 
 /** The job after Send. Idempotent: a retry skips the render if it's done and emails nobody twice. */
@@ -475,8 +480,8 @@ interface SealImage {
   image: string;
 }
 
-async function currentSeal(env: Env): Promise<SealImage | null> {
-  const { sealKey } = await getBusinessProfile(env.DB);
+async function currentSeal(env: Env, doc: DocumentRow): Promise<SealImage | null> {
+  const { sealKey } = await profileForDocument(env.DB, doc);
   const object = sealKey ? await env.FILES.get(sealKey) : null;
   return sealKey && object ? { key: sealKey, image: dataUrl("image/png", await object.arrayBuffer()) } : null;
 }
@@ -506,7 +511,7 @@ export async function completeDocument(env: Env, documentId: string): Promise<vo
   const route = await loadDocRoute(env.DB, documentId);
   const signatures: SignatureBlock[] = [];
   // Read once: every sealed signature carries the same seal, and its key is recorded below.
-  const seal = parseOptions(doc.options).needsSeal ? await currentSeal(env) : null;
+  const seal = parseOptions(doc.options).needsSeal ? await currentSeal(env, doc) : null;
   for (const r of route.filter((x) => x.role === "sign" && x.status === "signed")) {
     signatures.push({ name: r.name, email: r.email, typedName: r.typed_name, signedAt: (r.acted_at ?? "").replace("T", " ").slice(0, 19), image: r.signature_image, seal: await sealFor(env, doc, r, seal) });
   }

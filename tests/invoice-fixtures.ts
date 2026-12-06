@@ -11,6 +11,7 @@ export interface Invoice {
   number: string | null;
   status: string;
   version: number;
+  businessId: string;
   totalMinor: number;
   subtotalMinor: number;
   taxMinor: number;

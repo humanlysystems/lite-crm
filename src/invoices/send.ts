@@ -4,7 +4,7 @@ import { type EventEnvelope, emitEvent } from "../events";
 import { randomToken, sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
 import { MINUTE, iso, nowIso } from "../lib/time";
-import { COUNTER_KEYS, formatNumber, getBusinessProfile, getCounter, getInvoiceSettings, getPrintApproverName, getSealMode, sealApplies } from "./billing-settings";
+import { SERIES, formatNumber, getBusinessProfile, getPrintApproverName, getSealMode, sealApplies, seriesOf } from "./billing-settings";
 import { renderInvoicePdf } from "./pdf";
 import { type ApprovedBy, formatAmount, formatDate } from "./render";
 import { type InvoiceRow, type InvoiceSnapshot, type LineRow, buildSnapshot, invoiceJson, loadInvoice, loadLines, todayInZone } from "./repo";
@@ -28,11 +28,11 @@ export const viewPath = (token: string) => `/i/${token}`;
  * a seal to apply. Called when someone sends or submits for approval (design §7: the seal needs "Can apply
  * company seal", and every use is audited).
  */
-export async function sealCheck(env: Env, invoice: Pick<InvoiceRow, "apply_seal">, userId: string): Promise<boolean> {
+export async function sealCheck(env: Env, invoice: Pick<InvoiceRow, "apply_seal" | "business_id">, userId: string): Promise<boolean> {
   if (!sealApplies(await getSealMode(env.DB), invoice.apply_seal)) return false;
   const user = await env.DB.prepare("SELECT can_apply_seal FROM users WHERE id = ? AND active = 1").bind(userId).first<{ can_apply_seal: number }>();
   if (user?.can_apply_seal !== 1) throw new AppError(403, "seal_not_allowed", "This invoice carries the company seal, and you don't have permission to apply it. Ask an Admin.");
-  if (!(await getBusinessProfile(env.DB)).sealKey) throw new AppError(400, "no_seal", "Upload the company seal under Business details first.");
+  if (!(await getBusinessProfile(env.DB, invoice.business_id)).sealKey) throw new AppError(400, "no_seal", "Upload this business profile's company seal under Branding first.");
   return true;
 }
 
@@ -133,11 +133,10 @@ export interface SendOptions {
 }
 
 /**
- * Gives the draft its number and freezes it, in one D1 batch (design §7):
- *   1. make sure the counter row exists;
- *   2. set number, status 'sent' and the snapshot, only if the draft is unchanged (version) AND the counter
- *      still holds the number we read;
- *   3. move the counter on, only if step 2 changed a row.
+ * Gives the draft its number from its business profile's series and freezes it, in one D1 batch (design §7):
+ *   1. set number, status 'sent' and the snapshot, only if the draft is unchanged (version) AND the profile's
+ *      counter still holds the number we read;
+ *   2. move that counter on, only if step 1 changed a row.
  * A batch is one transaction, so either both happen or neither: a lost race or a stale edit leaves no gap.
  */
 export async function sendInvoice(env: Env, invoiceId: string, version: number, actorId: string, options: SendOptions = {}): Promise<{ invoice: InvoiceRow; viewToken: string }> {
@@ -153,11 +152,10 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
     if (invoice.kind === "invoice" && !billTo.email.trim()) throw new AppError(400, "no_email", "Add the email the invoice goes to before sending.");
 
     const sealed = await sealCheck(env, invoice, options.sealUserId ?? actorId);
-    const [settings, counter, built, profile, printApprover, lines, timeZone] = await Promise.all([
-      getInvoiceSettings(env.DB),
-      getCounter(env.DB, invoice.kind),
+    const [built, profile, printApprover, lines, timeZone] = await Promise.all([
       buildSnapshot(env, invoice, "send"),
-      getBusinessProfile(env.DB),
+      // The invoice's own entity: its counter gives the number, and its seal file is recorded.
+      getBusinessProfile(env.DB, invoice.business_id),
       getPrintApproverName(env.DB),
       // For the frozen invoice.sent event. Read after the invoice, so an edit of the lines since then has moved the
       // version and the numbering UPDATE below (guarded on it) refuses: the event never describes other lines.
@@ -168,8 +166,10 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
     // turning the switch later never changes an invoice already sent. The seal file in use now is recorded,
     // so later previews show the seal this PDF carries.
     const snapshot: InvoiceSnapshot = { ...built, approvedBy: printApprover ? (options.approvedBy ?? null) : null, sealed, sealKey: sealed ? profile.sealKey : null };
-    const number = formatNumber(invoice.kind === "credit_note" ? settings.creditPrefix : settings.prefix, counter);
-    const counterKey = COUNTER_KEYS[invoice.kind];
+    const series = seriesOf(profile, invoice.kind);
+    const counter = series.next;
+    const number = formatNumber(series.prefix, counter);
+    const counterColumn = SERIES[invoice.kind].counter;
     const viewToken = randomToken();
     const viewTokenHash = await sha256Hex(viewToken);
     const now = nowIso();
@@ -193,21 +193,22 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
     };
     const sentEvent = lines ? JSON.stringify(sentEventEnvelope(committed, lines)) : null;
 
+    // The profile must still be live: a profile deleted since it was read moved this draft to the default
+    // (bumping its version), and its counter is never used again.
     const statements = [
-      env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES (?, '1', ?) ON CONFLICT(key) DO NOTHING").bind(counterKey, now),
       env.DB
         .prepare(
-          `UPDATE invoices SET number = ?, status = 'sent', snapshot = ?, issue_date = ?, sent_at = ?, view_token_hash = ?,
+          `UPDATE invoices SET number = ?, business_id = ?, status = 'sent', snapshot = ?, issue_date = ?, sent_at = ?, view_token_hash = ?,
                   delivery_status = 'pending', delivery_error = '', delivery_pending_since = ?, delivery_pending_for = ?, delivery_queued_at = NULL,
                   delivery_claim_id = NULL, delivery_claimed_at = NULL,
                   sent_event_owed = CASE WHEN kind = 'invoice' THEN 1 ELSE 0 END,
                   sent_event_payload = CASE WHEN kind = 'invoice' THEN ? ELSE NULL END,
                   version = version + 1, updated_at = ?, updated_by = ?
             WHERE id = ? AND status = ? AND version = ?
-              AND (SELECT value FROM settings WHERE key = ?) = ?`,
+              AND (SELECT ${counterColumn} FROM business_profiles WHERE id = ? AND archived_at IS NULL) = ?`,
         )
-        .bind(number, snapshotJson, today, now, viewTokenHash, now, viewTokenHash, sentEvent, now, actorId, invoiceId, from, version, counterKey, String(counter)),
-      env.DB.prepare("UPDATE settings SET value = ?, updated_at = ? WHERE key = ? AND value = ? AND changes() = 1").bind(String(counter + 1), now, counterKey, String(counter)),
+        .bind(number, profile.id, snapshotJson, today, now, viewTokenHash, now, viewTokenHash, sentEvent, now, actorId, invoiceId, from, version, profile.id, counter),
+      env.DB.prepare(`UPDATE business_profiles SET ${counterColumn} = ? WHERE id = ? AND ${counterColumn} = ? AND changes() = 1`).bind(counter + 1, profile.id, counter),
     ];
     // A credit note voids the invoice it credits when it is sent, in the same transaction.
     if (invoice.kind === "credit_note" && invoice.credits_invoice_id) {
@@ -221,7 +222,7 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
       );
     }
     const results = await env.DB.batch(statements);
-    if (results[1]!.meta.changes === 1) {
+    if (results[0]!.meta.changes === 1) {
       // Committed: the invoice is numbered and sent. Anything that fails from here must not look like a refused
       // Send, or a caller would treat this invoice as sent by someone else and never queue its email.
       try {

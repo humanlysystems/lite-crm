@@ -1,15 +1,19 @@
+import { AppError } from "../lib/errors";
 import { getSetting } from "../settings-repo";
 
-// Invoicing settings kept as JSON in `settings` (design §7). Counters live under their own keys so Send can
-// compare-and-set them without rewriting the rest.
+// Invoicing settings kept as JSON in `settings` (design §7), and the business profiles: one row per legal entity
+// we invoice from (migration 0021). Each profile numbers its own invoices; Send compare-and-sets its counter.
 
-export const BUSINESS_PROFILE_KEY = "business_profile";
-export const INVOICE_SETTINGS_KEY = "invoice_settings";
-/** Next number to give, as a decimal string. One counter per kind keeps each series gapless. */
-export const COUNTER_KEYS = { invoice: "invoice_counter", credit_note: "credit_note_counter" } as const;
-export type InvoiceKind = keyof typeof COUNTER_KEYS;
+export type InvoiceKind = "invoice" | "credit_note";
+
+/** The counter column and prefix of each series on a profile row. Fixed names, safe to put into SQL. */
+export const SERIES = {
+  invoice: { counter: "next_invoice", prefix: "invoice_prefix" },
+  credit_note: { counter: "next_credit", prefix: "credit_prefix" },
+} as const;
 
 export interface BusinessProfile {
+  id: string;
   legalName: string;
   tradingName: string;
   address: string;
@@ -17,47 +21,91 @@ export interface BusinessProfile {
   billingEmail: string;
   phone: string;
   website: string;
+  defaultCurrency: string;
   /** R2 keys in FILES. Old files are kept when replaced: sent invoices drew the old ones. */
   logoKey: string | null;
   iconKey: string | null;
   sealKey: string | null;
-}
-
-export const EMPTY_PROFILE: BusinessProfile = {
-  legalName: "",
-  tradingName: "",
-  address: "",
-  country: "",
-  billingEmail: "",
-  phone: "",
-  website: "",
-  logoKey: null,
-  iconKey: null,
-  sealKey: null,
-};
-
-export interface InvoiceSettings {
-  prefix: string;
+  invoicePrefix: string;
   creditPrefix: string;
+  nextInvoice: number;
+  nextCredit: number;
   termsDays: number;
+  isDefault: boolean;
+  archivedAt: string | null;
 }
 
-export const DEFAULT_INVOICE_SETTINGS: InvoiceSettings = { prefix: "INV-", creditPrefix: "CN-", termsDays: 30 };
-
-export async function getBusinessProfile(db: D1Database): Promise<BusinessProfile> {
-  const raw = await getSetting(db, BUSINESS_PROFILE_KEY);
-  return { ...EMPTY_PROFILE, ...(raw ? (JSON.parse(raw) as Partial<BusinessProfile>) : {}) };
+export interface BusinessProfileRow {
+  id: string;
+  legal_name: string;
+  trading_name: string;
+  address: string;
+  country: string;
+  billing_email: string;
+  phone: string;
+  website: string;
+  default_currency: string;
+  logo_key: string | null;
+  icon_key: string | null;
+  seal_key: string | null;
+  invoice_prefix: string;
+  credit_prefix: string;
+  next_invoice: number;
+  next_credit: number;
+  terms_days: number;
+  is_default: number;
+  archived_at: string | null;
 }
 
-export async function getInvoiceSettings(db: D1Database): Promise<InvoiceSettings> {
-  const raw = await getSetting(db, INVOICE_SETTINGS_KEY);
-  return { ...DEFAULT_INVOICE_SETTINGS, ...(raw ? (JSON.parse(raw) as Partial<InvoiceSettings>) : {}) };
+export const profileFromRow = (r: BusinessProfileRow): BusinessProfile => ({
+  id: r.id,
+  legalName: r.legal_name,
+  tradingName: r.trading_name,
+  address: r.address,
+  country: r.country,
+  billingEmail: r.billing_email,
+  phone: r.phone,
+  website: r.website,
+  defaultCurrency: r.default_currency,
+  logoKey: r.logo_key,
+  iconKey: r.icon_key,
+  sealKey: r.seal_key,
+  invoicePrefix: r.invoice_prefix,
+  creditPrefix: r.credit_prefix,
+  nextInvoice: r.next_invoice,
+  nextCredit: r.next_credit,
+  termsDays: r.terms_days,
+  isDefault: r.is_default === 1,
+  archivedAt: r.archived_at,
+});
+
+/** SQL for the default profile's id, for use inside other statements (new deals take it). */
+export const DEFAULT_PROFILE_ID_SQL = "(SELECT id FROM business_profiles WHERE is_default = 1 AND archived_at IS NULL)";
+
+/**
+ * A profile by id, or the default one when `id` is null or names nothing. Archived profiles are still returned
+ * by id: an invoice or document drawn from one keeps its details. NULL ids come from rows written before
+ * migration 0021 added the column, and read as the default.
+ */
+export async function getBusinessProfile(db: D1Database, id: string | null = null): Promise<BusinessProfile> {
+  const row = await db
+    .prepare("SELECT * FROM business_profiles WHERE id = ? OR (is_default = 1 AND archived_at IS NULL) ORDER BY id IS ? DESC LIMIT 1")
+    .bind(id, id)
+    .first<BusinessProfileRow>();
+  // Migration 0021 always creates the default, and the default can't be removed; this only guards a broken database.
+  if (!row) throw new AppError(500, "no_business_profile", "No business profile is set up.");
+  return profileFromRow(row);
 }
 
-export async function getCounter(db: D1Database, kind: InvoiceKind): Promise<number> {
-  const raw = await getSetting(db, COUNTER_KEYS[kind]);
-  const n = raw ? Number.parseInt(raw, 10) : 1;
-  return Number.isSafeInteger(n) && n > 0 ? n : 1;
+/** The profile a deal invoices and writes documents from: its own, or the default when it has none. */
+export async function getBusinessProfileForDeal(db: D1Database, dealId: string | null): Promise<BusinessProfile> {
+  const deal = dealId ? await db.prepare("SELECT business_id FROM deals WHERE id = ?").bind(dealId).first<{ business_id: string | null }>() : null;
+  return getBusinessProfile(db, deal?.business_id ?? null);
+}
+
+/** The next number a profile gives for `kind`, and the prefix it prints with. */
+export function seriesOf(profile: BusinessProfile, kind: InvoiceKind): { prefix: string; next: number } {
+  return kind === "credit_note" ? { prefix: profile.creditPrefix, next: profile.nextCredit } : { prefix: profile.invoicePrefix, next: profile.nextInvoice };
 }
 
 /** "INV-" + 42 → "INV-0042". Four digits keep early numbers sortable; longer numbers simply grow. */
