@@ -30,20 +30,20 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "1.10.2",
+    "@cloudflare/vitest-plugin": "^1.10.3",
     "@fontsource/ibm-plex-mono": "5.3.0",
     "@fontsource/ibm-plex-sans": "5.3.0",
     "@playwright/test": "1.65.2",
     "@tailwindcss/vite": "4.3.5",
-    "@types/node": "24.19.4",
+    "@types/node": "^26.6.11",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
     "tailwindcss": "4.3.5",
-    "typescript": "5.9.3",
+    "typescript": "^7.0.2",
     "vite": "8.4.1",
-    "vitest": "4.1.12",
-    "wrangler": "4.170.0"
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.0"
   },
   "cloudflare": {
     "bindings": {
@@ -54,5 +54,8 @@
         "description": "Secret of an **invisible** [Turnstile](https://developers.cloudflare.com/turnstile/) widget for your CRM hostname. Put the widget's site key in `TURNSTILE_SITE_KEY` afterwards."
       }
     }
+  },
+  "overrides": {
+    "ws": "^8.23.1"
   }
 }
