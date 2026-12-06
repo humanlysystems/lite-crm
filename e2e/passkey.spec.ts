@@ -29,7 +29,8 @@ test("add a passkey on first sign-in, sign out, sign back in with it, then renam
   // With a passkey on file, Continue opens its prompt at once: no second click.
   await page.getByLabel("Work email").fill(email);
   await page.getByLabel("Work email").press("Enter");
-  await expect(page).toHaveURL(/\/leads$/);
+  // Five round trips (two bot checks, start, options, verify) before the app opens: more than the default wait.
+  await expect(page).toHaveURL(/\/leads$/, { timeout: 15_000 });
 
   // When that prompt fails (here: this device no longer holds the passkey), both choices show, with no error.
   await page.goto("/settings/profile/sessions");
