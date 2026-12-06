@@ -490,7 +490,7 @@ dl.cycle dd { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 /* lead capture settings (Plan 5): code snippets and inline tabs, as in the mock */
 pre.snippet { margin: 0; padding: 14px; border-radius: var(--r-m); background: var(--ink); color: #DCE3F0; font: .78rem/1.6 "IBM Plex Mono", ui-monospace, monospace; overflow: auto; white-space: pre; }
 pre.snippet .k { color: #8CB8FF; } pre.snippet .s { color: #9BE3B4; }
-.tabs-inline { display: flex; gap: 18px; border-bottom: 1px solid var(--line); margin: 18px 0 14px; overflow-x: auto; }
+.tabs-inline { display: flex; gap: 18px; border-bottom: 1px solid var(--line); margin: 18px 0 14px; }
 .tabs-inline button { border: 0; background: transparent; padding: 0 0 9px; color: var(--ink-2); font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
 .tabs-inline button[aria-pressed="true"] { color: var(--ink); border-color: var(--ink); }
 .tabs-inline a { padding: 0 0 9px; color: var(--ink-2); font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; text-decoration: none; }
@@ -499,6 +499,14 @@ pre.snippet .k { color: #8CB8FF; } pre.snippet .s { color: #9BE3B4; }
 /* A page's tabs sit 14px under its head (M: .pane .tabs-inline); a page with one tab keeps the same gap. */
 .pane .tabs-inline { margin-top: 14px; }
 .pane .tabs-gap { height: 14px; }
+/* Phones only: a long row (Security's four tabs) scrolls sideways, with no scroll bar. Its line is drawn inside
+   the row (inset shadow) and the tabs' underline sits on it without the -1px overlap, so nothing spills past the
+   row's edge and it never scrolls up and down. Desktop keeps the mock's row exactly, with no overflow at all. */
+@media (max-width: 760px) {
+  .tabs-inline { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; border-bottom: 0; box-shadow: inset 0 -1px var(--line); }
+  .tabs-inline::-webkit-scrollbar { display: none; }
+  .tabs-inline button, .tabs-inline a { margin-bottom: 0; }
+}
 /* Saving… / Saved, at the right of a page head or toolbar. Empty, the live region stays mounted at no width. */
 .save-status { display: inline-flex; }
 .pane-head .save-status { color: var(--ink-2); }
