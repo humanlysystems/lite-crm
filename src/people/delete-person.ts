@@ -145,6 +145,16 @@ export function transferStatements(db: D1Database, s: DeleteStamp, recipientId: 
       .prepare(`UPDATE ${LIVE[kind].table} SET owner_id = ?2, updated_at = ?3, updated_by = ?4, version = version + 1 WHERE ${LIVE[kind].where} AND ${guard}`)
       .bind(s.userId, recipientId, s.at, s.actorId, s.userId, s.at, s.actorId),
   );
+  // A task left on the deleted person's own history (a won deal they keep) goes to the recipient, who joins that
+  // deal's team so they can open it; with "Sales see only own records" on they otherwise couldn't.
+  const joinHistoryDeals = db
+    .prepare(
+      `INSERT OR IGNORE INTO deal_team (deal_id, user_id, added_by, added_at)
+       SELECT DISTINCT deal_id, ?2, ?4, ?3 FROM activities
+        WHERE ${OPEN_TASKS} AND ?2 IS NOT NULL AND deal_id IS NOT NULL AND ${TASK_RECORD_OWNER} IS NULL
+          AND (SELECT owner_id FROM deals WHERE id = activities.deal_id) = ?1 AND ${guard}`,
+    )
+    .bind(s.userId, recipientId, s.at, s.actorId, s.userId, s.at, s.actorId);
   // After the record moves, so a task on a record that just moved follows it to the recipient.
   const tasks = db
     .prepare(`UPDATE activities SET owner_id = COALESCE(${TASK_RECORD_OWNER}, ?2), updated_at = ?3, updated_by = ?4 WHERE ${OPEN_TASKS} AND ${guard}`)
@@ -152,7 +162,7 @@ export function transferStatements(db: D1Database, s: DeleteStamp, recipientId: 
   const intake = INTAKE_TABLES.map((t) =>
     db.prepare(`UPDATE ${t} SET default_owner_id = ?2 WHERE ${INTAKE_WHERE} AND ${appliedSql(3)}`).bind(s.userId, recipientId, s.userId, s.at, s.actorId),
   );
-  return [...audits, leaveOwnTeams, ...moves, tasks, ...intake];
+  return [...audits, leaveOwnTeams, ...moves, joinHistoryDeals, tasks, ...intake];
 }
 
 /**

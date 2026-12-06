@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { call, json, seedUser, sessionAs, signIn } from "./helpers";
-import { wonDeal } from "./invoice-fixtures";
+import { newInvoice, wonDeal } from "./invoice-fixtures";
 import { signerForToken } from "../src/documents/signer";
 import { sha256Hex } from "../src/lib/crypto";
 import { markDeletedStatement } from "../src/people/delete-person";
@@ -203,5 +203,32 @@ describe("deleting a person", () => {
       .run();
     expect((await remove(admin, signer.id, null)).status).toBe(200);
     expect(await signerForToken(admin.env, token)).toBeNull();
+  });
+
+  it("a task left on their won deal goes to the recipient, who joins that deal's team", async () => {
+    const { env, admin, rep, heir, closedDealId } = await repWithWork();
+    const at = new Date().toISOString();
+    const taskId = `task-${crypto.randomUUID().slice(0, 8)}`;
+    await env.DB.prepare("INSERT INTO activities (id, type, subject, owner_id, deal_id, created_at, updated_at) VALUES (?, 'task', 'Renewal call', ?, ?, ?, ?)")
+      .bind(taskId, rep.id, closedDealId, at, at)
+      .run();
+    expect((await remove(admin, rep.id, heir.id)).status).toBe(200);
+    expect((await env.DB.prepare("SELECT owner_id FROM activities WHERE id = ?").bind(taskId).first<{ owner_id: string }>())?.owner_id).toBe(heir.id);
+    expect(await env.DB.prepare("SELECT 1 FROM deal_team WHERE deal_id = ? AND user_id = ?").bind(closedDealId, heir.id).first()).not.toBeNull();
+  });
+
+  it("an approval step naming someone no longer active waits on any approver instead", async () => {
+    const admin = await sessionAs("admin");
+    const { env } = admin;
+    const gone = await seedUser(env, { role: "accounts", active: false });
+    await env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('invoice_approval', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .bind(JSON.stringify({ mode: "all", thresholds: {}, steps: [[gone.id]] }), new Date().toISOString())
+      .run();
+    const { dealId } = await wonDeal(env, admin.user.id);
+    const inv = await newInvoice(env, admin.cookie, dealId);
+    expect((await json(env, admin.cookie, "POST", `/api/invoices/${inv.id}/send`, { version: inv.version })).status).toBe(200);
+    const row = await env.DB.prepare("SELECT user_id FROM route_recipients WHERE subject_id = ? AND role = 'approve'").bind(inv.id).first<{ user_id: string | null }>();
+    expect(row?.user_id).toBeNull();
+    await env.DB.prepare("DELETE FROM settings WHERE key = 'invoice_approval'").run();
   });
 });
