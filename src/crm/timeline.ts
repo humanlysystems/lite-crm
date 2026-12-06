@@ -67,8 +67,10 @@ const TIMELINE_LIMIT = 200;
  * `activityOwner` (relatedScope) leaves out activities that belong to other Sales reps: their tasks, and the notes,
  * calls, meetings and emails they wrote (those have no owner, so their author counts). A Manager's or Admin's note
  * on the rep's record stays (it is usually meant for the rep), and so do entries with neither (intake notes).
+ * `workers` are people whose entries always show whatever `activityOwner` says: a deal's owner and team, who work
+ * it together.
  */
-export async function loadTimeline(db: D1Database, object: TimelineObject, id: string, activityOwner: string | null = null): Promise<TimelineEntry[]> {
+export async function loadTimeline(db: D1Database, object: TimelineObject, id: string, activityOwner: string | null = null, workers: string[] = []): Promise<TimelineEntry[]> {
   const [activities, events] = await db.batch([
     db
       .prepare(
@@ -77,10 +79,11 @@ export async function loadTimeline(db: D1Database, object: TimelineObject, id: s
            FROM activities a LEFT JOIN users u ON u.id = a.created_by
           WHERE a.${LINK_COLUMN[object]} = ?1 AND a.archived_at IS NULL
             AND (?2 IS NULL OR COALESCE(a.owner_id, a.created_by) IS NULL OR COALESCE(a.owner_id, a.created_by) = ?2
+                 OR COALESCE(a.owner_id, a.created_by) IN (SELECT value FROM json_each(?3))
                  OR NOT EXISTS (SELECT 1 FROM users o WHERE o.id = COALESCE(a.owner_id, a.created_by) AND ${limitedSalespersonSql("o")}))
           ORDER BY a.created_at DESC LIMIT ${TIMELINE_LIMIT}`,
       )
-      .bind(id, activityOwner),
+      .bind(id, activityOwner, JSON.stringify(workers)),
     db
       .prepare(
         `SELECT l.id, l.at, l.actor_id, u.name AS actor_name, l.action, l.detail
@@ -121,29 +124,32 @@ export async function loadTimeline(db: D1Database, object: TimelineObject, id: s
   return [...activityEntries, ...eventEntries].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).slice(0, TIMELINE_LIMIT);
 }
 
-/** Owner changes are stored as user ids ({ owner: { from, to } }); add the names for display. */
+/** Owner changes ({ owner: { from, to } }) and team changes ({ member }) are stored as user ids; add the names for display. */
 async function withOwnerNames(db: D1Database, events: EventEntry[]): Promise<EventEntry[]> {
   const ids = new Set<string>();
   for (const e of events) {
     const owner = e.detail.owner as { from?: string | null; to?: string | null } | undefined;
     if (owner?.from) ids.add(owner.from);
     if (owner?.to) ids.add(owner.to);
+    if (typeof e.detail.member === "string") ids.add(e.detail.member);
   }
   if (ids.size === 0) return events;
   const list = [...ids];
   const { results } = await db
-    .prepare(`SELECT id, name, email FROM users WHERE id IN (${list.map(() => "?").join(", ")})`)
-    .bind(...list)
+    .prepare(`SELECT id, name, email FROM users WHERE id IN (SELECT value FROM json_each(?))`)
+    .bind(JSON.stringify(list))
     .all<{ id: string; name: string; email: string }>();
   const names = new Map(results.map((u) => [u.id, u.name || u.email]));
   return events.map((e) => {
     const owner = e.detail.owner as { from?: string | null; to?: string | null } | undefined;
-    if (!owner) return e;
+    const member = typeof e.detail.member === "string" ? e.detail.member : null;
+    if (!owner && !member) return e;
     return {
       ...e,
       detail: {
         ...e.detail,
-        owner: { ...owner, fromName: owner.from ? (names.get(owner.from) ?? "") : null, toName: owner.to ? (names.get(owner.to) ?? "") : null },
+        ...(owner ? { owner: { ...owner, fromName: owner.from ? (names.get(owner.from) ?? "") : null, toName: owner.to ? (names.get(owner.to) ?? "") : null } } : {}),
+        ...(member ? { memberName: names.get(member) ?? "" } : {}),
       },
     };
   });

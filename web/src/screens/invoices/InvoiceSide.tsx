@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Icon, type IconName } from "../../components/Icon";
 import { formatNumber, profileName } from "../../lib/business-profiles";
-import { dayOnly, longWhen, shortWhen } from "../../lib/format";
+import { dayOnly, joinNames, longWhen, shortWhen } from "../../lib/format";
 import {
   type ApprovalEntry,
   type BillTo,
@@ -156,6 +156,12 @@ function ApprovalRoute({ invoice, lists }: { invoice: Invoice; lists: BillingLis
 
 // --- Draft --------------------------------------------------------------------------------------------------
 
+/** "Sam Sales, deal owner, gets a copy …", or with a team: "Sam Sales, deal owner, and Jordan Lee from the deal team get a copy …". */
+function copiesLine(ownerName: string, teamNames: string[]): string {
+  if (teamNames.length === 0) return `${ownerName}, deal owner, gets a copy of the sent invoice.`;
+  return `${ownerName}, deal owner, and ${joinNames(teamNames)} from the deal team get a copy of the sent invoice.`;
+}
+
 function DraftSide({ invoice, lists, canWrite, editing, draft, onDraft, actions }: InvoiceSideProps) {
   const returned = (invoice.approval ?? []).find((a) => a.status === "returned");
   const isCredit = invoice.kind === "credit_note";
@@ -197,7 +203,7 @@ function DraftSide({ invoice, lists, canWrite, editing, draft, onDraft, actions 
           <p className="section-title">Copies</p>
           <div className="box">
             <div className="task" style={{ border: 0, padding: 0 }}>
-              {invoice.dealOwner.name}, deal owner, gets a copy of the sent invoice.
+              {copiesLine(invoice.dealOwner.name, (invoice.dealTeam ?? []).map((person) => person.name))}
             </div>
           </div>
         </>

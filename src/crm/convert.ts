@@ -7,7 +7,7 @@ import { DateOnly, MinorAmount, assertEnabledCurrency, assertLiveRecord, newDeal
 import { type LeadRow, leadJson } from "./leads";
 import { InvalidDomainError, emailDomain, isFreeMailDomain, normaliseDomain } from "./normalise";
 import { type Guard, guardedAuditStatement, ifWritten, versionedUpdate } from "./versioned-write";
-import { canSee } from "./visibility";
+import { canSeeRecord } from "./visibility";
 
 const Id = z.string().max(64);
 
@@ -81,8 +81,8 @@ async function assertExistingTargetUsable(
   converterOwnerScope: string | null,
 ): Promise<void> {
   if (converterOwnerScope) {
-    const row = await db.prepare(`SELECT owner_id FROM ${table} WHERE id = ?`).bind(id).first<{ owner_id: string | null }>();
-    if (row && !canSee(converterOwnerScope, row.owner_id)) throw notFound();
+    // A company or contact on a deal the rep works counts as theirs here too, as on its own page.
+    if (!(await canSeeRecord(db, converterOwnerScope, table, id))) throw notFound();
   }
   await assertLiveRecord(db, table, id);
 }

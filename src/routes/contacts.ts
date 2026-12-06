@@ -4,7 +4,7 @@ import { auditStatement } from "../audit";
 import { requireUser } from "../auth/require-user";
 import { archiveRoutes } from "../crm/archive";
 import { ListQuery, type OwnerColumns, PAGE_SIZE, VersionBody, notFound, ownerJson, pageOf, parseQuery, requireWriter, text } from "../crm/common";
-import { assertVisible, canSee, guardRecord, ownerScope, relatedScope, scopeFilter } from "../crm/visibility";
+import { assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleColumn, visibleFilter } from "../crm/visibility";
 import { LinkedInUrlSchema } from "../crm/linkedin-url";
 import { normaliseEmail } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
@@ -48,16 +48,18 @@ interface ContactRow extends OwnerColumns {
   archived_at: string | null;
 }
 
-const SELECT = `SELECT p.*, o.name AS owner_name, o.email AS owner_email, co.name AS company_name, co.owner_id AS company_owner_id
+/** The contact list's columns; `extra` adds computed ones (", <expr> AS name"). */
+const selectContacts = (extra = "") => `SELECT p.*${extra}, o.name AS owner_name, o.email AS owner_email, co.name AS company_name, co.owner_id AS company_owner_id
                   FROM contacts p LEFT JOIN users o ON o.id = p.owner_id LEFT JOIN companies co ON co.id = p.company_id`;
 
 /**
  * `related` is relatedScope() of the reader. An Admin can link a rep's contact to another rep's company; with
  * other reps' records hidden, the company isn't named, and companyHidden tells the form to leave the link alone
- * rather than send it back as "no company".
+ * rather than send it back as "no company". `companyVisible` says the reader may see the company another way (a
+ * deal team they're on), checked by the caller.
  */
-export function contactJson(row: ContactRow, related: string | null = null) {
-  const companyHidden = row.company_id !== null && !canSee(related, row.company_owner_id);
+export function contactJson(row: ContactRow, related: string | null = null, companyVisible = false) {
+  const companyHidden = row.company_id !== null && !companyVisible && !canSee(related, row.company_owner_id);
   return {
     id: row.id,
     firstName: row.first_name,
@@ -77,7 +79,7 @@ export function contactJson(row: ContactRow, related: string | null = null) {
 }
 
 async function loadContact(db: D1Database, id: string): Promise<ContactRow> {
-  const row = await db.prepare(`${SELECT} WHERE p.id = ?`).bind(id).first<ContactRow>();
+  const row = await db.prepare(`${selectContacts()} WHERE p.id = ?`).bind(id).first<ContactRow>();
   if (!row) throw notFound();
   return row;
 }
@@ -95,15 +97,19 @@ export const contactRoutes = new Hono<AppEnv>()
 
   .get("/", async (c) => {
     const { cursor } = parseQuery(ListQuery, c.req.query());
-    const scope = scopeFilter(await ownerScope(c), "p.owner_id");
+    const ownScope = await ownerScope(c);
+    const scope = visibleFilter(ownScope, "contacts", "p");
+    // Whether the reader may see each contact's company another way (a deal they work), as the detail page asks.
+    const companyVisible = visibleColumn(ownScope, "companies", "co");
     const { results } = await c.env.DB.prepare(
-      `${SELECT} WHERE p.archived_at IS NULL${scope.sql} AND (? IS NULL OR p.id < ?) ORDER BY p.id DESC LIMIT ${PAGE_SIZE + 1}`,
+      `${selectContacts(`, ${companyVisible.sql} AS company_visible`)}
+        WHERE p.archived_at IS NULL${scope.sql} AND (? IS NULL OR p.id < ?) ORDER BY p.id DESC LIMIT ${PAGE_SIZE + 1}`,
     )
-      .bind(...scope.binds, cursor ?? null, cursor ?? null)
-      .all<ContactRow>();
+      .bind(...companyVisible.binds, ...scope.binds, cursor ?? null, cursor ?? null)
+      .all<ContactRow & { company_visible: number }>();
     const page = pageOf(results);
     const related = await relatedScope(c);
-    return c.json({ contacts: page.items.map((row) => contactJson(row, related)), nextCursor: page.nextCursor });
+    return c.json({ contacts: page.items.map((row) => contactJson(row, related, row.company_id !== null && row.company_visible === 1)), nextCursor: page.nextCursor });
   })
 
   .post("/", requireWriter, async (c) => {
@@ -151,8 +157,9 @@ export const contactRoutes = new Hono<AppEnv>()
     )
       .bind(id, related)
       .all<{ id: string; name: string; status: string; created_at: string; owner_id: string | null }>();
+    const companyVisible = row.company_id !== null && related !== null && (await canSeeRecord(c.env.DB, related, "companies", row.company_id));
     return c.json({
-      contact: contactJson(row, related),
+      contact: contactJson(row, related, companyVisible),
       leads: leads.map((l) => ({ id: l.id, name: l.name, status: l.status, createdAt: l.created_at, canOpen: canSee(scope, l.owner_id) })),
       timeline: await loadTimeline(c.env.DB, "contact", id, related),
     });

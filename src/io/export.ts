@@ -1,5 +1,5 @@
 import { minorDigits } from "../crm/money";
-import { scopeFilter } from "../crm/visibility";
+import { visibleColumn, visibleFilter } from "../crm/visibility";
 import { toCsv } from "./csv";
 
 export const EXPORT_KINDS = ["leads", "contacts", "companies", "deals"] as const;
@@ -16,9 +16,15 @@ export function majorAmount(minor: number, currency: string): string {
 
 interface ExportSpec {
   header: string[];
-  /** SELECT … FROM … WHERE <live rows>; the owner scope and LIMIT are appended. */
+  /** SELECT … FROM … WHERE <live rows>; the visibility scope and LIMIT are appended. */
   sql: string;
-  ownerColumn: string;
+  /** The main table's alias in `sql`, for the scope and the ordering. */
+  alias: string;
+  /**
+   * The alias of a joined company whose name the row prints. A limited rep may see a contact (through a deal they
+   * work) without its company, so the query adds company_visible and the row leaves the name out when it is 0.
+   */
+  companyAlias?: string;
   row: (r: Record<string, unknown>) => unknown[];
 }
 
@@ -26,30 +32,34 @@ const SPECS: Record<ExportKind, ExportSpec> = {
   leads: {
     header: ["Name", "Email", "Phone", "Company", "Title", "Status", "Owner", "Channel", "Site", "Form", "UTM source", "UTM medium", "UTM campaign", "Message", "Created"],
     sql: `SELECT l.*, o.email AS owner_email FROM leads l LEFT JOIN users o ON o.id = l.owner_id WHERE l.archived_at IS NULL`,
-    ownerColumn: "l.owner_id",
+    alias: "l",
     row: (r) => [r.name, r.email, r.phone, r.company_name, r.title, r.status, r.owner_email, r.source_channel, r.source_site, r.source_form, r.utm_source, r.utm_medium, r.utm_campaign, r.message, r.created_at],
   },
   contacts: {
     header: ["First name", "Last name", "Email", "Phone", "Title", "Company", "LinkedIn", "Owner", "Created"],
-    sql: `SELECT p.*, co.name AS company_name, o.email AS owner_email
+    sql: `SELECT p.*, co.name AS company_name, o.email AS owner_email{companyVisible}
             FROM contacts p LEFT JOIN companies co ON co.id = p.company_id LEFT JOIN users o ON o.id = p.owner_id
            WHERE p.archived_at IS NULL`,
-    ownerColumn: "p.owner_id",
-    row: (r) => [r.first_name, r.last_name, r.email, r.phone, r.title, r.company_name, r.linkedin_url, r.owner_email, r.created_at],
+    alias: "p",
+    companyAlias: "co",
+    row: (r) => [r.first_name, r.last_name, r.email, r.phone, r.title, r.company_visible === 0 ? "" : r.company_name, r.linkedin_url, r.owner_email, r.created_at],
   },
   companies: {
     header: ["Name", "Domain", "Industry", "Size", "Country", "Owner", "Created"],
     sql: `SELECT c.*, o.email AS owner_email FROM companies c LEFT JOIN users o ON o.id = c.owner_id WHERE c.archived_at IS NULL`,
-    ownerColumn: "c.owner_id",
+    alias: "c",
     row: (r) => [r.name, r.domain, r.industry, r.size, r.country, r.owner_email, r.created_at],
   },
   deals: {
-    header: ["Name", "Company", "Stage", "Amount", "Currency", "Outcome", "Expected close", "Closed", "Close reason", "Lost to", "Owner", "Created"],
-    sql: `SELECT d.*, co.name AS company_name, s.name AS stage_name, r.label AS reason_label, o.email AS owner_email
+    header: ["Name", "Company", "Stage", "Amount", "Currency", "Outcome", "Expected close", "Closed", "Close reason", "Lost to", "Owner", "Team", "Created"],
+    // Team: the team members' emails, oldest first, separated by "; " (import ignores the column).
+    sql: `SELECT d.*, co.name AS company_name, s.name AS stage_name, r.label AS reason_label, o.email AS owner_email,
+                 (SELECT group_concat(m.email, '; ') FROM (SELECT u.email FROM deal_team t JOIN users u ON u.id = t.user_id
+                    WHERE t.deal_id = d.id ORDER BY t.added_at, u.id) m) AS team_emails
             FROM deals d LEFT JOIN companies co ON co.id = d.company_id LEFT JOIN stages s ON s.id = d.stage_id
             LEFT JOIN close_reasons r ON r.id = d.close_reason_id LEFT JOIN users o ON o.id = d.owner_id
            WHERE d.archived_at IS NULL`,
-    ownerColumn: "d.owner_id",
+    alias: "d",
     row: (r) => [
       r.name,
       r.company_name,
@@ -62,6 +72,7 @@ const SPECS: Record<ExportKind, ExportSpec> = {
       r.reason_label,
       r.lost_to,
       r.owner_email,
+      r.team_emails ?? "",
       r.created_at,
     ],
   },
@@ -70,11 +81,12 @@ const SPECS: Record<ExportKind, ExportSpec> = {
 /** The CSV and its row count. Newest records first. */
 export async function exportCsv(db: D1Database, kind: ExportKind, scope: string | null): Promise<{ csv: string; rows: number }> {
   const spec = SPECS[kind];
-  const filter = scopeFilter(scope, spec.ownerColumn);
-  const alias = spec.ownerColumn.split(".")[0];
+  const filter = visibleFilter(scope, kind, spec.alias);
+  const companyVisible = spec.companyAlias ? visibleColumn(scope, "companies", spec.companyAlias) : { sql: "", binds: [] };
+  const sql = spec.sql.replace("{companyVisible}", spec.companyAlias ? `, ${companyVisible.sql} AS company_visible` : "");
   const { results } = await db
-    .prepare(`${spec.sql}${filter.sql} ORDER BY ${alias}.id DESC LIMIT ${MAX_EXPORT_ROWS}`)
-    .bind(...filter.binds)
+    .prepare(`${sql}${filter.sql} ORDER BY ${spec.alias}.id DESC LIMIT ${MAX_EXPORT_ROWS}`)
+    .bind(...companyVisible.binds, ...filter.binds)
     .all<Record<string, unknown>>();
   return { csv: toCsv(spec.header, results.map(spec.row)), rows: results.length };
 }

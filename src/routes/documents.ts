@@ -4,7 +4,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
 import { requireRole, requireUser } from "../auth/require-user";
-import { canSee, ownerScope } from "../crm/visibility";
+import { type RecordTable, canSeeRecord, ownerScope } from "../crm/visibility";
 import {
   type OnCompleteDetail,
   actionableApproval,
@@ -80,9 +80,12 @@ const DraftBody = z.object({
 
 type SubjectFacts = Awaited<ReturnType<typeof subjectFacts>>;
 
+const SUBJECT_TABLE: Record<SubjectType, RecordTable> = { lead: "leads", contact: "contacts", deal: "deals" };
+
 async function assertSubjectVisible(c: Context<AppEnv>, type: SubjectType, id: string): Promise<SubjectFacts> {
   const facts = await subjectFacts(c.env.DB, type, id);
-  if (!canSee(await ownerScope(c), facts.info.ownerId)) throw new AppError(404, "not_found", "Not found.");
+  // Deals, contacts and companies also count deal teams (src/crm/visibility.ts); a missing subject already threw.
+  if (!(await canSeeRecord(c.env.DB, await ownerScope(c), SUBJECT_TABLE[type], id))) throw new AppError(404, "not_found", "Not found.");
   return facts;
 }
 

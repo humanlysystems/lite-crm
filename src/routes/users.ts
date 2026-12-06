@@ -12,7 +12,7 @@ import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
 import { parseJson } from "../lib/validate";
 import type { AppEnv, Role } from "../types";
-import { EXTRA_ROLES, type ExtraRole, effectiveRoles, normalizeExtraRoles } from "../auth/roles";
+import { EXTRA_ROLES, type ExtraRole, effectiveRoles, normalizeExtraRoles, worksDeals } from "../auth/roles";
 
 const RoleSchema = z.enum(["admin", "manager", "sales", "accounts", "viewer"]);
 // Roles held on top of the main one (src/auth/roles.ts). Normalized before storing: none for an Admin, never the main role.
@@ -94,6 +94,11 @@ function revokeSessionsIfApplied(db: D1Database, id: string, at: string, actorId
   return db
     .prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL AND ${APPLIED}`)
     .bind(at, id, id, at, actorId);
+}
+
+/** Someone who no longer works deals (deactivated, or moved to Accounts or Viewer) leaves every deal team. */
+function leaveDealTeamsIfApplied(db: D1Database, id: string, at: string, actorId: string) {
+  return db.prepare(`DELETE FROM deal_team WHERE user_id = ? AND ${APPLIED}`).bind(id, id, at, actorId);
 }
 
 export const userRoutes = new Hono<AppEnv>()
@@ -201,6 +206,7 @@ export const userRoutes = new Hono<AppEnv>()
       }),
     ];
     if (active === 0) statements.push(revokeSessionsIfApplied(c.env.DB, id, at, actor.id));
+    if (active === 0 || !worksDeals([role, ...extraRoles])) statements.push(leaveDealTeamsIfApplied(c.env.DB, id, at, actor.id));
     const [update] = await c.env.DB.batch(statements);
     if (update!.meta.changes === 0) throw removesAdmin ? lastAdminError() : new AppError(404, "not_found", "Not found.");
     return c.json({

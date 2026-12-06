@@ -1,4 +1,5 @@
 import type { DocumentItem, DocumentStatus } from "../../lib/documents";
+import { joinNames } from "../../lib/format";
 import { Link } from "../../lib/router";
 
 /** The deal page's document words and dots (mock): Completed, Signing, Draft; the rare endings say what happened. */
@@ -17,12 +18,6 @@ function shortDay(iso: string): string {
   const date = new Date(iso);
   const sameYear = date.getFullYear() === new Date().getFullYear();
   return date.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(sameYear ? {} : { year: "numeric" }) });
-}
-
-/** "Hank Scorpio", "Hank Scorpio and Dana Director", "A, B and C". */
-function joinNames(names: string[]): string {
-  if (names.length <= 1) return names[0] ?? "";
-  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
 /** The muted line under a document: "Signed by all, 19 Nov" / "Waiting for Hank Scorpio, step 2 of 3". */

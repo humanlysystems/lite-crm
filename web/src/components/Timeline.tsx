@@ -95,6 +95,24 @@ function dealEventLine(e: EventEntry, origin: DealOrigin | undefined): DealEvent
       return { icon: "flag", content: `Marked lost${d.lostTo ? ` to ${d.lostTo}` : ""}` };
     case "deal.reopened":
       return { icon: "flag", content: `Reopened${d.note ? `: ${d.note}` : ""}` };
+    case "deal.team_added":
+      return {
+        icon: "users",
+        content: (
+          <>
+            Added <b>{d.memberName || "someone"}</b> to the team
+          </>
+        ),
+      };
+    case "deal.team_removed":
+      return {
+        icon: "users",
+        content: (
+          <>
+            Removed <b>{d.memberName || "someone"}</b> from the team
+          </>
+        ),
+      };
     case "deal.poc_started":
       return { icon: "flag", content: "PoC started" };
     case "deal.poc_updated":

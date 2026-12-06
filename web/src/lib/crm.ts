@@ -8,6 +8,8 @@ export interface Owner {
   canApproveDocuments?: boolean;
   /** From the directory only: their main role's name ("Manager"). */
   role?: string;
+  /** From the directory only: Admin, Manager or Sales among their roles, so they can join a deal's team. */
+  worksDeals?: boolean;
 }
 
 export type LeadStatus = "new" | "working" | "qualified" | "disqualified" | "converted";
@@ -125,6 +127,9 @@ export interface EventEntry {
     from?: string;
     poc?: { from: string; to: string };
     dealId?: string | null;
+    /** deal.team_added / deal.team_removed: who joined or left, and their name as the timeline read it. */
+    member?: string;
+    memberName?: string;
   };
 }
 

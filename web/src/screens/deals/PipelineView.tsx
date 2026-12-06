@@ -391,15 +391,29 @@ function DealCard({ deal, canWrite, onMenu }: { deal: Deal; canWrite: boolean; o
       <div className="row2">
         <span className="money num">{formatMoney(deal.amount, deal.currency)}</span>
         <span style={{ flex: 1 }} />
-        {deal.owner ? (
-          <span className="avatar" title={personLabel(deal.owner)} style={avatarStyle(deal.owner.id)}>
-            {initials(deal.owner.name, deal.owner.email)}
-          </span>
-        ) : (
-          <span className="faint">Unassigned</span>
-        )}
+        <CardPeople deal={deal} />
       </div>
     </article>
+  );
+}
+
+const CARD_AVATARS = 3;
+
+/** Owner first, then the team, overlapping; past three, "+N" (mock deal-teams, frame 3). */
+function CardPeople({ deal }: { deal: Deal }) {
+  const people = [...(deal.owner ? [deal.owner] : []), ...deal.team];
+  if (people.length === 0) return <span className="faint">Unassigned</span>;
+  const title = people.map((person, i) => (i === 0 && deal.owner ? `${personLabel(person)} (owner)` : personLabel(person))).join(", ");
+  const hidden = people.length - CARD_AVATARS;
+  return (
+    <span className="avatars" title={title}>
+      {people.slice(0, CARD_AVATARS).map((person) => (
+        <span key={person.id} className="avatar" style={avatarStyle(person.id)}>
+          {initials(person.name, person.email)}
+        </span>
+      ))}
+      {hidden > 0 && <span className="more-n">+{hidden}</span>}
+    </span>
   );
 }
 

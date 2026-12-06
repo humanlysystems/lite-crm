@@ -168,8 +168,7 @@ export const SUBJECT_WORD: Record<SubjectType, string> = { deal: "deal", contact
 export const routeRowName = (r: { role: RouteRole; userId: string | null; name: string; email: string }) =>
   r.role === "approve" && !r.userId ? "Any approver" : r.name || r.email || "Someone outside";
 
-/** "A and B", "A, B and C". */
-export const joinNames = (names: string[]) => (names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+export { joinNames } from "./format";
 
 export type OrderMode = "in_order" | "all_at_once" | "custom";
 

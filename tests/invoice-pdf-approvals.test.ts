@@ -363,7 +363,7 @@ describe("approval before delivery", () => {
     await runJobs(env, [...jobs, ...approver.jobs]);
     // The deal owner gets a copy, kept off the customer's copy.
     const mail = sent.findLast((m) => m.subject?.includes("Invoice "));
-    expect(mail?.bcc).toBe(user.email);
+    expect(mail?.bcc).toEqual([user.email]);
     const token = (approver.jobs.find((j) => j.type === "invoice.deliver" && j.invoiceId === inv.id) as { viewToken: string }).viewToken;
     // Fetching the page (as a mail scanner does) records nothing; its beacon does, once, however many fire.
     const pageRes = await app.request(`/i/${token}`, {}, env);

@@ -43,12 +43,25 @@ export interface DealRow extends OwnerColumns {
   archived_at: string | null;
   next_task_subject?: string | null;
   next_task_due?: string | null;
+  /** JSON array of the team (deal_team), oldest first: [{ id, name, email, role }]. */
+  team_json: string;
+  owner_role: string | null;
 }
 
-const DEAL_COLUMNS = `d.*, o.name AS owner_name, o.email AS owner_email,
+export interface TeamMember {
+  id: string;
+  name: string;
+  email: string;
+  /** The person's main role, for the Team box's second line. */
+  role: string;
+}
+
+const DEAL_COLUMNS = `d.*, o.name AS owner_name, o.email AS owner_email, o.role AS owner_role,
   co.name AS company_name, co.owner_id AS company_owner_id,
   p.first_name AS primary_first, p.last_name AS primary_last, p.owner_id AS primary_owner_id,
-  s.name AS stage_name, s.probability AS stage_probability, r.label AS close_reason_label`;
+  s.name AS stage_name, s.probability AS stage_probability, r.label AS close_reason_label,
+  (SELECT json_group_array(json_object('id', m.id, 'name', m.name, 'email', m.email, 'role', m.role))
+     FROM (SELECT u.id, u.name, u.email, u.role FROM deal_team t JOIN users u ON u.id = t.user_id WHERE t.deal_id = d.id ORDER BY t.added_at, u.id) m) AS team_json`;
 
 const DEAL_FROM = `FROM deals d
   LEFT JOIN users o ON o.id = d.owner_id
@@ -67,14 +80,20 @@ export const BOARD_SELECT = `SELECT ${DEAL_COLUMNS},
     ORDER BY a.due_at IS NULL, a.due_at, a.created_at LIMIT 1) AS next_task_due
   ${DEAL_FROM}`;
 
+export const dealTeam = (row: Pick<DealRow, "team_json">): TeamMember[] => JSON.parse(row.team_json || "[]") as TeamMember[];
+
 /**
- * `related` is relatedScope() of the reader (null: no limit, as for webhooks). An Admin can link a rep's deal to
- * another rep's company or contact; with other reps' records hidden, those aren't named, and companyHidden /
- * primaryContactHidden tell the deal form to leave the links alone rather than send them back as "none".
+ * `related` is relatedScope() of the reader (null: no limit, as for webhooks); when set it is the reader's own id.
+ * An Admin can link a rep's deal to another rep's company or contact; with other reps' records hidden, those
+ * aren't named, and companyHidden / primaryContactHidden tell the deal form to leave the links alone rather than
+ * send them back as "none". Whoever works the deal (its owner or team) always sees its company and primary contact:
+ * the rule in visibility.ts lets them open both.
  */
 export function dealJson(row: DealRow, related: string | null = null) {
-  const companyHidden = row.company_id !== null && !canSee(related, row.company_owner_id);
-  const primaryContactHidden = row.primary_contact_id !== null && !canSee(related, row.primary_owner_id);
+  const team = dealTeam(row);
+  const works = related !== null && (row.owner_id === related || team.some((member) => member.id === related));
+  const companyHidden = row.company_id !== null && !works && !canSee(related, row.company_owner_id);
+  const primaryContactHidden = row.primary_contact_id !== null && !works && !canSee(related, row.primary_owner_id);
   return {
     id: row.id,
     name: row.name,
@@ -86,6 +105,9 @@ export function dealJson(row: DealRow, related: string | null = null) {
         : null,
     primaryContactHidden,
     owner: ownerJson(row),
+    /** The owner's main role, for the Team box's owner row. */
+    ownerRole: row.owner_id ? row.owner_role : null,
+    team,
     stage: { id: row.stage_id, name: row.stage_name, probability: row.stage_probability },
     stageEnteredAt: row.stage_entered_at,
     amount: row.amount,

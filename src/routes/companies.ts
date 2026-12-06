@@ -15,7 +15,7 @@ import {
   requireWriter,
   text,
 } from "../crm/common";
-import { canSee, guardRecord, ownerScope, relatedScope, scopeFilter } from "../crm/visibility";
+import { guardRecord, ownerScope, relatedScope, visibleColumn, visibleFilter } from "../crm/visibility";
 import { InvalidDomainError, normaliseDomain } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
@@ -92,7 +92,7 @@ export const companyRoutes = new Hono<AppEnv>()
 
   .get("/", async (c) => {
     const { cursor } = parseQuery(ListQuery, c.req.query());
-    const scope = scopeFilter(await ownerScope(c), "c.owner_id");
+    const scope = visibleFilter(await ownerScope(c), "companies", "c");
     const { results } = await c.env.DB.prepare(
       `SELECT c.*, o.name AS owner_name, o.email AS owner_email,
               (SELECT COUNT(*) FROM contacts p WHERE p.company_id = c.id AND p.archived_at IS NULL) AS contact_count
@@ -128,16 +128,20 @@ export const companyRoutes = new Hono<AppEnv>()
     const id = c.req.param("id");
     const row = await loadCompany(c.env.DB, id);
     const [scope, related] = [await ownerScope(c), await relatedScope(c)];
+    // Listed: contacts the reader may see (their own, or through a deal team), or all of them when other reps'
+    // records are set to visible. canOpen says which of those the reader can open.
+    const listed = visibleFilter(related, "contacts", "p");
+    const openable = visibleColumn(scope, "contacts", "p");
     const { results: contacts } = await c.env.DB.prepare(
-      `SELECT id, first_name, last_name, email, title, owner_id FROM contacts
-        WHERE company_id = ?1 AND archived_at IS NULL AND (?2 IS NULL OR owner_id = ?2) ORDER BY last_name, first_name LIMIT 200`,
+      `SELECT p.id, p.first_name, p.last_name, p.email, p.title, ${openable.sql} AS can_open FROM contacts p
+        WHERE p.company_id = ? AND p.archived_at IS NULL${listed.sql} ORDER BY p.last_name, p.first_name LIMIT 200`,
     )
-      .bind(id, related)
-      .all<{ id: string; first_name: string; last_name: string; email: string | null; title: string; owner_id: string | null }>();
+      .bind(...openable.binds, id, ...listed.binds)
+      .all<{ id: string; first_name: string; last_name: string; email: string | null; title: string; can_open: number }>();
     return c.json({
       company: companyJson(row),
       // canOpen: with other reps' records set to visible, a rep sees their names here but cannot open them.
-      contacts: contacts.map((p) => ({ id: p.id, firstName: p.first_name, lastName: p.last_name, email: p.email, title: p.title, canOpen: canSee(scope, p.owner_id) })),
+      contacts: contacts.map((p) => ({ id: p.id, firstName: p.first_name, lastName: p.last_name, email: p.email, title: p.title, canOpen: p.can_open === 1 })),
       timeline: await loadTimeline(c.env.DB, "company", id, related),
     });
   })

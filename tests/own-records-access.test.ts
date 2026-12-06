@@ -193,7 +193,7 @@ describe("own records only: a rep's contact linked to another rep's company", ()
 });
 
 describe("own records only: a rep's deal", () => {
-  it("hides another rep's contacts and notes on it, and their tasks can't be ticked even when shown", async () => {
+  it("shows another rep's contacts on it, but hides that rep's notes, and their tasks can't be ticked even when shown", async () => {
     const { env, admin, otherRep, rep } = await twoRepsWithOwnRecordsOnly();
     const deal = (await json<{ deal: { id: string } }>(env, admin.cookie, "POST", "/api/deals", { name: "Shared history", ownerId: rep.id })).body.deal;
     const theirContact = (await json<{ contact: { id: string } }>(env, admin.cookie, "POST", "/api/contacts", { firstName: "Theirs", ownerId: otherRep.id })).body.contact;
@@ -207,23 +207,25 @@ describe("own records only: a rep's deal", () => {
       .run();
 
     type DealDetail = { contacts: { id: string; canOpen: boolean }[]; timeline: { kind: string; subject?: string }[] };
+    // The rep works the deal, so its people are theirs to see and open (deal teams); another rep's own entries
+    // on it stay hidden until the Admin shows other reps' records.
     const hidden = (await json<DealDetail>(env, rep.cookie, "GET", `/api/deals/${deal.id}`)).body;
-    expect(hidden.contacts).toEqual([]);
+    expect(hidden.contacts).toEqual([expect.objectContaining({ id: theirContact.id, canOpen: true })]);
     expect(hidden.timeline.filter((e) => e.kind === "activity")).toEqual([]);
 
     await json(env, admin.cookie, "PUT", "/api/settings/general", { relatedRecordsOfOthers: "visible" });
     const shown = (await json<DealDetail>(env, rep.cookie, "GET", `/api/deals/${deal.id}`)).body;
-    expect(shown.contacts).toEqual([expect.objectContaining({ id: theirContact.id, canOpen: false })]);
+    expect(shown.contacts).toEqual([expect.objectContaining({ id: theirContact.id, canOpen: true })]);
     expect(shown.timeline.some((e) => e.subject === "their task")).toBe(true);
     expect((await json(env, rep.cookie, "PATCH", `/api/activities/${taskId}`, { done: true })).status).toBe(404);
   });
 });
 
 describe("own records only: a rep's deal linked to another rep's company and contact", () => {
-  it("doesn't name them while hidden, and saving the deal keeps the links in either mode", async () => {
+  it("names them, since the rep works the deal, and saving the deal keeps the links", async () => {
     const { env, admin, otherRep, rep } = await twoRepsWithOwnRecordsOnly();
-    const theirCompany = (await json<{ company: { id: string } }>(env, admin.cookie, "POST", "/api/companies", { name: "Their Secret Co", ownerId: otherRep.id })).body.company;
-    const theirContact = (await json<{ contact: { id: string } }>(env, admin.cookie, "POST", "/api/contacts", { firstName: "Secret", companyId: theirCompany.id, ownerId: otherRep.id })).body
+    const theirCompany = (await json<{ company: { id: string } }>(env, admin.cookie, "POST", "/api/companies", { name: "Their Linked Co", ownerId: otherRep.id })).body.company;
+    const theirContact = (await json<{ contact: { id: string } }>(env, admin.cookie, "POST", "/api/contacts", { firstName: "Linked", companyId: theirCompany.id, ownerId: otherRep.id })).body
       .contact;
     const created = await json<{ deal: { id: string } }>(env, admin.cookie, "POST", "/api/deals", {
       name: "Linked across",
@@ -235,36 +237,29 @@ describe("own records only: a rep's deal linked to another rep's company and con
     const dealId = created.body.deal.id;
 
     type DealOut = { id: string; company: { name: string } | null; companyHidden: boolean; primaryContact: { name: string } | null; primaryContactHidden: boolean; version: number };
-    const hiddenShape = { company: null, companyHidden: true, primaryContact: null, primaryContactHidden: true };
+    const namedShape = { company: { name: "Their Linked Co" }, companyHidden: false, primaryContact: { name: "Linked" }, primaryContactHidden: false };
     const detail = await json<{ deal: DealOut }>(env, rep.cookie, "GET", `/api/deals/${dealId}`);
-    expect(detail.body.deal).toMatchObject(hiddenShape);
+    expect(detail.body.deal).toMatchObject(namedShape);
     const list = await json<{ deals: DealOut[] }>(env, rep.cookie, "GET", "/api/deals");
-    expect(list.body.deals.find((d) => d.id === dealId)).toMatchObject(hiddenShape);
+    expect(list.body.deals.find((d) => d.id === dealId)).toMatchObject(namedShape);
     const board = await json<{ deals: DealOut[] }>(env, rep.cookie, "GET", "/api/deals/board");
-    expect(board.body.deals.find((d) => d.id === dealId)).toMatchObject(hiddenShape);
+    expect(board.body.deals.find((d) => d.id === dealId)).toMatchObject(namedShape);
+    expect((await json(env, rep.cookie, "GET", `/api/companies/${theirCompany.id}`)).status).toBe(200);
 
-    // The form leaves hidden links out; the edit goes through and the links stay.
-    const saved = await json<{ deal: DealOut }>(env, rep.cookie, "PATCH", `/api/deals/${dealId}`, { nextStep: "Call", version: detail.body.deal.version });
-    expect(saved.status).toBe(200);
-    expect(saved.body.deal).toMatchObject(hiddenShape);
-
-    // Hidden: sending the linked company's id answers like any other hidden id, so it can't confirm a guess.
-    const guess = await json(env, rep.cookie, "PATCH", `/api/deals/${dealId}`, { companyId: theirCompany.id, version: saved.body.deal.version });
-    expect(guess.status).toBe(404);
-
-    // Visible: named, and sending the same links back (as the form does when unchanged) is not a new choice.
-    await json(env, admin.cookie, "PUT", "/api/settings/general", { relatedRecordsOfOthers: "visible" });
-    const shown = await json<{ deal: DealOut }>(env, rep.cookie, "GET", `/api/deals/${dealId}`);
-    expect(shown.body.deal).toMatchObject({ company: { name: "Their Secret Co" }, primaryContact: { name: "Secret" } });
+    // Sending the same links back (as the form does when unchanged) is not a new choice.
     const resent = await json(env, rep.cookie, "PATCH", `/api/deals/${dealId}`, {
       nextStep: "Call again",
       companyId: theirCompany.id,
       primaryContactId: theirContact.id,
-      version: shown.body.deal.version,
+      version: detail.body.deal.version,
     });
     expect(resent.status).toBe(200);
     const row = await env.DB.prepare("SELECT company_id, primary_contact_id FROM deals WHERE id = ?").bind(dealId).first<{ company_id: string; primary_contact_id: string }>();
     expect(row).toEqual({ company_id: theirCompany.id, primary_contact_id: theirContact.id });
+
+    // A company on no deal the rep works stays hidden.
+    const unrelated = (await json<{ company: { id: string } }>(env, admin.cookie, "POST", "/api/companies", { name: "Unrelated Co", ownerId: otherRep.id })).body.company;
+    expect((await json(env, rep.cookie, "GET", `/api/companies/${unrelated.id}`)).status).toBe(404);
   });
 });
 

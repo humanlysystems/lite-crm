@@ -389,15 +389,29 @@ async function emitSentEvent(env: Env, invoice: InvoiceRow): Promise<void> {
   }
 }
 
-/** The deal owner who gets a copy of the invoice email: an active person, and not the customer address itself. */
-export async function dealOwnerCopy(db: D1Database, dealId: string | null, customerEmail: string): Promise<{ name: string; email: string } | null> {
-  if (!dealId) return null;
-  const owner = await db
-    .prepare("SELECT u.name, u.email FROM deals d JOIN users u ON u.id = d.owner_id WHERE d.id = ? AND u.active = 1")
+/**
+ * Who gets a copy of the invoice email: the deal owner, then the deal's team, each active and none of them the
+ * customer address itself. Owner first, so the History line reads "copy to <owner>, <team>".
+ */
+export async function dealCopies(db: D1Database, dealId: string | null, customerEmail: string): Promise<{ name: string; email: string }[]> {
+  if (!dealId) return [];
+  const { results } = await db
+    .prepare(
+      `SELECT u.name, u.email, 0 AS rank, '' AS added_at FROM deals d JOIN users u ON u.id = d.owner_id WHERE d.id = ?1 AND u.active = 1
+       UNION ALL
+       SELECT u.name, u.email, 1, t.added_at FROM deal_team t JOIN users u ON u.id = t.user_id WHERE t.deal_id = ?1 AND u.active = 1
+       ORDER BY rank, added_at`,
+    )
     .bind(dealId)
-    .first<{ name: string; email: string }>();
-  if (!owner || owner.email.toLowerCase() === customerEmail.trim().toLowerCase()) return null;
-  return { name: owner.name || owner.email, email: owner.email };
+    .all<{ name: string; email: string }>();
+  const customer = customerEmail.trim().toLowerCase();
+  const seen = new Set<string>([customer]);
+  return results.flatMap((person) => {
+    const key = person.email.toLowerCase();
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [{ name: person.name || person.email, email: person.email }];
+  });
 }
 
 /**
@@ -495,11 +509,11 @@ export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<
     return DELIVERY_DONE;
   }
   let pdf: ArrayBuffer | undefined;
-  let copy: { name: string; email: string } | null;
+  let copies: { name: string; email: string }[];
   try {
     // The PDF is made once, on the first delivery; a retry reuses the stored file (design §9).
     pdf = invoice.pdf_key ? await (await env.FILES.get(invoice.pdf_key))?.arrayBuffer() : await renderInvoicePdf(env, invoice);
-    copy = await dealOwnerCopy(env.DB, invoice.deal_id, billTo.email);
+    copies = await dealCopies(env.DB, invoice.deal_id, billTo.email);
   } catch (error) {
     await recordFailure(error);
     return DELIVERY_DONE;
@@ -515,8 +529,8 @@ export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<
     await sendMail(env, {
       from: { email: env.MAIL_FROM, name: from },
       to: billTo.email,
-      // The deal owner gets a copy (the mock's "Copies" box). Bcc keeps a colleague's address off the customer's copy.
-      ...(copy ? { bcc: copy.email } : {}),
+      // The deal owner and team get a copy (the "Copies" box). Bcc keeps colleagues' addresses off the customer's copy.
+      ...(copies.length ? { bcc: copies.map((person) => person.email) } : {}),
       ...(replyTo ? { replyTo } : {}),
       subject: `${what} ${invoice.number} from ${from}`,
       text: lines.join("\n"),
@@ -530,7 +544,7 @@ export async function deliverInvoice(env: Env, job: InvoiceDeliverJob): Promise<
       releaseOwnClaim(),
       // For the invoice's History ("Emailed to … with PDF, copy to …"). Names only, never addresses. Written even
       // when the guard above matched nothing (the link was revoked mid-send): this email did go out.
-      auditStatement(env.DB, { actorId: null, action: "invoice.emailed", objectType: "invoice", objectId: invoice.id, detail: { to: billTo.contactName || billTo.name, copyTo: copy?.name ?? null } }),
+      auditStatement(env.DB, { actorId: null, action: "invoice.emailed", objectType: "invoice", objectId: invoice.id, detail: { to: billTo.contactName || billTo.name, copyTo: copies.length ? copies.map((person) => person.name).join(", ") : null } }),
     ]);
   } catch (error) {
     await recordFailure(error);

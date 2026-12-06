@@ -3,7 +3,7 @@ import { z } from "zod";
 import { requireUser } from "../auth/require-user";
 import { parseQuery } from "../crm/common";
 import { containsPattern } from "../crm/like";
-import { ownerScope } from "../crm/visibility";
+import { ownerScope, visibleColumn, visibleFilter } from "../crm/visibility";
 import type { AppEnv } from "../types";
 
 const SearchQuery = z.object({ q: z.string().trim().min(2).max(80) });
@@ -19,6 +19,11 @@ export const searchRoutes = new Hono<AppEnv>().use("*", requireUser).get("/", as
   const db = c.env.DB;
   // ?2 is the owner a Sales user is limited to; NULL means no limit.
   const scope = await ownerScope(c);
+  // Contacts and companies also count deal teams (src/crm/visibility.ts).
+  const contactScope = visibleFilter(scope, "contacts", "p");
+  const companyScope = visibleFilter(scope, "companies", "co");
+  // A contact seen through a deal the rep works may sit at a company they can't see: its name is left out.
+  const contactCompanyVisible = visibleColumn(scope, "companies", "co");
   const [leads, contacts, companies] = await db.batch([
     db
       .prepare(
@@ -30,20 +35,20 @@ export const searchRoutes = new Hono<AppEnv>().use("*", requireUser).get("/", as
       .bind(like, scope),
     db
       .prepare(
-        `SELECT p.id, p.first_name, p.last_name, p.email, co.name AS company_name
+        `SELECT p.id, p.first_name, p.last_name, p.email, CASE WHEN ${contactCompanyVisible.sql} = 1 THEN co.name END AS company_name
            FROM contacts p LEFT JOIN companies co ON co.id = p.company_id
-          WHERE p.archived_at IS NULL AND (?2 IS NULL OR p.owner_id = ?2)
-            AND (p.first_name || ' ' || p.last_name LIKE ?1 ESCAPE '\\' OR p.email LIKE ?1 ESCAPE '\\')
+          WHERE p.archived_at IS NULL${contactScope.sql}
+            AND (p.first_name || ' ' || p.last_name LIKE ? ESCAPE '\\' OR p.email LIKE ? ESCAPE '\\')
           ORDER BY p.id DESC LIMIT ${PER_GROUP}`,
       )
-      .bind(like, scope),
+      .bind(...contactCompanyVisible.binds, ...contactScope.binds, like, like),
     db
       .prepare(
-        `SELECT id, name, domain FROM companies
-          WHERE archived_at IS NULL AND (?2 IS NULL OR owner_id = ?2) AND (name LIKE ?1 ESCAPE '\\' OR domain LIKE ?1 ESCAPE '\\')
-          ORDER BY id DESC LIMIT ${PER_GROUP}`,
+        `SELECT co.id, co.name, co.domain FROM companies co
+          WHERE co.archived_at IS NULL${companyScope.sql} AND (co.name LIKE ? ESCAPE '\\' OR co.domain LIKE ? ESCAPE '\\')
+          ORDER BY co.id DESC LIMIT ${PER_GROUP}`,
       )
-      .bind(like, scope),
+      .bind(...companyScope.binds, like, like),
   ]);
   type LeadHit = { id: string; name: string; email: string | null; company_name: string; status: string };
   type ContactHit = { id: string; first_name: string; last_name: string; email: string | null; company_name: string | null };
