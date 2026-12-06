@@ -3,6 +3,7 @@ import { COMPANY_NAME_KEY, getSetting } from "../settings-repo";
 import { type BusinessProfile, DEFAULT_PROFILE_ID_SQL, getBusinessProfile, getInvoiceApproval, getSealMode, getStripeSwitch, needsApproval, sealApplies, sellerName } from "./billing-settings";
 import { dataUrl } from "./images";
 import type { ApprovedBy, BankAccountBlock, InvoiceView, PartyBlock } from "./render";
+import type { SampleIssuer } from "./sample";
 import { type TemplateLayout, type TemplateOptions, parseTemplateOptions } from "./templates";
 import { type LineAmounts, type TaxAmount, type TaxPart, type TaxRateRef, invoiceTotals, lineAmounts, taxRateLabel } from "./totals";
 
@@ -247,6 +248,27 @@ async function sellerBlock(env: Env, profile: BusinessProfile): Promise<InvoiceS
     logo,
     icon,
   };
+}
+
+/**
+ * Who a template's sample card is from (src/invoices/sample.ts): the default profile's details, and its default
+ * bank account in its default currency, so the card shows the workspace's own seller block and bank rather than
+ * made-up ones. No account in that currency prints none, as a real invoice would.
+ */
+export async function sampleIssuer(env: Env): Promise<SampleIssuer> {
+  const profile = await getBusinessProfile(env.DB);
+  const [seller, bank] = await Promise.all([
+    sellerBlock(env, profile),
+    env.DB
+      .prepare(
+        `SELECT label, holder, bank_name AS bankName, bank_address AS bankAddress, iban, swift, account_number AS accountNumber, routing_code AS routingCode
+           FROM bank_accounts WHERE COALESCE(business_id, ${DEFAULT_PROFILE_ID_SQL}) = ? AND currency = ? AND enabled = 1 AND archived_at IS NULL
+          ORDER BY is_default DESC, created_at LIMIT 1`,
+      )
+      .bind(profile.id, profile.defaultCurrency)
+      .first<BankAccountBlock>(),
+  ]);
+  return { seller, currency: profile.defaultCurrency, bankAccounts: bank ? [bank] : [] };
 }
 
 /**
