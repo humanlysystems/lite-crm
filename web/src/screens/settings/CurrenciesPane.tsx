@@ -4,7 +4,7 @@ import { api } from "../../lib/api";
 import { type CurrencySettings, forgetDealSettings } from "../../lib/deals";
 import { DefaultPick, FaintNote, PaneHead, PrimaryAdd, SheetActions, useLoadOnOpen, usePaneActions } from "./pane-bits";
 
-// The few currencies offered as rows while off, in the mock's order and with its names (M:1837). Any other
+// The few currencies offered as rows while off, with the mock's names (M:1837). Any other
 // ISO 4217 code comes in through "Add currency" and is named by the browser.
 const LIKELY = ["AED", "USD", "EUR", "GBP", "INR", "SAR"];
 const MOCK_NAMES: Record<string, string> = {
@@ -51,8 +51,9 @@ export function CurrenciesPane() {
     void save(enabled, enabled.includes(settings.default) ? settings.default : enabled[0]!);
   };
 
-  // A fixed order, as the mock: the likely ones first, then any other enabled code. Picking a default never moves a row.
-  const rows = [...LIKELY, ...settings.enabled.filter((c) => !LIKELY.includes(c)).sort()];
+  // A fixed order, A to Z by code, so a currency is found where the eye expects it. Turning one on or picking a
+  // default never moves a row. The mock lists them unsorted; sorted on the owner's request.
+  const rows = [...new Set([...LIKELY, ...settings.enabled])].sort();
 
   return (
     <div className="pane">
@@ -116,7 +117,7 @@ function AddCurrencySheet({ open, onClose, onAdd }: { open: boolean; onClose: ()
           Currency code
           <input value={code} maxLength={3} required autoFocus onChange={(e) => setCode(e.target.value)} />
         </label>
-        {problem && <p className="err">{problem}</p>}
+        {problem && <p className="err" role="alert">{problem}</p>}
         <SheetActions submitLabel="Add currency" onCancel={onClose} />
       </form>
     </Sheet>

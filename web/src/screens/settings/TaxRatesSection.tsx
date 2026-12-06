@@ -229,7 +229,7 @@ function RateSheet({
               </button>
             )}
           </fieldset>
-          {problem && <p className="err">{problem}</p>}
+          {problem && <p className="err" role="alert">{problem}</p>}
           {form.rate && (
             <p className="sub" style={{ margin: "0 0 14px" }}>
               <button

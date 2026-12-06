@@ -419,7 +419,7 @@ function SendSheet({ open, invoice, lists, busy, error, onClose, onSent, act }: 
           : `It gets the next number now. After that it can't be edited, only credited.`}
         {isCredit && invoice.credits ? ` ${invoice.credits.number ?? "The invoice"} becomes void.` : ""}
       </p>
-      {error && <p className="err">{error}</p>}
+      {error && <p className="err" role="alert">{error}</p>}
       <div className="dlg-actions">
         <button className="btn" type="button" onClick={onClose}>
           Cancel
@@ -456,7 +456,7 @@ function ReturnSheet({ open, invoice, busy, error, onClose, onReturned, act }: S
           What needs changing?
           <textarea rows={3} value={note} maxLength={1000} required onChange={(e) => setNote(e.target.value)} />
         </label>
-        {error && <p className="err">{error}</p>}
+        {error && <p className="err" role="alert">{error}</p>}
         <div className="dlg-actions">
           <button className="btn" type="button" onClick={onClose}>
             Cancel
@@ -495,7 +495,7 @@ function PaidSheet({ open, invoice, busy, error, onClose, onPaid, act }: SheetPr
           </span>
           <input value={note} maxLength={500} placeholder="Bank reference" onChange={(e) => setNote(e.target.value)} />
         </label>
-        {error && <p className="err">{error}</p>}
+        {error && <p className="err" role="alert">{error}</p>}
         <div className="dlg-actions">
           <button className="btn" type="button" onClick={onClose}>
             Cancel

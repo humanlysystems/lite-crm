@@ -24,3 +24,4 @@ Thumbs.db
 /playwright-report/
 # per-target deploy settings (deploy.env.example is the tracked template)
 deploy.*.env
+.vitest/

@@ -195,7 +195,7 @@ function AmountSheet({
             <input inputMode="decimal" className="num" value={text[code] ?? ""} onChange={(e) => setText({ ...text, [code]: e.target.value })} />
           </label>
         ))}
-        {problem && <p className="err">{problem}</p>}
+        {problem && <p className="err" role="alert">{problem}</p>}
         <SheetActions submitLabel="Save amount" onCancel={onClose} />
       </form>
     </Sheet>

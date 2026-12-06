@@ -81,7 +81,7 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
   const [converting, setConverting] = useState(false);
   const [error, setError] = useState("");
 
-  if (detail.error) return <p className="err">{detail.error}</p>;
+  if (detail.error) return <p className="err" role="alert">{detail.error}</p>;
   if (!detail.data) return null;
   const { lead, matchedContact, suggestedCompany, timeline } = detail.data;
   const canWrite = canWriteCrm(me);

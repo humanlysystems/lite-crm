@@ -67,7 +67,14 @@ svg.i { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-widt
 .email-field input:focus { border-color: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent); }
 .email-field .go { position: absolute; right: 8px; top: 8px; width: 36px; height: 36px; border-radius: 10px; border: 0; display: grid; place-items: center; background: var(--accent); color: #fff; transition: transform 100ms ease-out, opacity 160ms; }
 .email-field .go:active { transform: scale(.92); }
-.email-field input:placeholder-shown + .go, .email-field .go:disabled { opacity: .35; pointer-events: none; }
+.email-field input:placeholder-shown ~ .go, .email-field .go:disabled { opacity: .35; pointer-events: none; }
+/* While sign-in waits (checking the email, the passkey prompt, sending a link), a small orange ring, the colour of
+   Saving…, turns just left of the arrow inside the field; the text keeps clear of it. */
+.email-field.busy input { padding-right: 88px; }
+.email-field .working { position: absolute; right: 54px; top: 50%; width: 18px; height: 18px; margin-top: -9px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--warn) 22%, transparent); border-top-color: var(--warn); animation: turn 700ms linear infinite; }
+@keyframes turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .email-field .working { animation: breathe 1.4s ease-in-out infinite; } }
+@keyframes breathe { 50% { opacity: .35; } }
 .choices { display: grid; gap: 10px; margin-top: 14px; overflow: hidden; }
 .choices > * { animation: rise 420ms var(--spring) both; }
 .choices > *:nth-child(2) { animation-delay: 40ms; }
@@ -397,8 +404,6 @@ dl.cycle dd { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 .defpick { display: flex; gap: 6px; align-items: center; cursor: pointer; }
 .defpick input { margin: 0; accent-color: var(--accent); }
 .code { width: 36px; font-weight: 600; font-variant-numeric: tabular-nums; }
-/* The mock's later signer .code rule (M:448) also lands on its currency codes: they keep its 14px below. */
-.list .code { margin-bottom: 14px; }
 .switch { appearance: none; width: 38px; height: 22px; border-radius: 22px; background: var(--line-strong); position: relative; transition: background 200ms; flex: none; margin: 0; }
 .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25); transition: transform 260ms var(--spring); }
 .switch:checked { background: var(--ok); }
@@ -737,7 +742,8 @@ dialog.sheet.wide { width: min(900px, calc(100% - 32px)); }
 @media (max-width: 760px) {
   /* Stacked, each label and field keep the desktop's 10px row gap (A:356, 511 only narrow the columns). */
   .pane .field-row, .field-row.sheet-rows { grid-template-columns: 1fr; }
-  /* .pane .list .field keeps its 200px label column on a phone: the mock's later .field rule (R:574-577) is not narrowed. */
+  /* A 200px label column leaves the field too little room on a phone: the label stacks above it, as every other field row. */
+  .pane .list .field { grid-template-columns: 1fr; gap: 6px; }
   .pane .hide-m { display: none; }
   .logo-box { width: 140px; }
 }

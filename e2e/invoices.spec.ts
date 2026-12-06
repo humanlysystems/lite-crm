@@ -183,8 +183,13 @@ test("a won deal becomes an invoice: edit the draft, send it, share the link, ma
   await expect(toolbarStatus(page)).toHaveText("Sent");
   await expect(page.getByRole("button", { name: "Delete draft" })).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Copy invoice link" }).click();
+  // While Send's email job is mailing the link (it renders the PDF first, slow on CI), a new link is refused with
+  // "The email is being sent. Try again in a moment." (409): try again, as a person would, until the sheet opens.
   const linkSheet = page.getByRole("dialog", { name: "Link to this invoice" });
+  await expect(async () => {
+    await page.getByRole("button", { name: "Copy invoice link" }).click();
+    await expect(linkSheet).toBeVisible({ timeout: 3_000 });
+  }).toPass({ timeout: 45_000, intervals: [1_000, 2_000] });
   const url = await linkSheet.getByLabel("Link").inputValue();
   expect(url).toMatch(/\/i\/[A-Za-z0-9_-]{43}$/);
   await linkSheet.getByRole("button", { name: "Done" }).click();

@@ -9,7 +9,7 @@ test.beforeEach(({ isMobile }) => {
 test("add a passkey on first sign-in, sign out, sign back in with it, then rename and remove it", async ({ page }) => {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("WebAuthn.enable");
-  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+  const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
     options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
   });
 
@@ -26,11 +26,25 @@ test("add a passkey on first sign-in, sign out, sign back in with it, then renam
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
 
+  // With a passkey on file, Continue opens its prompt at once: no second click.
   await page.getByLabel("Work email").fill(email);
   await page.getByLabel("Work email").press("Enter");
-  await page.getByRole("button", { name: "Sign in with passkey" }).click();
   await expect(page).toHaveURL(/\/leads$/);
 
+  // When that prompt fails (here: this device no longer holds the passkey), both choices show, with no error.
+  await page.goto("/settings/profile/sessions");
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await cdp.send("WebAuthn.clearCredentials", { authenticatorId });
+  await page.getByLabel("Work email").fill(email);
+  await page.getByLabel("Work email").press("Enter");
+  await expect(page.getByRole("button", { name: "Sign in with passkey" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page).not.toHaveURL(/\/leads$/);
+
+  // Back in through an emailed link to manage the passkey (the server still holds it).
+  await page.goto(signInLink(id));
+  await page.getByRole("button", { name: "Sign in" }).click();
   await page.goto("/settings/profile/passkeys");
   await page.getByRole("button", { name: "Rename Passkey" }).click();
   const dialog = page.getByRole("dialog", { name: "Rename passkey" });
