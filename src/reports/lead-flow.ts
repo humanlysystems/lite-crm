@@ -2,7 +2,7 @@ import { visibleFilter } from "../crm/visibility";
 import { DAY } from "../lib/time";
 import { type ReportContext, rows } from "./context";
 import { groupBy, sum, topWithOther } from "./stats";
-import { ymd } from "./window";
+import { periodStart, ymd } from "./window";
 
 /** Where a lead ended up, in the order the flow chart stacks them. */
 export const LEAD_OUTCOMES = ["deal", "open", "converted", "disqualified"] as const;
@@ -34,7 +34,7 @@ export async function leadFlowReport(ctx: ReportContext) {
   const leadScope = visibleFilter(scope, "leads", "l");
   const result = await db
     .prepare(
-      `SELECT l.source_site, l.source_form, l.status, l.converted_deal_id IS NOT NULL AS has_deal, l.created_at
+      `SELECT l.source_site, l.source_form, l.status, EXISTS (SELECT 1 FROM deals cd WHERE cd.source_lead_id = l.id) AS has_deal, l.created_at
          FROM leads l WHERE l.archived_at IS NULL AND l.created_at >= ?${leadScope.sql}`,
     )
     .bind(window.since, ...leadScope.binds)
@@ -57,15 +57,19 @@ export async function leadFlowReport(ctx: ReportContext) {
   return { total: leads.length, outcomes: outcomeCounts(leads), sources, rates, perDay: leadsPerBucket(leads, ctx.period, now) };
 }
 
-/** New leads per day for 30 or 90 days; per week over the last year for longer periods, so bars stay readable. */
+/**
+ * New leads per day for 30 or 90 days; per week over the last 365 days for longer periods, so bars stay readable.
+ * The first bar starts where the period starts, so the bars add up to the total (the last week can be partial).
+ */
 function leadsPerBucket(leads: LeadRow[], period: ReportContext["period"], now: number) {
   const weekly = period === "365" || period === "all";
   const unit = weekly ? 7 : 1;
-  const count = weekly ? 52 : period === "30" ? 30 : 90;
-  const firstStart = now - (count * unit - 1) * DAY;
+  const days = weekly ? 365 : Number(period);
+  const count = Math.ceil(days / unit);
+  const firstStart = periodStart(days, now);
   const buckets = Array.from({ length: count }, (_, i) => ({ start: ymd(firstStart + i * unit * DAY), leads: 0, deals: 0 }));
   for (const l of leads) {
-    const i = Math.floor((Date.parse(l.created_at.slice(0, 10)) - Date.parse(ymd(firstStart))) / (unit * DAY));
+    const i = Math.floor((Date.parse(l.created_at.slice(0, 10)) - firstStart) / (unit * DAY));
     if (i < 0 || i >= count) continue;
     buckets[i]!.leads++;
     if (l.has_deal) buckets[i]!.deals++;

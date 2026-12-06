@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { dealAttention } from "../src/crm/deal-attention";
+import { dealAttention, usualStageDays } from "../src/crm/deal-attention";
 import { json, seedUser, sessionAs, signIn } from "./helpers";
 
 const DAY_MS = 86_400_000;
@@ -32,24 +32,29 @@ async function deal(env: Env, cookie: string, name: string, amount: number, patc
   return created.id;
 }
 
-async function lead(env: Env, fields: { site?: string; form?: string; status?: string; owner?: string | null; createdDaysAgo?: number; dealId?: string }) {
+/** A lead; with `dealId`, that deal is the one converting it made (deals.source_lead_id, as convert writes it). */
+async function lead(env: Env, fields: { site?: string; form?: string; status?: string; owner?: string | null; createdDaysAgo?: number; dealId?: string; name?: string }) {
   const at = ago(fields.createdDaysAgo ?? 1);
-  await env.DB.prepare(
-    "INSERT INTO leads (id, name, status, owner_id, source_site, source_form, converted_deal_id, created_at, updated_at) VALUES (?, 'Lead', ?, ?, ?, ?, ?, ?, ?)",
-  )
-    .bind(id("lead"), fields.status ?? "new", fields.owner ?? null, fields.site ?? "", fields.form ?? "", fields.dealId ?? null, at, at)
+  const leadId = id("lead");
+  await env.DB.prepare("INSERT INTO leads (id, name, status, owner_id, source_site, source_form, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(leadId, fields.name ?? "Lead", fields.status ?? "new", fields.owner ?? null, fields.site ?? "", fields.form ?? "", at, at)
     .run();
+  if (fields.dealId) await env.DB.prepare("UPDATE deals SET source_lead_id = ? WHERE id = ?").bind(leadId, fields.dealId).run();
+  return leadId;
 }
 
-/** An activity on the given deal, or on an archived lead that no lead count sees. */
-async function activity(env: Env, fields: { type: string; owner: string; createdDaysAgo?: number; dueAt?: string | null; doneAt?: string | null; dealId?: string }) {
+/**
+ * An activity on the given deal or lead, or on an archived lead that no lead count sees. Stored as the API stores
+ * it: a task has an owner; other types only record who logged them (created_by).
+ */
+async function activity(env: Env, fields: { type: string; owner: string; createdDaysAgo?: number; dueAt?: string | null; doneAt?: string | null; dealId?: string; leadId?: string }) {
   const at = ago(fields.createdDaysAgo ?? 1);
-  const leadId = fields.dealId ? null : id("lead");
-  if (leadId) await env.DB.prepare("INSERT INTO leads (id, name, created_at, updated_at, archived_at) VALUES (?, 'Holder', ?, ?, ?)").bind(leadId, at, at, at).run();
+  const leadId = fields.leadId ?? (fields.dealId ? null : id("lead"));
+  if (leadId && !fields.leadId) await env.DB.prepare("INSERT INTO leads (id, name, created_at, updated_at, archived_at) VALUES (?, 'Holder', ?, ?, ?)").bind(leadId, at, at, at).run();
   await env.DB.prepare(
-    "INSERT INTO activities (id, type, subject, due_at, done_at, owner_id, deal_id, lead_id, created_at, updated_at) VALUES (?, ?, 'Call back', ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO activities (id, type, subject, due_at, done_at, owner_id, created_by, deal_id, lead_id, created_at, updated_at) VALUES (?, ?, 'Call back', ?, ?, ?, ?, ?, ?, ?, ?)",
   )
-    .bind(id("act"), fields.type, fields.dueAt ?? null, fields.doneAt ?? null, fields.owner, fields.dealId ?? null, leadId, at, at)
+    .bind(id("act"), fields.type, fields.dueAt ?? null, fields.doneAt ?? null, fields.type === "task" ? fields.owner : null, fields.owner, fields.dealId ?? null, leadId, at, at)
     .run();
 }
 
@@ -77,6 +82,22 @@ describe("deal attention rule", () => {
 
   it("has no usual length for a stage without enough history", () => {
     expect(dealAttention({ ...base, stage_entered_at: ago(400) }, new Map())).toBeNull();
+  });
+
+  it("ends a stage's last stay at the close, and uses only the deals the reader can see", async () => {
+    const admin = await sessionAs("admin");
+    const { env } = admin;
+    const rep = await seedUser(env, { role: "sales" });
+    for (let i = 0; i < 3; i++) {
+      const dealId = await deal(env, admin.cookie, `Closed ${i}`, 10_00, { owner_id: admin.user.id, outcome: "won", closed_at: ago(6) });
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM deal_stage_history WHERE deal_id = ?").bind(dealId),
+        env.DB.prepare("INSERT INTO deal_stage_history (write_id, deal_id, from_stage_id, to_stage_id, at) VALUES (?, ?, NULL, 'stage-negotiation', ?)").bind(id("h"), dealId, ago(10)),
+        env.DB.prepare("INSERT INTO deal_closures (write_id, deal_id, outcome, amount, currency, closed_at) VALUES (?, ?, 'won', 1000, 'USD', ?)").bind(id("c"), dealId, ago(6)),
+      ]);
+    }
+    expect((await usualStageDays(env.DB, null)).get("stage-negotiation")).toBe(4);
+    expect((await usualStageDays(env.DB, rep.id)).get("stage-negotiation")).toBeUndefined();
   });
 
   it("is on each card of the board", async () => {
@@ -135,10 +156,16 @@ describe("Reports › Overview", () => {
     await json(admin.env, admin.cookie, "PUT", "/api/settings/general", { ownRecordsOnly: true });
     await deal(admin.env, admin.cookie, "Admin's", 500_00, { owner_id: admin.user.id });
     await deal(admin.env, admin.cookie, "Rep's", 200_00, { owner_id: rep.id });
-    await lead(admin.env, { owner: null });
-    const r = (await json<{ openPipeline: { amount: number }; attention: { unownedLeads: { count: number } } }>(admin.env, repCookie, "GET", "/api/reports/overview")).body;
+    await lead(admin.env, { owner: null, site: "Website" });
+    // The rep's own overdue task, on a lead that has since moved to the admin.
+    const moved = await lead(admin.env, { owner: admin.user.id, name: "Moved away" });
+    await activity(admin.env, { type: "task", owner: rep.id, dueAt: ago(2), leadId: moved });
+    type Overview = { openPipeline: { amount: number }; attention: { overdueTasks: { count: number; oldest: { record: string | null } | null }; unownedLeads: { count: number; oldestSource: string | null } } };
+    const r = (await json<Overview>(admin.env, repCookie, "GET", "/api/reports/overview")).body;
     expect(r.openPipeline.amount).toBe(200_00);
-    expect(r.attention.unownedLeads.count).toBe(0);
+    expect(r.attention.unownedLeads).toMatchObject({ count: 0, oldestSource: null });
+    expect(r.attention.overdueTasks.count).toBe(1);
+    expect(r.attention.overdueTasks.oldest?.record).toBeNull();
   });
 });
 
@@ -176,6 +203,30 @@ describe("Reports › Pipeline", () => {
   });
 });
 
+describe("Reports › Pipeline, biggest deals and reopened deals", () => {
+  it("sends the biggest deals of every stage, so a stage filter is never empty", async () => {
+    const { env, cookie } = await sessionAs("admin");
+    for (let i = 0; i < 8; i++) await deal(env, cookie, `Big ${i}`, 1_000_00 + i, { next_step: "Call" });
+    await deal(env, cookie, "Small demo", 5_00, { stage_id: "stage-demo", next_step: "Call" });
+    const r = (await json<{ biggest: { name: string; stageId: string }[] }>(env, cookie, "GET", "/api/reports/pipeline")).body;
+    expect(r.biggest.filter((d) => d.stageId === "stage-discovery")).toHaveLength(7);
+    expect(r.biggest.at(-1)).toMatchObject({ name: "Small demo", stageId: "stage-demo" });
+  });
+
+  it("leaves a deal out of the period's start while it was closed, even after reopening", async () => {
+    const { env, cookie } = await sessionAs("admin");
+    const dealId = await deal(env, cookie, "Back again", 300_00, { created_at: ago(60), next_step: "Call" });
+    await env.DB.prepare("INSERT INTO deal_closures (write_id, deal_id, outcome, amount, currency, closed_at, reopened_at) VALUES (?, ?, 'won', 30000, 'USD', ?, ?)")
+      .bind(id("c"), dealId, ago(40), ago(5))
+      .run();
+    const r = (await json<{ stages: { id: string; change: number | null }[] }>(env, cookie, "GET", "/api/reports/pipeline?period=30")).body;
+    expect(r.stages.find((s) => s.id === "stage-discovery")?.change).toBe(300_00);
+    const o = (await json<{ openPipeline: { change: number | null } }>(env, cookie, "GET", "/api/reports/overview?period=30&currency=USD")).body;
+    // Closed 30 days ago, so nothing was open then: no ratio to show.
+    expect(o.openPipeline.change).toBeNull();
+  });
+});
+
 describe("Reports › Lead flow", () => {
   it("follows leads from source to outcome and rates each source", async () => {
     const { env, cookie } = await sessionAs("admin");
@@ -184,16 +235,17 @@ describe("Reports › Lead flow", () => {
     await lead(env, { site: "Website", form: "Get a quote" });
     await lead(env, { site: "Email", form: "sales@", status: "disqualified" });
     await lead(env, { status: "converted" });
+    await lead(env, { createdDaysAgo: 29 });
     type Flow = { total: number; outcomes: Record<string, number>; sources: { label: string; count: number }[]; rates: { label: string; leads: number; deals: number }[]; perDay: { unit: string; buckets: { leads: number; deals: number }[] } };
     const r = (await json<Flow>(env, cookie, "GET", "/api/reports/leads?period=30")).body;
-    expect(r.total).toBe(4);
-    expect(r.outcomes).toEqual({ deal: 1, open: 1, converted: 1, disqualified: 1 });
+    expect(r.total).toBe(5);
+    expect(r.outcomes).toEqual({ deal: 1, open: 2, converted: 1, disqualified: 1 });
     expect(r.sources[0]).toMatchObject({ label: "Website", count: 2 });
     expect(r.rates[0]).toEqual({ label: "Website · Get a quote", leads: 2, deals: 1 });
     expect(r.rates.map((x) => x.label)).toContain("Added by hand");
     expect(r.perDay.unit).toBe("day");
     expect(r.perDay.buckets).toHaveLength(30);
-    expect(r.perDay.buckets.reduce((n, b) => n + b.leads, 0)).toBe(4);
+    expect(r.perDay.buckets.reduce((n, b) => n + b.leads, 0)).toBe(5);
   });
 });
 
@@ -214,12 +266,25 @@ describe("Reports › Team", () => {
     const { env, cookie, user } = await sessionAs("admin");
     const dealId = await deal(env, cookie, "Calendar deal", 10_00);
     await activity(env, { type: "meeting", owner: user.id, dueAt: `${dayIn(1)}T09:00:00.000Z`, dealId });
-    const from = dayIn(-2);
-    const to = dayIn(5);
-    type Cal = { entries: { type: string; record: { type: string; id: string; name: string } | null }[] };
+    const from = `${dayIn(-2)}T00:00:00.000Z`;
+    const to = `${dayIn(5)}T00:00:00.000Z`;
+    type Cal = { entries: { type: string; owner: { id: string } | null; record: { type: string; id: string; name: string } | null }[] };
     const r = await json<Cal>(env, cookie, "GET", `/api/reports/team/calendar?from=${from}&to=${to}`);
-    expect(r.body.entries).toEqual([expect.objectContaining({ type: "meeting", record: { type: "deal", id: dealId, name: "Calendar deal" } })]);
-    expect((await json(env, cookie, "GET", `/api/reports/team/calendar?from=${dayIn(-60)}&to=${to}`)).status).toBe(400);
+    expect(r.body.entries).toEqual([expect.objectContaining({ type: "meeting", owner: expect.objectContaining({ id: user.id }), record: { type: "deal", id: dealId, name: "Calendar deal" } })]);
+    expect((await json(env, cookie, "GET", `/api/reports/team/calendar?from=${dayIn(-60)}T00:00:00.000Z&to=${to}`)).status).toBe(400);
+    expect((await json(env, cookie, "GET", `/api/reports/team/calendar?from=${dayIn(-2)}&to=${dayIn(5)}`)).status).toBe(400);
+  });
+
+  it("never shows a limited rep the name of a record they can no longer see", async () => {
+    const admin = await sessionAs("admin");
+    const rep = await seedUser(admin.env, { role: "sales" });
+    const repCookie = await signIn(admin.env, admin.sent, rep.email);
+    await json(admin.env, admin.cookie, "PUT", "/api/settings/general", { ownRecordsOnly: true });
+    const moved = await lead(admin.env, { owner: admin.user.id, name: "Moved away" });
+    await activity(admin.env, { type: "task", owner: rep.id, dueAt: `${dayIn(1)}T09:00:00.000Z`, leadId: moved });
+    type Cal = { entries: { record: unknown }[] };
+    const r = await json<Cal>(admin.env, repCookie, "GET", `/api/reports/team/calendar?from=${dayIn(-1)}T00:00:00.000Z&to=${dayIn(3)}T00:00:00.000Z`);
+    expect(r.body.entries).toEqual([expect.objectContaining({ record: null })]);
   });
 });
 
@@ -241,8 +306,9 @@ describe("Reports › Billing", () => {
     expect(r.balance.overdue[t]).toBe(100_00);
     // Four days ago B-3 was unpaid and overdue too.
     expect(r.balance.unpaid[t - 4]).toBe(200_00);
-    // After B-2's due date only the overdue money is left in the projection.
-    expect(r.balance.unpaid[t + 11]).toBe(100_00);
+    // B-2 is assumed paid on its due day: from then on only the overdue money is left in the projection.
+    expect(r.balance.unpaid[t + 9]).toBe(140_00);
+    expect(r.balance.unpaid[t + 10]).toBe(100_00);
     expect(r.markers).toMatchObject({ oldestOverdue: { number: "B-1" }, nextDue: { number: "B-2" } });
     expect(r.monthly.reduce((n, m) => n + m.paid, 0)).toBe(60_00);
     expect(r.aging.notDue).toBe(40_00);
@@ -266,6 +332,8 @@ describe("Reports › Documents", () => {
         "INSERT INTO documents (id, subject_type, subject_id, title, status, body_markdown, sent_at, completed_at, created_at, updated_at) VALUES (?, 'lead', ?, 'NDA', 'completed', 'Text', ?, ?, ?, ?)",
       ).bind(docId, leadId, sent, ago(1), sent, sent),
       env.DB.prepare("INSERT INTO route_recipients (id, subject_type, subject_id, step, role, status, created_at) VALUES (?, 'document', ?, 1, 'sign', 'signed', ?)").bind(id("r"), docId, sent),
+      // A signer of an earlier round, before the document was returned and sent again: not counted.
+      env.DB.prepare("INSERT INTO route_recipients (id, subject_type, subject_id, step, role, status, created_at) VALUES (?, 'document', ?, 1, 'sign', 'signed', ?)").bind(id("r"), docId, ago(9)),
       env.DB.prepare("INSERT INTO doc_events (id, document_id, kind, at) VALUES (?, ?, 'sent', ?)").bind(id("e"), docId, sent),
       env.DB.prepare("INSERT INTO doc_events (id, document_id, kind, at) VALUES (?, ?, 'signed', ?)").bind(id("e"), docId, ago(1)),
     ]);

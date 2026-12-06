@@ -2,12 +2,14 @@ import { visibleFilter } from "../crm/visibility";
 import { DAY } from "../lib/time";
 import { rows } from "./context";
 import { median } from "./stats";
-import { iso, ymd } from "./window";
+import { iso, periodStart, ymd } from "./window";
 
 /** The signing events the timeline draws, in its marker order. */
 export const TIMELINE_EVENTS = ["sent", "viewed", "signed", "declined"] as const;
 type TimelineEvent = (typeof TIMELINE_EVENTS)[number];
 export const LATEST_DOCUMENTS = 3;
+/** A signer of document x's live round: rows of earlier rounds stay in the table but don't count (see loadDocRoute). */
+const CURRENT_SIGNER = "r.subject_type = 'document' AND r.subject_id = x.id AND r.role = 'sign' AND r.created_at >= x.sent_at";
 
 /**
  * " AND <the document's record is visible>" for a limited Sales rep: a document is seen by whoever sees the lead,
@@ -45,7 +47,7 @@ interface LatestRow {
  * Days to sign run from sending to the last signature.
  */
 export async function documentsReport(db: D1Database, scope: string | null, days: number, now = Date.now()) {
-  const since = iso(now - days * DAY);
+  const since = iso(periodStart(days, now));
   const visible = documentVisibleFilter(scope, "x");
   const [events, sent, completed, waiting, latest] = await db.batch([
     db
@@ -65,8 +67,8 @@ export async function documentsReport(db: D1Database, scope: string | null, days
                   WHEN 'deal' THEN (SELECT name FROM deals WHERE id = x.subject_id)
                   WHEN 'lead' THEN (SELECT COALESCE(NULLIF(name, ''), email) FROM leads WHERE id = x.subject_id)
                   ELSE (SELECT TRIM(first_name || ' ' || last_name) FROM contacts WHERE id = x.subject_id) END AS subject_name,
-                (SELECT COUNT(*) FROM route_recipients r WHERE r.subject_type = 'document' AND r.subject_id = x.id AND r.role = 'sign') AS signers,
-                (SELECT COUNT(*) FROM route_recipients r WHERE r.subject_type = 'document' AND r.subject_id = x.id AND r.role = 'sign' AND r.status = 'signed') AS signed
+                (SELECT COUNT(*) FROM route_recipients r WHERE ${CURRENT_SIGNER}) AS signers,
+                (SELECT COUNT(*) FROM route_recipients r WHERE ${CURRENT_SIGNER} AND r.status = 'signed') AS signed
            FROM documents x WHERE x.sent_at IS NOT NULL${visible.sql} ORDER BY x.sent_at DESC LIMIT ${LATEST_DOCUMENTS}`,
       )
       .bind(...visible.binds),

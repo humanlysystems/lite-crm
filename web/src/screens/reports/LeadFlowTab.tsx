@@ -26,7 +26,7 @@ const OUTCOMES: { key: Outcome; label: string; color: string }[] = [
 /** Reports › Lead flow: from source to outcome, new leads per day, and each source's rate from lead to deal. */
 export function LeadFlowTab({ period }: { period: Period }) {
   const { data, error } = useLoad(() => api<LeadFlow>("GET", `/api/reports/leads?period=${period}`), [period]);
-  if (!data) return <ReportState error={error} />;
+  if (!data || error) return <ReportState error={error} />;
   const outcomes = OUTCOMES.filter((o) => o.key !== "converted" || data.outcomes.converted > 0);
   const deals = data.perDay.buckets.reduce((n, b) => n + b.deals, 0);
   const leads = data.perDay.buckets.reduce((n, b) => n + b.leads, 0);

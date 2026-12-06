@@ -25,7 +25,7 @@ export { median } from "../reports/stats";
 const header = (ctx: ReportContext) => ({ period: ctx.period, currency: ctx.currency, currencies: ctx.currencies });
 
 const DocumentsQuery = z.object({ days: z.enum(["14", "30"]).default("14") });
-const CalendarQuery = z.object({ from: z.iso.date(), to: z.iso.date() });
+const CalendarQuery = z.object({ from: z.iso.datetime(), to: z.iso.datetime() });
 
 /** A deal closed in the period, with the costs logged on it in the report currency. */
 interface ClosedDeal {

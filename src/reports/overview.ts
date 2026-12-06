@@ -1,7 +1,8 @@
 import { scopeFilter, visibleFilter } from "../crm/visibility";
 import { DAY } from "../lib/time";
 import { type ReportContext, rows } from "./context";
-import { change, sum } from "./stats";
+import { ACTIVITY_PERSON, visibleActivityRecords } from "./records";
+import { change, groupBy, sum } from "./stats";
 import { iso, SPARK_BUCKETS, sparkEnds, sparkIndex, ymd } from "./window";
 
 /** The activity types the Overview's "Activity logged" chart draws, in its series order. */
@@ -9,10 +10,13 @@ export const LOGGED_TYPES = ["call", "meeting", "email"] as const;
 type LoggedType = (typeof LOGGED_TYPES)[number];
 
 interface DealRow {
+  id: string;
   amount: number;
   outcome: "open" | "won" | "lost";
   created_at: string;
   closed_at: string | null;
+  /** Earlier closes the deal was reopened from: it wasn't open between each close and its reopening. */
+  reopened: { closedAt: number; reopenedAt: number }[];
 }
 interface InvoiceRow {
   total_minor: number;
@@ -22,7 +26,8 @@ interface InvoiceRow {
   voided_at: string | null;
 }
 
-const openAt = (d: DealRow, t: number) => Date.parse(d.created_at) <= t && (d.outcome === "open" || Date.parse(d.closed_at!) > t);
+const openAt = (d: DealRow, t: number) =>
+  Date.parse(d.created_at) <= t && (d.outcome === "open" || Date.parse(d.closed_at!) > t) && !d.reopened.some((s) => s.closedAt <= t && s.reopenedAt > t);
 const openValueAt = (deals: DealRow[], t: number) => sum(deals.filter((d) => openAt(d, t)).map((d) => d.amount));
 
 /** An invoice is overdue at `t` once its due day has passed, until it is paid or voided. */
@@ -46,15 +51,24 @@ export async function overviewReport(ctx: ReportContext) {
   const leadScope = visibleFilter(scope, "leads", "l");
   const dealScope = visibleFilter(scope, "deals", "d");
   const ownScope = scopeFilter(scope, "a.owner_id");
+  const authorScope = scopeFilter(scope, ACTIVITY_PERSON);
+  const taskRecords = visibleActivityRecords(scope);
+  const oldestUnowned = visibleFilter(scope, "leads", "o");
 
-  const [leads, deals, decided, otherCurrency, stages, invoices, awaiting, tasks, oldestTask, unowned, activity] = await db.batch([
+  const [leads, deals, reopenings, decided, otherCurrency, stages, invoices, awaiting, tasks, oldestTask, unowned, activity] = await db.batch([
     db.prepare(`SELECT l.created_at FROM leads l WHERE l.archived_at IS NULL AND l.created_at >= ?${leadScope.sql}`).bind(window.since && earliest, ...leadScope.binds),
     db
       .prepare(
-        `SELECT d.amount, d.outcome, d.created_at, d.closed_at FROM deals d
+        `SELECT d.id, d.amount, d.outcome, d.created_at, d.closed_at FROM deals d
           WHERE d.archived_at IS NULL AND d.currency = ? AND (d.outcome = 'open' OR d.closed_at >= ?)${dealScope.sql}`,
       )
       .bind(currency, window.since && earliest, ...dealScope.binds),
+    db
+      .prepare(
+        `SELECT c.deal_id, c.closed_at, c.reopened_at FROM deal_closures c JOIN deals d ON d.id = c.deal_id
+          WHERE c.reopened_at >= ? AND d.archived_at IS NULL AND d.currency = ?${dealScope.sql}`,
+      )
+      .bind(earliest, currency, ...dealScope.binds),
     db
       .prepare(
         `SELECT d.outcome, d.closed_at FROM deals d
@@ -84,32 +98,34 @@ export async function overviewReport(ctx: ReportContext) {
       .prepare(
         `SELECT a.subject, a.due_at,
                 COALESCE(dd.name, NULLIF(ll.name, ''), NULLIF(TRIM(cc.first_name || ' ' || cc.last_name), ''), co.name) AS record
-           FROM activities a
-           LEFT JOIN deals dd ON dd.id = a.deal_id LEFT JOIN leads ll ON ll.id = a.lead_id
-           LEFT JOIN contacts cc ON cc.id = a.contact_id LEFT JOIN companies co ON co.id = a.company_id
+           FROM activities a${taskRecords.sql}
           WHERE a.type = 'task' AND a.archived_at IS NULL AND a.done_at IS NULL AND a.due_at < ?${ownScope.sql}
           ORDER BY a.due_at LIMIT 1`,
       )
-      .bind(iso(now), ...ownScope.binds),
+      .bind(...taskRecords.binds, iso(now), ...ownScope.binds),
     db
       .prepare(
         `SELECT COUNT(*) AS n, MIN(l.created_at) AS oldest_at,
                 (SELECT NULLIF(TRIM(o.source_site || ' ' || o.source_form), '') FROM leads o
-                  WHERE o.archived_at IS NULL AND o.status = 'new' AND o.owner_id IS NULL ORDER BY o.created_at LIMIT 1) AS oldest_source
+                  WHERE o.archived_at IS NULL AND o.status = 'new' AND o.owner_id IS NULL${oldestUnowned.sql} ORDER BY o.created_at LIMIT 1) AS oldest_source
            FROM leads l WHERE l.archived_at IS NULL AND l.status = 'new' AND l.owner_id IS NULL${leadScope.sql}`,
       )
-      .bind(...leadScope.binds),
+      .bind(...oldestUnowned.binds, ...leadScope.binds),
     db
       .prepare(
         `SELECT a.type, substr(a.created_at, 1, 10) AS day, COUNT(*) AS n FROM activities a
-          WHERE a.type IN ('call', 'meeting', 'email') AND a.archived_at IS NULL AND a.created_at >= ?${ownScope.sql}
+          WHERE a.type IN ('call', 'meeting', 'email') AND a.archived_at IS NULL AND a.created_at >= ?${authorScope.sql}
           GROUP BY a.type, day`,
       )
-      .bind(iso(now - 366 * DAY), ...ownScope.binds),
+      .bind(iso(now - 366 * DAY), ...authorScope.binds),
   ]);
 
   const leadTimes = rows<{ created_at: string }>(leads).map((l) => l.created_at);
-  const dealRows = rows<DealRow>(deals);
+  const reopenedSpans = groupBy(rows<{ deal_id: string; closed_at: string; reopened_at: string }>(reopenings), (r) => r.deal_id);
+  const dealRows = rows<Omit<DealRow, "reopened">>(deals).map((d) => ({
+    ...d,
+    reopened: (reopenedSpans.get(d.id) ?? []).map((r) => ({ closedAt: Date.parse(r.closed_at), reopenedAt: Date.parse(r.reopened_at) })),
+  }));
   const decidedRows = rows<{ outcome: "won" | "lost"; closed_at: string }>(decided);
   const invoiceRows = rows<InvoiceRow & { number: string | null }>(invoices);
   const inPeriod = (at: string) => at >= window.since;

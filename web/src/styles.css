@@ -564,6 +564,9 @@ button.link:hover { text-decoration: underline; }
 /* Report dashboards, as mocks/dashboards.html. Series colors were checked for color blindness and are used in this
    fixed order (blue, orange, teal, violet); red, amber and green stay reserved for status. */
 :root { --c1: #2F86FF; --c2: #D9730D; --c3: #0E9384; --c4: #A23FB8; }
+/* Tab names stay on one line; on a narrow toolbar the row scrolls instead. */
+.report-tabs { max-width: 100%; overflow-x: auto; }
+.report-tabs button { white-space: nowrap; flex: none; }
 .dash { padding: 20px; display: grid; gap: 16px; grid-template-columns: repeat(12, minmax(0, 1fr)); }
 .tile { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-l); padding: 16px 18px; min-width: 0; position: relative; }
 .tile h4 { margin: 0; font-size: .875rem; font-weight: 600; display: flex; align-items: center; gap: 8px; }
@@ -635,7 +638,7 @@ svg.chart .val { fill: var(--ink); font-weight: 600; font-size: 13px; }
 .tip .r { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
 .tip .r::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
 .tip .r b { margin-left: auto; font-weight: 600; }
-.week { display: grid; grid-template-columns: repeat(5, 1fr) 56px; gap: 4px; font-size: .75rem; }
+.week { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) 56px; gap: 4px; font-size: .75rem; }
 .week .h { text-align: center; padding: 6px 0 8px; color: var(--ink-2); }
 .week .h b { display: block; font-size: .9375rem; color: var(--ink); font-weight: 600; }
 .week .h.today { background: var(--selected); border-radius: var(--r-m); }
@@ -643,7 +646,7 @@ svg.chart .val { fill: var(--ink); font-weight: 600; font-size: 13px; }
 .week .slot { min-height: 62px; border-radius: 8px; background: repeating-linear-gradient(135deg, var(--surface-2) 0 6px, rgba(14,23,38,.035) 6px 7px); }
 .week .slot.busy { background: var(--surface-2); padding: 6px; display: flex; gap: 4px; }
 .week .time { color: var(--ink-3); display: grid; align-items: center; padding-left: 6px; }
-.week.month { grid-template-columns: repeat(7, 1fr); }
+.week.month { grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .week.month .slot { min-height: 74px; padding: 6px; display: grid; align-content: start; gap: 4px; }
 .week.month .slot .d { color: var(--ink-3); }
 .week.month .slot.out { opacity: .45; }

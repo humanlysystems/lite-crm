@@ -1,5 +1,6 @@
 import { median } from "../reports/stats";
 import { DAY } from "../lib/time";
+import { visibleFilter } from "./visibility";
 
 /**
  * Why an open deal needs attention, most urgent first. The Pipeline board edges a card with the first two (red,
@@ -23,17 +24,27 @@ export const MIN_STAYS_FOR_USUAL_DAYS = 3;
 export type UsualStageDays = Map<string, number>;
 
 /**
- * Each stay ends at the next history row of the same deal (a move or a close), so LEAD finds it. Open stays have
- * no end and don't count: they are what the median is compared against.
+ * Each stay ends at the deal's next event: a stage move, or a close (closing writes deal_closures, not a stage
+ * row, so closes join the history here). LEAD finds that next event. Open stays have no end and don't count: they
+ * are what the median is compared against. A close starts no stay, so its own row is dropped after LEAD.
  */
-const STAYS_SQL = `SELECT stage_id, days FROM (
-    SELECT h.to_stage_id AS stage_id,
-           julianday(LEAD(h.at) OVER (PARTITION BY h.deal_id ORDER BY h.at)) - julianday(h.at) AS days
-      FROM deal_stage_history h)
-  WHERE days IS NOT NULL`;
+const staysSql = (dealFilter: string) => `SELECT stage_id, days FROM (
+    SELECT e.stage_id, julianday(LEAD(e.at) OVER (PARTITION BY e.deal_id ORDER BY e.at)) - julianday(e.at) AS days
+      FROM (SELECT deal_id, to_stage_id AS stage_id, at FROM deal_stage_history
+            UNION ALL SELECT deal_id, NULL, closed_at FROM deal_closures) e
+     WHERE e.deal_id IN (SELECT d.id FROM deals d WHERE 1 = 1${dealFilter}))
+  WHERE stage_id IS NOT NULL AND days IS NOT NULL`;
 
-export async function usualStageDays(db: D1Database): Promise<UsualStageDays> {
-  const { results } = await db.prepare(STAYS_SQL).all<{ stage_id: string; days: number }>();
+/**
+ * The usual days per stage, from the deals the reader may see (`scope` as from ownerScope), so a limited rep's
+ * board and counts never move because of deals outside their scope.
+ */
+export async function usualStageDays(db: D1Database, scope: string | null): Promise<UsualStageDays> {
+  const visible = visibleFilter(scope, "deals", "d");
+  const { results } = await db
+    .prepare(staysSql(visible.sql))
+    .bind(...visible.binds)
+    .all<{ stage_id: string; days: number }>();
   const byStage = new Map<string, number[]>();
   for (const row of results) byStage.set(row.stage_id, [...(byStage.get(row.stage_id) ?? []), Math.floor(row.days)]);
   const usual: UsualStageDays = new Map();

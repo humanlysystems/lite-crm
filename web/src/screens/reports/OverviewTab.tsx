@@ -43,7 +43,7 @@ const periodPhrase = (period: Period) => (period === "all" ? "all time" : PERIOD
 /** Reports › Overview: four figures, win rate, open deals by stage, what needs attention, and activity logged. */
 export function OverviewTab({ period, currency }: { period: Period; currency: string }) {
   const { data, error } = useLoad(() => api<Overview>("GET", `/api/reports/overview?period=${period}&currency=${currency}`), [period, currency]);
-  if (!data) return <ReportState error={error} />;
+  if (!data || error) return <ReportState error={error} />;
   const money = (minor: number) => compactMoney(minor, data.currency);
   const decided = data.winRate.won + data.winRate.lost;
   const openTotal = data.stages.reduce((n, s) => n + s.amount, 0);

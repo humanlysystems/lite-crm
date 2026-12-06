@@ -41,7 +41,7 @@ export function SalesTab({ period, currency }: { period: Period; currency: strin
             {error}
           </p>
         )}
-        {s && (
+        {s && !error && (
           <>
             <div className="report-figures" aria-label="Summary">
               <Figure label="Win rate" value={percent(s.winRate)} note={`${s.won} won, ${s.lost} lost`} />

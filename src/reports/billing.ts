@@ -54,8 +54,10 @@ export async function billingReport(ctx: ReportContext) {
   const stillOverdue = unpaidNow.filter((i) => i.due_date < today);
 
   const days = Array.from({ length: BALANCE_DAYS_BACK + BALANCE_DAYS_AHEAD }, (_, k) => ymd(Date.parse(start) + k * DAY));
+  // Past days count what was unpaid at the end of that day. Ahead, each invoice is assumed paid on its due day, so
+  // it leaves the balance that day; overdue ones stay, since nothing says when they get paid.
   const unpaid = days.map((day) =>
-    day <= today ? sum(invoices.filter((i) => unpaidOn(i, day)).map((i) => i.total_minor)) : sum(unpaidNow.filter((i) => i.due_date >= day || i.due_date < today).map((i) => i.total_minor)),
+    day <= today ? sum(invoices.filter((i) => unpaidOn(i, day)).map((i) => i.total_minor)) : sum(unpaidNow.filter((i) => i.due_date > day || i.due_date < today).map((i) => i.total_minor)),
   );
   const overdue = days.map((day) => (day <= today ? sum(invoices.filter((i) => unpaidOn(i, day) && i.due_date < day).map((i) => i.total_minor)) : sum(stillOverdue.map((i) => i.total_minor))));
   const todayIndex = BALANCE_DAYS_BACK - 1;

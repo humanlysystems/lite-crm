@@ -1,6 +1,7 @@
 import { scopeFilter } from "../crm/visibility";
-import { DAY } from "../lib/time";
+import { DAY, HOUR } from "../lib/time";
 import { type ReportContext, rows } from "./context";
+import { ACTIVITY_PERSON, visibleActivityRecords } from "./records";
 
 /** Roles whose people appear on the Team tab even before they log anything. */
 const SELLING_ROLES = "('admin', 'manager', 'sales')";
@@ -16,7 +17,7 @@ type CountedType = "call" | "meeting" | "email" | "note";
  */
 export async function teamReport(ctx: ReportContext) {
   const { db, window, scope } = ctx;
-  const own = scopeFilter(scope, "a.owner_id");
+  const own = scopeFilter(scope, ACTIVITY_PERSON);
   const ownDeals = scopeFilter(scope, "d.owner_id");
   const ownPerson = scopeFilter(scope, "u.id");
   const [people, logged, tasks, decided] = await db.batch([
@@ -24,15 +25,15 @@ export async function teamReport(ctx: ReportContext) {
       .prepare(
         `SELECT u.id, u.name, u.email FROM users u
           WHERE u.deleted_at IS NULL AND ((u.active = 1 AND u.role IN ${SELLING_ROLES})
-             OR EXISTS (SELECT 1 FROM activities a WHERE a.owner_id = u.id AND a.archived_at IS NULL AND a.created_at >= ?))${ownPerson.sql}
+             OR EXISTS (SELECT 1 FROM activities a WHERE ${ACTIVITY_PERSON} = u.id AND a.archived_at IS NULL AND a.created_at >= ?))${ownPerson.sql}
           ORDER BY u.name COLLATE NOCASE, u.email`,
       )
       .bind(window.since, ...ownPerson.binds),
     db
       .prepare(
-        `SELECT a.owner_id, a.type, COUNT(*) AS n FROM activities a
+        `SELECT ${ACTIVITY_PERSON} AS owner_id, a.type, COUNT(*) AS n FROM activities a
           WHERE a.archived_at IS NULL AND a.type IN ('call', 'meeting', 'email', 'note') AND a.created_at >= ?${own.sql}
-          GROUP BY a.owner_id, a.type`,
+          GROUP BY 1, a.type`,
       )
       .bind(window.since, ...own.binds),
     db
@@ -77,21 +78,23 @@ export async function teamReport(ctx: ReportContext) {
 
 export type CalendarRecordType = "deal" | "lead" | "contact" | "company";
 
-/** Meetings and tasks due between two days (from inclusive, to exclusive), with the record each one opens. */
+/**
+ * Meetings and tasks due between two instants (from inclusive, to exclusive), with the record each one opens. The
+ * browser sends its own local midnights, so a week matches the days its grid draws.
+ */
 export async function teamCalendar(db: D1Database, scope: string | null, from: string, to: string) {
-  const own = scopeFilter(scope, "a.owner_id");
+  const own = scopeFilter(scope, ACTIVITY_PERSON);
+  const records = visibleActivityRecords(scope);
   const { results } = await db
     .prepare(
-      `SELECT a.id, a.type, a.subject, a.due_at, a.done_at, a.owner_id, u.name AS owner_name, u.email AS owner_email,
-              a.deal_id, dd.name AS deal_name, a.lead_id, ll.name AS lead_name,
-              a.contact_id, TRIM(cc.first_name || ' ' || cc.last_name) AS contact_name, a.company_id, co.name AS company_name
-         FROM activities a LEFT JOIN users u ON u.id = a.owner_id
-         LEFT JOIN deals dd ON dd.id = a.deal_id LEFT JOIN leads ll ON ll.id = a.lead_id
-         LEFT JOIN contacts cc ON cc.id = a.contact_id LEFT JOIN companies co ON co.id = a.company_id
+      `SELECT a.id, a.type, a.subject, a.due_at, a.done_at, u.id AS owner_id, u.name AS owner_name, u.email AS owner_email,
+              dd.id AS deal_id, dd.name AS deal_name, ll.id AS lead_id, ll.name AS lead_name,
+              cc.id AS contact_id, TRIM(cc.first_name || ' ' || cc.last_name) AS contact_name, co.id AS company_id, co.name AS company_name
+         FROM activities a LEFT JOIN users u ON u.id = ${ACTIVITY_PERSON}${records.sql}
         WHERE a.archived_at IS NULL AND a.type IN ('meeting', 'task') AND a.due_at >= ? AND a.due_at < ?${own.sql}
         ORDER BY a.due_at LIMIT ${CALENDAR_MAX_ENTRIES}`,
     )
-    .bind(from, to, ...own.binds)
+    .bind(...records.binds, from, to, ...own.binds)
     .all<CalendarRow>();
   return { entries: results.map(calendarEntry) };
 }
@@ -135,8 +138,11 @@ function calendarEntry(r: CalendarRow) {
   };
 }
 
-/** Whether a calendar range is two valid days, in order, at most CALENDAR_MAX_DAYS apart. */
+/**
+ * Whether a calendar range is two instants, in order, at most CALENDAR_MAX_DAYS apart. Local midnights across a
+ * daylight-saving change can be an hour longer than whole days, so an hour of slack is allowed.
+ */
 export const validCalendarRange = (from: string, to: string) => {
   const span = Date.parse(to) - Date.parse(from);
-  return span > 0 && span <= CALENDAR_MAX_DAYS * DAY;
+  return span > 0 && span <= CALENDAR_MAX_DAYS * DAY + HOUR;
 };

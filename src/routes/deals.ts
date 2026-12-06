@@ -316,7 +316,8 @@ export const dealRoutes = new Hono<AppEnv>()
   .get("/", async (c) => {
     const params = parseQuery(ListParams, c.req.query());
     const mine = params.owner === "me";
-    const scope = visibleFilter(await ownerScope(c), "deals", "d");
+    const owner = await ownerScope(c);
+    const scope = visibleFilter(owner, "deals", "d");
     const { results } = await c.env.DB.prepare(
       `${DEAL_SELECT} WHERE d.archived_at IS NULL AND ${VIEW_SQL[params.view]}${mine ? OWNER_ME_SQL : ""}${scope.sql} AND (? IS NULL OR d.id < ?)
         ORDER BY d.id DESC LIMIT ${PAGE_SIZE + 1}`,
@@ -335,7 +336,8 @@ export const dealRoutes = new Hono<AppEnv>()
   .get("/board", async (c) => {
     const params = parseQuery(BoardParams, c.req.query());
     const mine = params.owner === "me";
-    const scope = visibleFilter(await ownerScope(c), "deals", "d");
+    const owner = await ownerScope(c);
+    const scope = visibleFilter(owner, "deals", "d");
     const [stages, deals] = await c.env.DB.batch([
       c.env.DB.prepare("SELECT id, name, probability FROM stages WHERE archived_at IS NULL ORDER BY position"),
       c.env.DB.prepare(
@@ -343,7 +345,7 @@ export const dealRoutes = new Hono<AppEnv>()
           ORDER BY d.stage_entered_at LIMIT 1000`,
       ).bind(...(mine ? [c.get("user").id, c.get("user").id] : []), ...scope.binds),
     ]);
-    const [related, usual] = await Promise.all([relatedScope(c), usualStageDays(c.env.DB)]);
+    const [related, usual] = await Promise.all([relatedScope(c), usualStageDays(c.env.DB, owner)]);
     const now = Date.now();
     return c.json({
       stages: stages!.results,
@@ -353,7 +355,8 @@ export const dealRoutes = new Hono<AppEnv>()
 
   // For the sidebar badge: open deals the person can see.
   .get("/counts", async (c) => {
-    const scope = visibleFilter(await ownerScope(c), "deals", "d");
+    const owner = await ownerScope(c);
+    const scope = visibleFilter(owner, "deals", "d");
     const row = await c.env.DB.prepare(`SELECT COUNT(*) AS open FROM deals d WHERE d.archived_at IS NULL AND d.outcome = 'open'${scope.sql}`)
       .bind(...scope.binds)
       .first<{ open: number }>();

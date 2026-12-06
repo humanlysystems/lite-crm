@@ -38,7 +38,7 @@ const dayCount = (ms: number) => {
 /** Reports › Documents: signing events per day, then the latest documents with their state and next action. */
 export function DocumentsTab({ days, me }: { days: DocumentDays; me: Me }) {
   const { data, error, reload } = useLoad(() => api<Documents>("GET", `/api/reports/documents?days=${days}`), [days]);
-  if (!data) return <ReportState error={error} />;
+  if (!data || error) return <ReportState error={error} />;
   const s = data.summary;
   const summary = [`${s.sent} sent`, `${s.signed} signed`, `${s.waiting} waiting`, s.medianDaysToSign === null ? "" : `median ${s.medianDaysToSign} days to sign`].filter(Boolean).join(" · ");
   const now = Date.now();

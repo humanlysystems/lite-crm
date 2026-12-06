@@ -27,7 +27,7 @@ const addDays = (ymd: string, n: number) => new Date(Date.parse(`${ymd}T00:00:00
 /** Reports › Billing: the unpaid balance over time, invoiced and paid per month, and unpaid money by days late. */
 export function BillingTab({ currency }: { currency: string }) {
   const { data, error } = useLoad(() => api<Billing>("GET", `/api/reports/billing?currency=${currency}`), [currency]);
-  if (!data) return <ReportState error={error} />;
+  if (!data || error) return <ReportState error={error} />;
   const money = (minor: number) => compactMoney(minor, data.currency);
   const unpaidTotal = data.aging.notDue + data.aging.late.reduce((n, b) => n + b.amount, 0);
   return (

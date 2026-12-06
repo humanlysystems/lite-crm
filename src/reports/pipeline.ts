@@ -5,8 +5,11 @@ import { type ReportContext, rows } from "./context";
 import { groupBy, sum, topWithOther } from "./stats";
 import { ymd } from "./window";
 
-/** The biggest open deals sent; the bubbles chart shows seven of them after its stage filter. */
-export const BIGGEST_DEALS = 40;
+/**
+ * The bubbles chart shows this many deals, of all stages or of one. Sending this many of each stage covers both:
+ * the biggest seven overall are among them.
+ */
+export const BIGGEST_PER_STAGE = 7;
 /** Expected closes covers the current month and the five after it, between "Past due" and "No date". */
 export const CLOSE_MONTHS = 6;
 
@@ -40,13 +43,15 @@ export async function pipelineReport(ctx: ReportContext) {
            FROM deals d WHERE d.archived_at IS NULL AND d.outcome = 'open'${dealScope.sql}`,
       )
       .bind(...dealScope.binds),
-    // Where each deal open at the start of the period stood then: its last stage move up to that instant.
+    // Where each deal open at the start of the period stood then: its last stage move up to that instant. A deal
+    // closed then is left out, including one reopened since (its closure row keeps when it was closed).
     db
       .prepare(
         `SELECT d.amount, COALESCE((SELECT h.to_stage_id FROM deal_stage_history h WHERE h.deal_id = d.id AND h.at <= ? ORDER BY h.at DESC LIMIT 1), d.stage_id) AS stage_id
-           FROM deals d WHERE d.archived_at IS NULL AND d.currency = ? AND d.created_at <= ? AND (d.outcome = 'open' OR d.closed_at > ?)${dealScope.sql}`,
+           FROM deals d WHERE d.archived_at IS NULL AND d.currency = ? AND d.created_at <= ? AND (d.outcome = 'open' OR d.closed_at > ?)
+            AND NOT EXISTS (SELECT 1 FROM deal_closures c WHERE c.deal_id = d.id AND c.closed_at <= ? AND c.reopened_at > ?)${dealScope.sql}`,
       )
-      .bind(start, currency, start, start, ...dealScope.binds),
+      .bind(start, currency, start, start, start, start, ...dealScope.binds),
     db
       .prepare(
         `SELECT COALESCE(r.label, '') AS label, COUNT(*) AS count FROM deals d LEFT JOIN close_reasons r ON r.id = d.close_reason_id
@@ -63,7 +68,7 @@ export async function pipelineReport(ctx: ReportContext) {
   const startByStage = valueByStage(rows<{ stage_id: string; amount: number }>(startResult));
   const stageIndex = new Map(stages.map((s, i) => [s.id, i]));
 
-  const usual = await usualStageDays(db);
+  const usual = await usualStageDays(db, scope);
   const attention = open.map((d) => dealAttention(d, usual, now));
   const countOf = (kind: DealAttention | null) => attention.filter((a) => a === kind).length;
 
@@ -84,10 +89,9 @@ export async function pipelineReport(ctx: ReportContext) {
         change: start ? amount - sum((startByStage.get(s.id) ?? []).map((d) => d.amount)) : null,
       };
     }),
-    biggest: [...inCurrency]
-      .filter((d) => d.amount > 0)
+    biggest: [...groupBy(inCurrency, (d) => d.stage_id).values()]
+      .flatMap((list) => list.filter((d) => d.amount > 0).sort((a, b) => b.amount - a.amount).slice(0, BIGGEST_PER_STAGE))
       .sort((a, b) => b.amount - a.amount)
-      .slice(0, BIGGEST_DEALS)
       .map((d) => ({ id: d.id, name: d.name, amount: d.amount, stageId: d.stage_id, progress: ((stageIndex.get(d.stage_id) ?? 0) + 1) / Math.max(stages.length, 1) })),
     closes: ["past", ...months, "none"].map((key) => ({
       key,

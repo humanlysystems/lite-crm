@@ -40,7 +40,7 @@ const avatar = (color: string) => ({ "--bgc": color }) as CSSProperties;
 /** Reports › Team: each person's mix of work, a table of counts, and everyone's week. */
 export function TeamTab({ period }: { period: Period }) {
   const { data, error } = useLoad(() => api<{ people: Person[] }>("GET", `/api/reports/team?period=${period}`), [period]);
-  if (!data) return <ReportState error={error} />;
+  if (!data || error) return <ReportState error={error} />;
   // Color follows the person: the busiest four get the series colors, everyone else the neutral ink.
   const people = [...data.people].sort((a, b) => busyness(b) - busyness(a) || a.name.localeCompare(b.name));
   const colorOf = new Map(people.map((p, i) => [p.id, seriesColor(i)]));
@@ -154,9 +154,10 @@ function Calendar({ colorOf }: { colorOf: Map<string, string> }) {
   const [view, setView] = useState<"week" | "month">("week");
   const today = new Date();
   const { from, days } = viewRange(view, today);
-  const fromYmd = localYmd(from);
-  const toYmd = localYmd(addDays(from, days));
-  const { data, error } = useLoad(() => api<{ entries: CalendarEntry[] }>("GET", `/api/reports/team/calendar?from=${fromYmd}&to=${toYmd}`), [fromYmd, toYmd]);
+  // Local midnights as instants, so the server's range matches the days this grid draws in the reader's time zone.
+  const fromAt = from.toISOString();
+  const toAt = addDays(from, days).toISOString();
+  const { data, error } = useLoad(() => api<{ entries: CalendarEntry[] }>("GET", `/api/reports/team/calendar?from=${encodeURIComponent(fromAt)}&to=${encodeURIComponent(toAt)}`), [fromAt, toAt]);
   const dates = Array.from({ length: days }, (_, i) => addDays(from, i));
   const onDay = (d: Date) => (data?.entries ?? []).filter((e) => localYmd(new Date(e.dueAt)) === localYmd(d));
   const range =
@@ -185,7 +186,7 @@ function Calendar({ colorOf }: { colorOf: Map<string, string> }) {
           {error}
         </p>
       )}
-      {data && (view === "week" ? <WeekGrid dates={dates} onDay={onDay} colorOf={colorOf} today={today} /> : <MonthGrid dates={dates} onDay={onDay} colorOf={colorOf} today={today} />)}
+      {data && !error && (view === "week" ? <WeekGrid dates={dates} onDay={onDay} colorOf={colorOf} today={today} /> : <MonthGrid dates={dates} onDay={onDay} colorOf={colorOf} today={today} />)}
     </div>
   );
 }
@@ -223,7 +224,7 @@ function WeekGrid({ dates, onDay, colorOf, today }: GridProps) {
   const times = [...new Set(shown.flatMap((d) => onDay(d).map((e) => timeOf(e.dueAt))))].sort();
   if (times.length === 0) return <p className="none">No meetings or tasks with a time this week.</p>;
   return (
-    <div className="week" style={{ gridTemplateColumns: `repeat(${shown.length}, 1fr) 56px` }}>
+    <div className="week" style={{ gridTemplateColumns: `repeat(${shown.length}, minmax(0, 1fr)) 56px` }}>
       {shown.map((d) => (
         <div key={localYmd(d)} className={localYmd(d) === localYmd(today) ? "h today" : "h"}>
           {d.toLocaleDateString("en-US", { weekday: "short" })}

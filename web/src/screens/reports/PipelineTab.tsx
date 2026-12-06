@@ -22,7 +22,7 @@ const BUBBLES = 7;
 /** Reports › Pipeline: biggest open deals, value by stage, expected closes, why deals were lost, and attention. */
 export function PipelineTab({ period, currency }: { period: Period; currency: string }) {
   const { data, error } = useLoad(() => api<Pipeline>("GET", `/api/reports/pipeline?period=${period}&currency=${currency}`), [period, currency]);
-  if (!data) return <ReportState error={error} />;
+  if (!data || error) return <ReportState error={error} />;
   const stageColor = new Map(data.stages.map((s, i) => [s.id, seriesColor(i)]));
   return (
     <div className="dash">

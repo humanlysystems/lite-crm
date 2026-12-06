@@ -11,9 +11,10 @@ export type Period = z.infer<typeof ReportQuery>["period"];
 export const SPARK_BUCKETS = 12;
 
 /**
- * The time a report covers. `since` is "" for all time, so `col >= since` keeps every row. The trend bars always
- * cover a bounded window: the period itself, or the last 12 months for all time. `previousSince` starts the period
- * before, for the change pill; all time has none.
+ * The time a report covers. A period of N days is today plus the N - 1 days before it, from midnight UTC, so it
+ * lines up with the per-day charts. `since` is "" for all time, so `col >= since` keeps every row. The trend bars
+ * always cover a bounded window: the period itself, or the last 12 months for all time. `previousSince` starts the
+ * period before, for the change pill; all time has none.
  */
 export interface ReportWindow {
   since: string;
@@ -24,9 +25,13 @@ export interface ReportWindow {
 
 export function reportWindow(period: Period, now = Date.now()): ReportWindow {
   if (period === "all") return { since: "", previousSince: null, sparkStart: now - 365 * DAY, sparkEnd: now };
-  const span = Number(period) * DAY;
-  return { since: iso(now - span), previousSince: iso(now - 2 * span), sparkStart: now - span, sparkEnd: now };
+  const days = Number(period);
+  const start = periodStart(days, now);
+  return { since: iso(start), previousSince: iso(start - days * DAY), sparkStart: start, sparkEnd: now };
 }
+
+/** Midnight UTC of the first of the last `days` days, today included. */
+export const periodStart = (days: number, now: number) => Date.parse(ymd(now)) - (days - 1) * DAY;
 
 /** Which trend bar a timestamp falls in, or -1 outside the window. */
 export function sparkIndex(at: string, window: Pick<ReportWindow, "sparkStart" | "sparkEnd">): number {
