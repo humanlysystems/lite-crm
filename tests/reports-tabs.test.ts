@@ -100,6 +100,21 @@ describe("deal attention rule", () => {
     expect((await usualStageDays(env.DB, rep.id)).get("stage-negotiation")).toBeUndefined();
   });
 
+  it("counts the stay after a deal is reopened, in the stage it held", async () => {
+    const { env, cookie } = await sessionAs("admin");
+    for (let i = 0; i < 3; i++) {
+      const dealId = await deal(env, cookie, `Reopened ${i}`, 10_00, { outcome: "won", closed_at: ago(10) });
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM deal_stage_history WHERE deal_id = ?").bind(dealId),
+        env.DB.prepare("INSERT INTO deal_stage_history (write_id, deal_id, from_stage_id, to_stage_id, at) VALUES (?, ?, NULL, 'stage-proposal', ?)").bind(id("h"), dealId, ago(40)),
+        env.DB.prepare("INSERT INTO deal_closures (write_id, deal_id, outcome, amount, currency, closed_at, reopened_at) VALUES (?, ?, 'won', 1000, 'USD', ?, ?)").bind(id("c"), dealId, ago(38), ago(30)),
+        env.DB.prepare("INSERT INTO deal_closures (write_id, deal_id, outcome, amount, currency, closed_at) VALUES (?, ?, 'won', 1000, 'USD', ?)").bind(id("c"), dealId, ago(10)),
+      ]);
+    }
+    // Stays of 2 days before the first close and 20 days after reopening: median of [2, 2, 2, 20, 20, 20].
+    expect((await usualStageDays(env.DB, null)).get("stage-proposal")).toBe(11);
+  });
+
   it("is on each card of the board", async () => {
     const { env, cookie } = await sessionAs("admin");
     const quiet = await deal(env, cookie, "Quiet", 100_00, { next_step: "" });
@@ -224,6 +239,19 @@ describe("Reports › Pipeline, biggest deals and reopened deals", () => {
     const o = (await json<{ openPipeline: { change: number | null } }>(env, cookie, "GET", "/api/reports/overview?period=30&currency=USD")).body;
     // Closed 30 days ago, so nothing was open then: no ratio to show.
     expect(o.openPipeline.change).toBeNull();
+  });
+});
+
+describe("Reports › Sales", () => {
+  it("covers the same days as the other tabs", async () => {
+    const { env, cookie } = await sessionAs("admin");
+    const startOfPeriod = Date.parse(new Date().toISOString().slice(0, 10)) - 29 * DAY_MS;
+    await deal(env, cookie, "Just before", 10_00, { outcome: "won", closed_at: new Date(startOfPeriod - 60_000).toISOString(), created_at: ago(40) });
+    await deal(env, cookie, "Inside", 10_00, { outcome: "won", closed_at: new Date(startOfPeriod + 60_000).toISOString(), created_at: ago(40) });
+    const sales = (await json<{ summary: { won: number } }>(env, cookie, "GET", "/api/reports?period=30")).body;
+    const overview = (await json<{ won: { count: number } }>(env, cookie, "GET", "/api/reports/overview?period=30")).body;
+    expect(sales.summary.won).toBe(1);
+    expect(overview.won.count).toBe(1);
   });
 });
 

@@ -24,19 +24,24 @@ export const MIN_STAYS_FOR_USUAL_DAYS = 3;
 export type UsualStageDays = Map<string, number>;
 
 /**
- * Each stay ends at the deal's next event: a stage move, or a close (closing writes deal_closures, not a stage
- * row, so closes join the history here). LEAD finds that next event. Open stays have no end and don't count: they
- * are what the median is compared against. A close starts no stay, so its own row is dropped after LEAD.
+ * Each stay ends at the deal's next event: a stage move, or a close. Closing and reopening write deal_closures, not
+ * stage rows, so they join the history here: a close starts no stay (its row is dropped after LEAD), and a reopening
+ * starts a new stay in the stage the deal held when it closed, since reopening keeps the stage. Open stays have no
+ * end and don't count: they are what the median is compared against.
  */
 const staysSql = (dealFilter: string) => `SELECT stage_id, days FROM (
     SELECT e.stage_id, julianday(LEAD(e.at) OVER (PARTITION BY e.deal_id ORDER BY e.at)) - julianday(e.at) AS days
       FROM (SELECT deal_id, to_stage_id AS stage_id, at FROM deal_stage_history
-            UNION ALL SELECT deal_id, NULL, closed_at FROM deal_closures) e
-     WHERE e.deal_id IN (SELECT d.id FROM deals d WHERE 1 = 1${dealFilter}))
+            UNION ALL SELECT deal_id, NULL, closed_at FROM deal_closures
+            UNION ALL SELECT c.deal_id,
+                             (SELECT h.to_stage_id FROM deal_stage_history h WHERE h.deal_id = c.deal_id AND h.at <= c.closed_at ORDER BY h.at DESC LIMIT 1),
+                             c.reopened_at
+                        FROM deal_closures c WHERE c.reopened_at IS NOT NULL) e
+     WHERE e.deal_id IN (SELECT d.id FROM deals d WHERE d.archived_at IS NULL${dealFilter}))
   WHERE stage_id IS NOT NULL AND days IS NOT NULL`;
 
 /**
- * The usual days per stage, from the deals the reader may see (`scope` as from ownerScope), so a limited rep's
+ * The usual days per stage, from the live (not archived) deals the reader may see (`scope` as from ownerScope), so a limited rep's
  * board and counts never move because of deals outside their scope.
  */
 export async function usualStageDays(db: D1Database, scope: string | null): Promise<UsualStageDays> {

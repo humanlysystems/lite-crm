@@ -7,7 +7,6 @@ import { getCurrencies } from "../crm/currencies";
 import { daysBetween } from "../crm/deals";
 import { median } from "../reports/stats";
 import { ownerScope, scopeFilter } from "../crm/visibility";
-import { DAY } from "../lib/time";
 import { billingReport } from "../reports/billing";
 import { type ReportContext, reportContext } from "../reports/context";
 import { documentsReport } from "../reports/documents";
@@ -16,7 +15,7 @@ import { overviewReport } from "../reports/overview";
 import { pipelineReport } from "../reports/pipeline";
 import { groupBy } from "../reports/stats";
 import { teamCalendar, teamReport, validCalendarRange } from "../reports/team";
-import { ReportQuery } from "../reports/window";
+import { ReportQuery, reportWindow } from "../reports/window";
 import type { AppEnv } from "../types";
 
 export { median } from "../reports/stats";
@@ -71,7 +70,8 @@ export const reportRoutes = new Hono<AppEnv>()
     const db = c.env.DB;
     const currencies = await getCurrencies(db);
     const currency = params.currency && currencies.enabled.includes(params.currency) ? params.currency : currencies.default;
-    const since = params.period === "all" ? "" : new Date(Date.now() - Number(params.period) * DAY).toISOString();
+    // The same window as the other tabs, so one period gives one set of numbers.
+    const since = reportWindow(params.period).since;
     const scope = scopeFilter(await ownerScope(c), "d.owner_id");
 
     const [closed, pipeline] = await db.batch([
