@@ -169,7 +169,7 @@ function PocForm({ open, poc, onClose, onSave }: { open: boolean; poc?: Poc; onC
   return (
     <Sheet open={open} title={poc ? "Edit proof of concept" : "Start a proof of concept"} onClose={onClose}>
       <form onSubmit={submit}>
-        <div className="field-row">
+        <div className="field-row sheet-rows">
           <label className="dlg-field">
             Start
             <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />

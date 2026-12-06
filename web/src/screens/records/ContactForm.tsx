@@ -61,7 +61,7 @@ export function ContactForm({ open, contact, company, onClose, onSaved }: Contac
   return (
     <Sheet open={open} title={contact ? "Edit contact" : "New contact"} onClose={onClose}>
       <form onSubmit={save}>
-        <div className="field-row">
+        <div className="field-row sheet-rows">
           <label className="dlg-field">
             First name
             <input value={form.firstName} onChange={set("firstName")} maxLength={100} autoFocus />
@@ -70,8 +70,6 @@ export function ContactForm({ open, contact, company, onClose, onSaved }: Contac
             Last name
             <input value={form.lastName} onChange={set("lastName")} maxLength={100} />
           </label>
-        </div>
-        <div className="field-row">
           <label className="dlg-field">
             Email
             <input type="email" value={form.email} onChange={set("email")} maxLength={254} />
@@ -80,19 +78,19 @@ export function ContactForm({ open, contact, company, onClose, onSaved }: Contac
             Phone
             <input type="tel" value={form.phone} onChange={set("phone")} maxLength={40} />
           </label>
+          <label className="dlg-field">
+            Job title
+            <input value={form.title} onChange={set("title")} maxLength={120} />
+          </label>
+          <div className="dlg-field">
+            <span>Company</span>
+            <CompanyPicker value={pick} onChange={setPick} />
+          </div>
+          <label className="dlg-field">
+            LinkedIn
+            <input type="url" placeholder="https://www.linkedin.com/in/…" value={form.linkedinUrl} onChange={set("linkedinUrl")} maxLength={300} />
+          </label>
         </div>
-        <label className="dlg-field">
-          Job title
-          <input value={form.title} onChange={set("title")} maxLength={120} />
-        </label>
-        <div className="dlg-field">
-          <span>Company</span>
-          <CompanyPicker value={pick} onChange={setPick} />
-        </div>
-        <label className="dlg-field">
-          LinkedIn
-          <input type="url" placeholder="https://www.linkedin.com/in/…" value={form.linkedinUrl} onChange={set("linkedinUrl")} maxLength={300} />
-        </label>
         {error && (
           <p className="err" role="alert">
             {error}

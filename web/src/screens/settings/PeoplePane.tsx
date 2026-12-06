@@ -197,24 +197,26 @@ function InviteSheet({ open, onClose, onInvite }: { open: boolean; onClose: () =
   return (
     <Sheet open={open} title="Invite person" sub="They get an email with a sign-in link that works once, for 3 days." onClose={onClose}>
       <form onSubmit={submit}>
-        <label className="dlg-field">
-          Email
-          <input type="email" value={invite.email} onChange={(e) => setInvite({ ...invite, email: e.target.value })} required maxLength={254} autoFocus />
-        </label>
-        <label className="dlg-field">
-          Name
-          <input value={invite.name} onChange={(e) => setInvite({ ...invite, name: e.target.value })} maxLength={120} />
-        </label>
-        <div className="dlg-field">
-          {/* Label by id, not by wrapping: a wrapped <select> gets its option texts added to its accessible name. */}
-          <label htmlFor="invite-role">Role</label>
-          <select id="invite-role" value={invite.role} onChange={(e) => setInvite({ ...invite, role: e.target.value as Role })}>
-            {ROLES.map((r) => (
-              <option key={r} value={r}>
-                {ROLE_LABEL[r]}
-              </option>
-            ))}
-          </select>
+        <div className="field-row sheet-rows">
+          <label className="dlg-field">
+            Email
+            <input type="email" value={invite.email} onChange={(e) => setInvite({ ...invite, email: e.target.value })} required maxLength={254} autoFocus />
+          </label>
+          <label className="dlg-field">
+            Name
+            <input value={invite.name} onChange={(e) => setInvite({ ...invite, name: e.target.value })} maxLength={120} />
+          </label>
+          <div className="dlg-field">
+            {/* Label by id, not by wrapping: a wrapped <select> gets its option texts added to its accessible name. */}
+            <label htmlFor="invite-role">Role</label>
+            <select id="invite-role" value={invite.role} onChange={(e) => setInvite({ ...invite, role: e.target.value as Role })}>
+              {ROLES.map((r) => (
+                <option key={r} value={r}>
+                  {ROLE_LABEL[r]}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
         {extrasFor(invite.role).length > 0 && (
           <fieldset className="dlg-field plain">

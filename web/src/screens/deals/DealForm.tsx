@@ -111,11 +111,11 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
   return (
     <Sheet open={open} title={deal ? "Edit deal" : "New deal"} onClose={onClose}>
       <form onSubmit={save}>
-        <label className="dlg-field">
-          Name
-          <input value={name} onChange={(e) => setName(e.target.value)} maxLength={200} autoFocus placeholder="What are you selling, to whom?" />
-        </label>
-        <div className="field-row">
+        <div className="field-row sheet-rows">
+          <label className="dlg-field">
+            Name
+            <input value={name} onChange={(e) => setName(e.target.value)} maxLength={200} autoFocus placeholder="What are you selling, to whom?" />
+          </label>
           <label className="dlg-field">
             Amount
             <input className="num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" />
@@ -130,8 +130,6 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
               ))}
             </select>
           </label>
-        </div>
-        <div className="field-row">
           {!deal && stages && (
             <label className="dlg-field">
               Stage
@@ -148,19 +146,19 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
             Expected close
             <input type="date" value={expectedClose} onChange={(e) => setExpectedClose(e.target.value)} />
           </label>
+          <div className="dlg-field">
+            Company
+            <CompanyPicker value={company} onChange={setCompany} label="Company" />
+          </div>
+          <div className="dlg-field">
+            Primary contact
+            <CompanyPicker kind="contacts" value={contact} onChange={setContact} label="Primary contact" />
+          </div>
+          <label className="dlg-field">
+            Next step
+            <input value={nextStep} onChange={(e) => setNextStep(e.target.value)} maxLength={500} placeholder="Optional" />
+          </label>
         </div>
-        <div className="dlg-field">
-          Company
-          <CompanyPicker value={company} onChange={setCompany} label="Company" />
-        </div>
-        <div className="dlg-field">
-          Primary contact
-          <CompanyPicker kind="contacts" value={contact} onChange={setContact} label="Primary contact" />
-        </div>
-        <label className="dlg-field">
-          Next step
-          <input value={nextStep} onChange={(e) => setNextStep(e.target.value)} maxLength={500} placeholder="Optional" />
-        </label>
         {error && (
           <p className="err" role="alert">
             {error}

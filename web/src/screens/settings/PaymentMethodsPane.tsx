@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, Fragment, useCallback, useEffect, useState } from "react";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { useCurrencies } from "../../lib/deals";
@@ -252,7 +252,8 @@ function BankSheet({
     <Sheet open={editing !== null} title={editing?.id ? "Edit bank account" : "Add bank account"} sub="Printed on invoices exactly as typed." onClose={onClose}>
       {editing && fields && (
         <form onSubmit={submit}>
-          <div className="dlg-field">
+          {/* The mock's add sheet (A:1905-1909): label left, compact field right, as the online method sheet. */}
+          <div className="field-row sheet-rows">
             <label htmlFor="bank-currency">Currency</label>
             <select
               id="bank-currency"
@@ -266,18 +267,19 @@ function BankSheet({
                 </option>
               ))}
             </select>
+            {BANK_FIELDS.map((f) => (
+              <Fragment key={f.key}>
+                <label htmlFor={`bank-${f.key}`}>{f.label}</label>
+                <input
+                  id={`bank-${f.key}`}
+                  value={fields[f.key]}
+                  required={f.required}
+                  maxLength={f.key === "bankAddress" ? 500 : 200}
+                  onChange={(e) => setFields({ ...fields, [f.key]: e.target.value })}
+                />
+              </Fragment>
+            ))}
           </div>
-          {BANK_FIELDS.map((f) => (
-            <label className="dlg-field" key={f.key}>
-              {f.label}
-              <input
-                value={fields[f.key]}
-                required={f.required}
-                maxLength={f.key === "bankAddress" ? 500 : 200}
-                onChange={(e) => setFields({ ...fields, [f.key]: e.target.value })}
-              />
-            </label>
-          ))}
           <label className="check-row" style={{ marginBottom: 14 }}>
             <input type="checkbox" checked={fields.enabled} onChange={(e) => setFields({ ...fields, enabled: e.target.checked })} />
             Offer on invoices
