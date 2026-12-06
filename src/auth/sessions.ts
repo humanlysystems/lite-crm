@@ -40,6 +40,8 @@ export interface LiveSession {
  * its user is inactive. Reading counts as use (renews the idle clock) unless touch is false: the idle-screen
  * probe must not keep a session alive, or two idle tabs would renew it for each other forever.
  */
+const TOUCH_EVERY_MS = 60_000;
+
 export async function readSession(db: D1Database, raw: string, opts: { touch?: boolean } = {}): Promise<LiveSession | null> {
   const hash = await sha256Hex(raw);
   const now = iso(new Date());
@@ -49,7 +51,7 @@ export async function readSession(db: D1Database, raw: string, opts: { touch?: b
   const row = await db
     .prepare(
       // The passkey policy and count ride along in the same query: every signed-in request needs them.
-      `SELECT u.id, u.email, u.name, u.role, u.extra_roles, s.created_at AS session_created_at,
+      `SELECT u.id, u.email, u.name, u.role, u.extra_roles, s.created_at AS session_created_at, s.last_seen_at,
               (SELECT COUNT(*) FROM passkeys p WHERE p.user_id = u.id) AS passkey_count,
               (SELECT value FROM settings WHERE key = ?3) AS require_admins,
               (SELECT value FROM settings WHERE key = ?4) AS require_everyone
@@ -57,12 +59,14 @@ export async function readSession(db: D1Database, raw: string, opts: { touch?: b
         WHERE s.id_hash = ?2 AND s.revoked_at IS NULL AND s.expires_at > ?1 AND u.active = 1 AND ${withinLimits}`,
     )
     .bind(now, hash, REQUIRE_PASSKEY_ADMINS_KEY, REQUIRE_PASSKEY_EVERYONE_KEY)
-    .first<Omit<SessionUser, "roles"> & { extra_roles: string; session_created_at: string; passkey_count: number; require_admins: string | null; require_everyone: string | null }>();
+    .first<Omit<SessionUser, "roles"> & { extra_roles: string; session_created_at: string; last_seen_at: string; passkey_count: number; require_admins: string | null; require_everyone: string | null }>();
   if (!row) {
     await revokeRefused(db, hash, now);
     return null;
   }
-  if (opts.touch !== false) {
+  // Renewed at most once a minute: a write on every request is a second trip to the database each time, and the
+  // idle limit counts in minutes. A session idles out at most a minute early, never late.
+  if (opts.touch !== false && Date.parse(now) - Date.parse(row.last_seen_at) >= TOUCH_EVERY_MS) {
     // Renews only while still within the limits at this instant: an Admin may have shortened them since the read.
     const touched = await db
       .prepare(`UPDATE sessions AS s SET last_seen_at = ?1 WHERE s.id_hash = ?2 AND s.revoked_at IS NULL AND ${withinLimits}`)

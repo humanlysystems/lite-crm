@@ -67,5 +67,9 @@
   ],
   // Every 15 minutes: task reminders, then cleanup of expired tokens, sessions and old rows (handleSchedule in src/jobs/queue.ts).
   "triggers": { "crons": ["*/15 * * * *"] },
-  "observability": { "enabled": true, "logs": { "enabled": true }, "traces": { "enabled": true } }
+  "observability": { "enabled": true, "logs": { "enabled": true }, "traces": { "enabled": true } },
+  // D1 lives in one region; without this the Worker runs near each visitor and every query crosses to that region
+  // and back, several times per request. Smart Placement runs the Worker beside the database instead, so only the
+  // visitor's one request travels. Static assets are served from the edge as before.
+  "placement": { "mode": "smart" }
 }

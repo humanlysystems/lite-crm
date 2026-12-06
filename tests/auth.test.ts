@@ -101,6 +101,23 @@ describe("sessions", () => {
     expect((await call(env, "GET", "/api/me", { cookie })).status).toBe(401);
   });
 
+  it("renews a session's last use at most once a minute", async () => {
+    const { env, sent } = testEnv();
+    const { id, email } = await seedUser(env);
+    const cookie = await signIn(env, sent, email);
+    const secondsAgo = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+    const lastSeen = async () => (await env.DB.prepare("SELECT last_seen_at FROM sessions WHERE user_id = ?").bind(id).first<{ last_seen_at: string }>())!.last_seen_at;
+    // Used 30 seconds ago: this request is served without a second trip to write the time again.
+    const recent = secondsAgo(30);
+    await env.DB.prepare("UPDATE sessions SET last_seen_at = ? WHERE user_id = ?").bind(recent, id).run();
+    expect((await call(env, "GET", "/api/me", { cookie })).status).toBe(200);
+    expect(await lastSeen()).toBe(recent);
+    // Used 90 seconds ago: renewed.
+    await env.DB.prepare("UPDATE sessions SET last_seen_at = ? WHERE user_id = ?").bind(secondsAgo(90), id).run();
+    expect((await call(env, "GET", "/api/me", { cookie })).status).toBe(200);
+    expect(Date.now() - Date.parse(await lastSeen())).toBeLessThan(5_000);
+  });
+
   it("a session ends 24 hours after sign-in however busy it is", async () => {
     const { env, sent } = testEnv();
     const { id, email } = await seedUser(env);
