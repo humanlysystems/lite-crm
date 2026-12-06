@@ -122,8 +122,9 @@ function signIn() {
 }
 
 /** The account to deploy into. Exported to every later wrangler call so none of them asks again. */
-async function pickAccount(identity) {
-  const choice = accountChoice(identity.accounts, process.env.CLOUDFLARE_ACCOUNT_ID, canAsk());
+async function pickAccount(identity, unattended) {
+  // --yes means nobody confirms, so nobody picks either: an ambiguous account stops the deploy.
+  const choice = accountChoice(identity.accounts, process.env.CLOUDFLARE_ACCOUNT_ID, canAsk() && !unattended);
   const accountId = "id" in choice ? choice.id : identity.accounts[await choose("Which Cloudflare account?", identity.accounts.map((a) => a.name))].id;
   process.env.CLOUDFLARE_ACCOUNT_ID = accountId;
   const name = identity.accounts.find((a) => a.id === accountId)?.name;
@@ -601,7 +602,7 @@ async function main() {
   }
   if (options.target === "production") committedOnly();
 
-  const accountId = await pickAccount(signIn());
+  const accountId = await pickAccount(signIn(), options.yes);
   const { settings, turnstileSecret, adminEmail } = await settingsFor(options.target, accountId, options.reconfigure);
   const names = resourceNames(options.target);
 
