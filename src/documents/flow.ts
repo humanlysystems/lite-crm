@@ -531,12 +531,26 @@ export async function completeDocument(env: Env, documentId: string): Promise<vo
     await auditStatement(env.DB, { actorId: null, action: "document.seal_applied", objectType: "document", objectId: doc.id, detail: { sealKey: seal.key } }).run();
   }
 
-  const recipients = [...new Set(route.filter((r) => r.role === "sign" || r.role === "copy").map((r) => r.email).filter(Boolean))];
+  // A colleague named on the route who was deactivated or deleted since doesn't get the signed PDF.
+  const goneIds = await inactiveUserIds(env.DB, route.map((r) => r.user_id));
+  const recipients = [
+    ...new Set(route.filter((r) => (r.role === "sign" || r.role === "copy") && !(r.user_id && goneIds.has(r.user_id))).map((r) => r.email).filter(Boolean)),
+  ];
   for (const to of recipients) await emailFinal(env, to, doc.title, bytes).catch(logEmail);
   const sender = await senderEmail(env.DB, doc.sender_id);
   if (sender && !recipients.includes(sender)) await emailSender(env, sender, doc.title, doc.id, "completed", "", "").catch(logEmail);
   await emitDocument(env, "document.completed", doc.id);
   await runOnComplete(env, doc);
+}
+
+async function inactiveUserIds(db: D1Database, ids: (string | null)[]): Promise<Set<string>> {
+  const named = [...new Set(ids.filter((id): id is string => id !== null))];
+  if (named.length === 0) return new Set();
+  const { results } = await db
+    .prepare(`SELECT id FROM users WHERE active = 0 AND id IN (SELECT value FROM json_each(?))`)
+    .bind(JSON.stringify(named))
+    .all<{ id: string }>();
+  return new Set(results.map((r) => r.id));
 }
 
 /** The task "Create a task" makes once everyone has signed; the draft's checkbox shows the same words. */

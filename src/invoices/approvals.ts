@@ -193,6 +193,8 @@ export async function submitForApproval(env: Env, invoiceId: string, version: nu
   ];
   // route_version is always set here. adoptRolloutRouteRows fills it only for rows inserted without one (the
   // previous Worker, during the deploy window), so it never touches these rows.
+  // A named approver who was deactivated or deleted (the rule may still name them) becomes "any approver", so the
+  // invoice can't wait on someone who will never act. Checked in the INSERT, at the moment the batch commits.
   steps.forEach((people, i) => {
     const users = people.length ? people : [null];
     for (const userId of users) {
@@ -200,7 +202,7 @@ export async function submitForApproval(env: Env, invoiceId: string, version: nu
         env.DB
           .prepare(
             `INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, created_at, route_version)
-             SELECT ?, 'invoice', ?, ?, 'approve', ?, ?, ? WHERE ${guard}`,
+             SELECT ?, 'invoice', ?, ?, 'approve', (SELECT id FROM users WHERE id = ? AND active = 1), ?, ? WHERE ${guard}`,
           )
           .bind(newId(), invoiceId, i + 1, userId, now, routeVersion, invoiceId, routeVersion, actorId, now),
       );

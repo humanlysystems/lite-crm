@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { auditStatement } from "../audit";
+import { auditStatement, auditStatementAfterChange } from "../audit";
 import { issueInviteToken } from "../auth/login-tokens";
 import { requireRecentSignIn } from "../auth/recent-sign-in";
 import { revokeAllSessionsStatement } from "../auth/sessions";
@@ -13,6 +13,19 @@ import { nowIso } from "../lib/time";
 import { parseJson } from "../lib/validate";
 import type { AppEnv, Role } from "../types";
 import { EXTRA_ROLES, type ExtraRole, effectiveRoles, normalizeExtraRoles, worksDeals } from "../auth/roles";
+import { holdingsSentence, sendRecordsTransferredEmail } from "../email/records-transferred-email";
+import { INVOICE_APPROVAL_KEY } from "../invoices/billing-settings";
+import { getSetting } from "../settings-repo";
+import {
+  type DeleteStamp,
+  approvalStepsStatement,
+  cutAccessStatements,
+  eraseStatements,
+  holdingsOf,
+  holdingsTotal,
+  markDeletedStatement,
+  transferStatements,
+} from "../people/delete-person";
 
 const RoleSchema = z.enum(["admin", "manager", "sales", "accounts", "viewer"]);
 // Roles held on top of the main one (src/auth/roles.ts). Normalized before storing: none for an Admin, never the main role.
@@ -37,6 +50,8 @@ const UpdateBody = z
     canApplySeal: z.boolean().optional(),
   })
   .refine((b) => Object.values(b).some((v) => v !== undefined));
+// Who takes over the deleted person's live records. Needed only when they own some.
+const DeleteBody = z.object({ recipientId: z.string().min(1).max(64).nullable() });
 
 interface UserRow {
   id: string;
@@ -71,7 +86,7 @@ function updateUserStatement(
     .prepare(
       `UPDATE users SET role = ?1, active = ?2, updated_at = ?3, updated_by = ?4,
               can_approve_invoices = ?6, can_approve_documents = ?7, can_apply_seal = ?8, extra_roles = ?9
-        WHERE id = ?5${guard}`,
+        WHERE id = ?5 AND deleted_at IS NULL${guard}`,
     )
     .bind(change.role, change.active, at, actorId, id, p.canApproveInvoices, p.canApproveDocuments, p.canApplySeal, JSON.stringify(change.extraRoles));
 }
@@ -101,6 +116,39 @@ function leaveDealTeamsIfApplied(db: D1Database, id: string, at: string, actorId
   return db.prepare(`DELETE FROM deal_team WHERE user_id = ? AND ${APPLIED}`).bind(id, id, at, actorId);
 }
 
+/** The person who takes over a deleted person's records: active, not the one being deleted, and able to own deals. */
+async function deleteRecipient(db: D1Database, recipientId: string | null, deletingId: string): Promise<{ id: string; email: string }> {
+  if (!recipientId) throw new AppError(400, "recipient_required", "Pick who gets their records.");
+  const row = await db
+    .prepare("SELECT id, email, role, extra_roles FROM users WHERE id = ? AND id != ? AND active = 1 AND deleted_at IS NULL")
+    .bind(recipientId, deletingId)
+    .first<{ id: string; email: string; role: Role; extra_roles: string }>();
+  if (!row || !worksDeals(effectiveRoles(row.role, row.extra_roles))) throw new AppError(400, "invalid_recipient", "Pick an active Admin, Manager or Sales person.");
+  return { id: row.id, email: row.email };
+}
+
+/** The invoice approval steps without the deleted person, as a statement for the delete batch (none if unnamed). */
+async function approvalStepsWithout(db: D1Database, stamp: DeleteStamp): Promise<D1PreparedStatement[]> {
+  const raw = await getSetting(db, INVOICE_APPROVAL_KEY);
+  if (!raw) return [];
+  const rule = JSON.parse(raw) as { steps?: string[][] };
+  if (!rule.steps?.some((step) => step.includes(stamp.userId))) return [];
+  const steps = rule.steps.map((step) => step.filter((id) => id !== stamp.userId)).filter((step) => step.length > 0);
+  return [approvalStepsStatement(db, stamp, INVOICE_APPROVAL_KEY, raw, JSON.stringify({ ...rule, steps }))];
+}
+
+/**
+ * Someone who never signed in is removed for good. Anything still pointing at their row (an invoice step, a record
+ * created in their name) makes SQLite refuse; the row then stays as deleted, which looks the same in People.
+ */
+async function eraseIfUnreferenced(db: D1Database, id: string): Promise<void> {
+  try {
+    await db.batch(eraseStatements(db, id));
+  } catch (err) {
+    if (!String(err).includes("FOREIGN KEY")) throw err;
+  }
+}
+
 export const userRoutes = new Hono<AppEnv>()
   .use("*", requireUser, requireRole("admin"))
 
@@ -110,6 +158,7 @@ export const userRoutes = new Hono<AppEnv>()
               u.can_approve_invoices AS canApproveInvoices, u.can_approve_documents AS canApproveDocuments, u.can_apply_seal AS canApplySeal,
               u.first_signed_in_at AS firstSignedInAt
          FROM users u LEFT JOIN passkeys p ON p.user_id = u.id
+        WHERE u.deleted_at IS NULL
         GROUP BY u.id ORDER BY u.created_at`,
     ).all<{ role: Role; extraRoles: string; firstSignedInAt: string | null }>();
     // hasSignedIn drives "Invited, not signed in yet" in Settings › People.
@@ -124,17 +173,28 @@ export const userRoutes = new Hono<AppEnv>()
     const body = await parseJson(c, InviteBody);
     const actor = c.get("user");
     const email = body.email.trim();
-    const exists = await c.env.DB.prepare("SELECT 1 AS yes FROM users WHERE email = ?").bind(email).first();
-    if (exists) throw new AppError(409, "email_taken", "Someone with this email is already on the list.");
-    const id = newId();
+    const existing = await c.env.DB.prepare("SELECT id, deleted_at FROM users WHERE email = ?").bind(email).first<{ id: string; deleted_at: string | null }>();
+    if (existing && existing.deleted_at === null) throw new AppError(409, "email_taken", "Someone with this email is already on the list.");
     const now = nowIso();
     const extraRoles = normalizeExtraRoles(body.role, body.extraRoles ?? []);
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        "INSERT INTO users (id, email, name, role, extra_roles, active, created_at, updated_at, created_by, updated_by) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
-      ).bind(id, email, body.name.trim(), body.role, JSON.stringify(extraRoles), now, now, actor.id, actor.id),
-      auditStatement(c.env.DB, { actorId: actor.id, action: "user.invited", objectType: "user", objectId: id, detail: { role: body.role, extraRoles } }),
+    // A deleted person's row is kept for their history, and the email column is unique: inviting the address again
+    // brings that row back with the new role and no permissions, so their past records show one person, not two.
+    const id = existing?.id ?? newId();
+    const write = existing
+      ? c.env.DB.prepare(
+          `UPDATE users SET name = ?2, role = ?3, extra_roles = ?4, active = 1, deleted_at = NULL, updated_at = ?5, updated_by = ?6,
+                  can_approve_invoices = 0, can_approve_documents = 0, can_apply_seal = 0
+            WHERE id = ?1 AND deleted_at IS NOT NULL`,
+        ).bind(id, body.name.trim(), body.role, JSON.stringify(extraRoles), now, actor.id)
+      : c.env.DB.prepare(
+          "INSERT INTO users (id, email, name, role, extra_roles, active, created_at, updated_at, created_by, updated_by) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
+        ).bind(id, email, body.name.trim(), body.role, JSON.stringify(extraRoles), now, now, actor.id, actor.id);
+    const [written] = await c.env.DB.batch([
+      write,
+      auditStatementAfterChange(c.env.DB, { actorId: actor.id, action: "user.invited", objectType: "user", objectId: id, detail: { role: body.role, extraRoles } }),
     ]);
+    // Another Admin brought the same row back a moment ago: theirs stands, and no second invite goes out.
+    if (written!.meta.changes === 0) throw new AppError(409, "email_taken", "Someone with this email is already on the list.");
     const rawToken = await issueInviteToken(c.env.DB, id);
     // If sending fails the user still exists; the Admin can re-send from the people list (Plan 7). Surface it as 500 for now.
     await sendSignInEmail(c.env, { to: email, rawToken, purpose: "invite" });
@@ -147,7 +207,7 @@ export const userRoutes = new Hono<AppEnv>()
   .post("/:id/reset-passkeys", requireRecentSignIn(), async (c) => {
     const actor = c.get("user");
     const id = c.req.param("id");
-    const target = await c.env.DB.prepare("SELECT id, email FROM users WHERE id = ?").bind(id).first<{ id: string; email: string }>();
+    const target = await c.env.DB.prepare("SELECT id, email FROM users WHERE id = ? AND deleted_at IS NULL").bind(id).first<{ id: string; email: string }>();
     if (!target) throw new AppError(404, "not_found", "Not found.");
     // Your own passkeys are managed in Your profile, one at a time; this reset would also sign you out.
     if (id === actor.id) throw new AppError(400, "not_on_yourself", "Manage your own passkeys in Your profile.");
@@ -164,12 +224,57 @@ export const userRoutes = new Hono<AppEnv>()
     return c.json({ removed: removed!.meta.changes });
   })
 
+  // What the Delete sheet hands over: counts of the person's live records, open tasks and lead sources.
+  .get("/:id/holdings", async (c) => {
+    const id = c.req.param("id");
+    const target = await c.env.DB.prepare("SELECT 1 AS yes FROM users WHERE id = ? AND deleted_at IS NULL").bind(id).first();
+    if (!target) throw new AppError(404, "not_found", "Not found.");
+    const holdings = await holdingsOf(c.env.DB, id);
+    return c.json({ holdings, total: holdingsTotal(holdings), summary: holdingsSentence(holdings) });
+  })
+
+  // Deleting someone needs a fresh sign-in, like every other change to people. Nobody deletes themselves, so the
+  // acting Admin always remains and the workspace can't lose its last Admin this way.
+  .delete("/:id", requireRecentSignIn(), async (c) => {
+    const { recipientId } = await parseJson(c, DeleteBody);
+    const actor = c.get("user");
+    const id = c.req.param("id");
+    if (id === actor.id) throw new AppError(400, "not_on_yourself", "Another Admin has to delete you.");
+    const target = await c.env.DB.prepare("SELECT id, email, name, first_signed_in_at FROM users WHERE id = ? AND deleted_at IS NULL")
+      .bind(id)
+      .first<{ id: string; email: string; name: string; first_signed_in_at: string | null }>();
+    if (!target) throw new AppError(404, "not_found", "Not found.");
+    const holdings = await holdingsOf(c.env.DB, id);
+    const recipient = holdingsTotal(holdings) > 0 ? await deleteRecipient(c.env.DB, recipientId, id) : null;
+
+    const stamp: DeleteStamp = { userId: id, actorId: actor.id, at: nowIso() };
+    const [marked] = await c.env.DB.batch([
+      markDeletedStatement(c.env.DB, stamp, recipient?.id ?? null),
+      auditStatementAfterChange(c.env.DB, { actorId: actor.id, action: "user.deleted", objectType: "user", objectId: id, detail: { recipient: recipient?.id ?? null, holdings } }),
+      ...cutAccessStatements(c.env.DB, stamp),
+      ...transferStatements(c.env.DB, stamp, recipient?.id ?? null),
+      ...(await approvalStepsWithout(c.env.DB, stamp)),
+    ]);
+    // The guard refused: they were deleted a moment ago, something new was given to them, the recipient can no
+    // longer own records, or the acting Admin was removed meanwhile.
+    if (marked!.meta.changes === 0) throw new AppError(409, "delete_conflict", "Something changed while you were deleting. Reload and try again.");
+
+    if (target.first_signed_in_at === null) await eraseIfUnreferenced(c.env.DB, id);
+    if (recipient) {
+      const notice = sendRecordsTransferredEmail(c.env, recipient.email, { name: target.name || target.email, adminName: actor.name || actor.email, holdings }).catch((err: unknown) => {
+        console.error(JSON.stringify({ level: "error", requestId: c.get("requestId"), message: "records transferred email failed", cause: String(err) }));
+      });
+      c.executionCtx.waitUntil(notice);
+    }
+    return c.json({ deleted: true, holdings });
+  })
+
   .patch("/:id", requireRecentSignIn(), async (c) => {
     const body = await parseJson(c, UpdateBody);
     const actor = c.get("user");
     const id = c.req.param("id");
     const target = await c.env.DB.prepare(
-      "SELECT id, email, name, role, extra_roles, active, can_approve_invoices, can_approve_documents, can_apply_seal FROM users WHERE id = ?",
+      "SELECT id, email, name, role, extra_roles, active, can_approve_invoices, can_approve_documents, can_apply_seal FROM users WHERE id = ? AND deleted_at IS NULL",
     )
       .bind(id)
       .first<UserRow>();
