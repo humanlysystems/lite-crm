@@ -54,6 +54,8 @@ export async function signerForToken(env: Env, token: string, now = new Date()):
     .bind(await sha256Hex(token))
     .first<DocRouteRow & { subject_id: string }>();
   if (!row) return null;
+  // One of our people signing (a countersignature): their link stops working once they're deactivated or deleted.
+  if (row.user_id && !(await env.DB.prepare("SELECT 1 AS yes FROM users WHERE id = ? AND active = 1").bind(row.user_id).first())) return null;
   const doc = await loadDocument(env.DB, row.subject_id);
   return { doc, row, blocked: await blockedReason(env.DB, doc, row, now) };
 }

@@ -1,6 +1,8 @@
 import { type FormEvent, useEffect, useState } from "react";
+import { Icon } from "../../components/Icon";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
+import { navigate } from "../../lib/router";
 import { useCurrencies } from "../../lib/deals";
 import type { ApprovalRule, SealMode } from "../../lib/invoices";
 import { formatMoney, parseMoney, toInputValue } from "../../lib/money";
@@ -42,11 +44,28 @@ function approverSummary(rule: ApprovalRule, approvers: Approver[]): string {
   };
   const steps = rule.steps.filter((s) => s.length > 0);
   if (steps.length === 0) {
-    if (approvers.length === 0) return "Nobody can approve yet. Give someone the Can approve invoices permission in People.";
+    if (approvers.length === 0) return "Nobody can approve invoices yet.";
     return `${approvers.map(withRole).join(", ")}. Any one of them can approve.`;
   }
   if (steps.length === 1) return `${steps[0]!.map(name).join(", ")}. All of them approve.`;
   return steps.map((s, i) => `Step ${i + 1}: ${s.map(name).join(", ")}`).join("; ");
+}
+
+/**
+ * Nobody approves an invoice they sent for approval (src/invoices/approvals.ts), so with one approver their own
+ * invoices can never go out. Option A of the people-actions mock (frame 5): keep that rule and say so.
+ */
+function OnlyApproverWarning({ approver, myId }: { approver: Approver; myId: string }) {
+  const text =
+    approver.id === myId
+      ? "You're the only approver. Invoices you send need someone else to approve them: give another person Can approve invoices in People."
+      : `${approver.name} is the only approver. Invoices they send need someone else to approve them: give another person Can approve invoices in People.`;
+  return (
+    <div className="dlg-warn" role="status" style={{ marginTop: 12 }}>
+      <Icon name="alert" />
+      <div>{text}</div>
+    </div>
+  );
 }
 
 /**
@@ -58,12 +77,14 @@ export function ApprovalSection({
   approvers,
   seal,
   isAdmin,
+  myId,
   run,
 }: {
   rule: ApprovalRule;
   approvers: Approver[];
   seal: { mode: SealMode; hasSeal: boolean };
   isAdmin: boolean;
+  myId: string;
   run: (action: () => Promise<unknown>) => Promise<boolean>;
 }) {
   const [sheet, setSheet] = useState<"amount" | "approvers" | null>(null);
@@ -127,6 +148,7 @@ export function ApprovalSection({
           />
         </label>
       </div>
+      {rule.mode !== "off" && approvers.length === 1 && <OnlyApproverWarning approver={approvers[0]!} myId={myId} />}
 
       <SectionTitle>Company seal on invoices</SectionTitle>
       <div className="list gap">
@@ -147,7 +169,7 @@ export function ApprovalSection({
       </div>
 
       <AmountSheet open={sheet === "amount"} thresholds={rule.thresholds} onClose={() => setSheet(null)} onSave={(thresholds) => saveRule({ thresholds })} />
-      <ApproversSheet open={sheet === "approvers"} steps={rule.steps} approvers={approvers} onClose={() => setSheet(null)} onSave={(steps) => saveRule({ steps })} />
+      <ApproversSheet open={sheet === "approvers"} steps={rule.steps} approvers={approvers} isAdmin={isAdmin} onClose={() => setSheet(null)} onSave={(steps) => saveRule({ steps })} />
     </>
   );
 }
@@ -206,12 +228,15 @@ function ApproversSheet({
   open,
   steps,
   approvers,
+  isAdmin,
   onClose,
   onSave,
 }: {
   open: boolean;
   steps: string[][];
   approvers: Approver[];
+  /** Only an Admin can make someone an approver, so only an Admin is offered the way to People. */
+  isAdmin: boolean;
   onClose: () => void;
   onSave: (steps: string[][]) => Promise<boolean>;
 }) {
@@ -228,26 +253,50 @@ function ApproversSheet({
 
   const toggle = (step: number, id: string) => setDraft(draft.map((s, i) => (i !== step ? s : s.includes(id) ? s.filter((x) => x !== id) : [...s, id])));
 
+  // With nobody to tick there is nothing to save: the sheet says what's missing (people-actions mock, frame 4).
+  if (approvers.length === 0) {
+    return (
+      <Sheet open={open} title="Approvers" sub="Nobody can approve invoices yet." onClose={onClose}>
+        <p className="muted" style={{ margin: "0 0 14px" }}>
+          Edit someone in Settings › People and turn on Can approve invoices.
+        </p>
+        <div className="dlg-actions">
+          <button className="btn" type="button" onClick={onClose}>
+            Close
+          </button>
+          {isAdmin && (
+            <button className="btn primary" type="button" onClick={() => navigate("/settings/people")}>
+              Open People
+            </button>
+          )}
+        </div>
+      </Sheet>
+    );
+  }
+
   return (
-    <Sheet open={open} title="Approvers" sub="With no steps, any one approver will do. In a step, everyone ticked must approve before the next step. Nobody approves their own invoice." onClose={onClose}>
+    <Sheet
+      open={open}
+      title="Approvers"
+      sub="Any one approver can approve. Add steps to name who approves, in order. Nobody approves an invoice they sent for approval."
+      onClose={onClose}
+    >
       <form onSubmit={submit}>
-        {approvers.length === 0 && <p className="muted">Nobody can approve yet. Give someone the Can approve invoices permission in People.</p>}
-        {approvers.length > 0 &&
-          draft.map((step, i) => (
-            <fieldset key={i} className="dlg-field plain" aria-label={`Step ${i + 1}`}>
-              <legend>Step {i + 1}</legend>
-              {approvers.map((a) => (
-                <label className="check-row" key={a.id}>
-                  <input type="checkbox" checked={step.includes(a.id)} onChange={() => toggle(i, a.id)} />
-                  {a.name}
-                </label>
-              ))}
-              <button className="btn quiet" type="button" style={{ justifySelf: "start" }} onClick={() => setDraft(draft.filter((_, j) => j !== i))}>
-                Remove step
-              </button>
-            </fieldset>
-          ))}
-        {approvers.length > 0 && draft.length < MAX_STEPS && (
+        {draft.map((step, i) => (
+          <fieldset key={i} className="dlg-field plain" aria-label={`Step ${i + 1}`}>
+            <legend>Step {i + 1}</legend>
+            {approvers.map((a) => (
+              <label className="check-row" key={a.id}>
+                <input type="checkbox" checked={step.includes(a.id)} onChange={() => toggle(i, a.id)} />
+                {a.name}
+              </label>
+            ))}
+            <button className="btn quiet" type="button" style={{ justifySelf: "start" }} onClick={() => setDraft(draft.filter((_, j) => j !== i))}>
+              Remove step
+            </button>
+          </fieldset>
+        ))}
+        {draft.length < MAX_STEPS && (
           <p style={{ margin: "0 0 14px" }}>
             <button className="btn quiet" type="button" onClick={() => setDraft([...draft, []])}>
               Add a step

@@ -318,6 +318,7 @@ dialog.sheet.search-dlg { width: min(560px, calc(100% - 32px)); margin-top: 12vh
 .btn.icon { width: 32px; padding: 0; justify-content: center; }
 .btn.icon.del:not(:disabled):hover { color: var(--bad); }
 .btn.icon:disabled { opacity: .35; }
+.btn.icon.placeholder { visibility: hidden; }
 .amount { font-size: 2rem; letter-spacing: -.025em; font-weight: 600; margin: 18px 0 4px; }
 .amount small { font-size: 1rem; color: var(--ink-2); font-weight: 500; margin-right: 6px; letter-spacing: 0; }
 ol.stages { list-style: none; display: flex; gap: 4px; padding: 0; margin: 22px 0 28px; }

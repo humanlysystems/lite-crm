@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { Icon } from "../../components/Icon";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
@@ -76,13 +76,14 @@ export type PeopleTab = "people" | "roles";
 
 /**
  * Settings › People (Admin). People: one row per person (avatar, name and email, a pill with what they may
- * approve, the role picker); everything else about a person sits in the sheet a row opens. Roles: what each
+ * approve, the role picker, Edit and Delete); everything else about a person sits in the sheet Edit opens. Roles: what each
  * role can do. Visibility and the passkey rules moved to General and Security (settings-regroup mock).
  */
 export function PeoplePane({ me, tab }: { me: Me; tab: PeopleTab }) {
   const [team, setTeam] = useState<Person[] | null>(null);
   const [inviting, setInviting] = useState(false);
   const [openPersonId, setOpenPersonId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setTeam((await api<{ users: Person[] }>("GET", "/api/users")).users);
@@ -131,7 +132,8 @@ export function PeoplePane({ me, tab }: { me: Me; tab: PeopleTab }) {
               key={p.id}
               person={p}
               isMe={p.id === me.user.id}
-              onOpen={() => setOpenPersonId(p.id)}
+              onEdit={() => setOpenPersonId(p.id)}
+              onDelete={() => setDeletingId(p.id)}
               onRole={(role) => void patchPerson(p.id, { role })}
             />
           ))}
@@ -140,41 +142,162 @@ export function PeoplePane({ me, tab }: { me: Me; tab: PeopleTab }) {
 
       {inviteSheet}
       <PersonSheet person={openPerson} isMe={openPerson?.id === me.user.id} onClose={() => setOpenPersonId(null)} patch={patchPerson} run={run} />
+      {team && (
+        <DeletePersonSheet
+          person={team.find((p) => p.id === deletingId) ?? null}
+          recipients={recipientsFor(team, deletingId, me.user.id)}
+          onClose={() => setDeletingId(null)}
+          onDelete={(id, recipientId) => run(() => api("DELETE", `/api/users/${id}`, { recipientId }))}
+        />
+      )}
     </div>
   );
 }
 
-/** Opening a row is a button over its name, so the role picker beside it stays its own control. */
-function PersonRow({ person, isMe, onOpen, onRole }: { person: Person; isMe: boolean; onOpen: () => void; onRole: (role: Role) => void }) {
+/** Edit and Delete sit at the row's end, as on Business profiles. Your own row has no Delete: another Admin does it. */
+function PersonRow({
+  person,
+  isMe,
+  onEdit,
+  onDelete,
+  onRole,
+}: {
+  person: Person;
+  isMe: boolean;
+  onEdit: () => void;
+  onDelete: () => void;
+  onRole: (role: Role) => void;
+}) {
   const pill = personPill(person);
+  const label = personLabel(person);
   return (
     <div className="item">
       <span className="avatar lg" style={avatarStyle(person.id)}>
         {initials(person.name, person.email)}
       </span>
-      <button className="grow row-open" type="button" onClick={onOpen} aria-label={`Open ${personLabel(person)}`}>
+      <span className="grow">
         <b>
-          {personLabel(person)}
+          {label}
           {isMe ? " (you)" : ""}
         </b>
         <span>{person.email}</span>
-      </button>
+      </span>
       {pill && <span className="pill hide-m">{pill}</span>}
       {/* Your own role is changed by another Admin; the server refuses it too. */}
-      <select
-        className="inline"
-        aria-label={`Role for ${personLabel(person)}`}
-        value={person.role}
-        disabled={isMe}
-        onChange={(e) => onRole(e.target.value as Role)}
-      >
+      <select className="inline" aria-label={`Role for ${label}`} value={person.role} disabled={isMe} onChange={(e) => onRole(e.target.value as Role)}>
         {ROLES.map((r) => (
           <option key={r} value={r}>
             {ROLE_LABEL[r]}
           </option>
         ))}
       </select>
+      <button className="btn quiet icon" type="button" aria-label={`Edit ${label}`} title="Edit" onClick={onEdit}>
+        <Icon name="pencil" />
+      </button>
+      {isMe ? (
+        <span className="btn quiet icon placeholder" aria-hidden="true" />
+      ) : (
+        <button className="btn quiet icon del" type="button" aria-label={`Delete ${label}`} title="Delete" onClick={onDelete}>
+          <Icon name="trash" />
+        </button>
+      )}
     </div>
+  );
+}
+
+/** Who can take over a deleted person's records: anyone active who works deals, other people first, then you. */
+function recipientsFor(team: Person[], deletingId: string | null, myId: string): Person[] {
+  const eligible = team.filter((p) => p.id !== deletingId && p.active === 1 && worksDeals(p));
+  return [...eligible.filter((p) => p.id !== myId), ...eligible.filter((p) => p.id === myId)];
+}
+const worksDeals = (p: Person) => [p.role, ...p.extraRoles].some((r) => r === "admin" || r === "manager" || r === "sales");
+
+interface HoldingsView {
+  total: number;
+  summary: string;
+}
+
+/**
+ * Delete confirmation (people-actions mock, frame 3). Someone who never signed in is removed; someone who has is
+ * taken off the list with their name kept on history. When they own live work, one person takes all of it.
+ */
+function DeletePersonSheet({
+  person,
+  recipients,
+  onClose,
+  onDelete,
+}: {
+  person: Person | null;
+  recipients: Person[];
+  onClose: () => void;
+  onDelete: (id: string, recipientId: string | null) => Promise<boolean>;
+}) {
+  const [holdings, setHoldings] = useState<HoldingsView | null>(null);
+  const [recipientId, setRecipientId] = useState("");
+  const [loadFailed, setLoadFailed] = useState(false);
+  const personId = person?.id;
+  useEffect(() => {
+    setHoldings(null);
+    setRecipientId("");
+    setLoadFailed(false);
+    if (!personId) return;
+    let current = true;
+    api<HoldingsView>("GET", `/api/users/${personId}/holdings`).then(
+      (h) => current && setHoldings(h),
+      () => current && setLoadFailed(true),
+    );
+    return () => {
+      current = false;
+    };
+  }, [personId]);
+  if (!person) return null;
+  const label = personLabel(person);
+  const chosen = recipientId || recipients[0]?.id || "";
+  const sub = person.hasSignedIn
+    ? "They're signed out and can't sign in again. Their name stays on past notes, invoices and the audit log."
+    : "Their invite stops working. They never signed in, so nothing else changes.";
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!person || !holdings) return;
+    if (await onDelete(person.id, holdings.total > 0 ? chosen : null)) onClose();
+  }
+
+  return (
+    <Sheet open title={`Delete ${label}?`} sub={sub} onClose={onClose}>
+      <form onSubmit={submit}>
+        {holdings && holdings.total > 0 && (
+          <>
+            <div className="dlg-field">
+              <label htmlFor="delete-recipient">Give their records to</label>
+              <select id="delete-recipient" value={chosen} onChange={(e) => setRecipientId(e.target.value)}>
+                {recipients.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {personLabel(r)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <p className="muted" style={{ margin: "0 0 14px" }}>
+              {capitalised(holdings.summary)}.
+            </p>
+          </>
+        )}
+        {loadFailed && (
+          <p className="err" role="alert">
+            Couldn't load what they own. Close this and try again.
+          </p>
+        )}
+        <div className="dlg-actions">
+          <button className="btn" type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn danger" type="submit" disabled={!holdings}>
+            Delete {label}
+          </button>
+        </div>
+      </form>
+    </Sheet>
   );
 }
 

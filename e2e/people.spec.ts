@@ -37,7 +37,7 @@ test("an Admin invites a person, changes their role and deactivates them", async
   await expect(row.getByLabel("Role for Jo Doyle")).toHaveValue("sales");
 
   // Everything else about a person is in the sheet their row opens.
-  await row.getByRole("button", { name: "Open Jo Doyle" }).click();
+  await row.getByRole("button", { name: "Edit Jo Doyle" }).click();
   const sheet = page.getByRole("dialog", { name: "Jo Doyle" });
   await sheet.getByRole("button", { name: "Deactivate" }).click();
   await page.getByRole("button", { name: "Deactivate Jo Doyle" }).click();
@@ -61,7 +61,7 @@ test("an Admin gives a salesperson Accounts as well, and the sheet closes with i
   sql(`UPDATE users SET first_signed_in_at = '${new Date().toISOString()}' WHERE id = '${rep.id}'`);
   await page.goto("/settings/people");
   const row = page.locator(".item", { hasText: rep.email });
-  await row.getByRole("button", { name: /^Open / }).click();
+  await row.getByRole("button", { name: /^Edit / }).click();
   const sheet = page.getByRole("dialog");
   // The switch shows what the server holds, so it flips once the save comes back.
   await sheet.getByLabel("Also Accounts").click();
@@ -79,7 +79,7 @@ test("your own role can't be changed, and your sheet has no Deactivate or Reset 
   const mine = page.locator(".item", { hasText: `${admin.email}` }).filter({ hasText: "(you)" });
   await expect(mine).toBeVisible();
   await expect(mine.getByRole("combobox")).toBeDisabled();
-  await mine.getByRole("button", { name: /^Open / }).click();
+  await mine.getByRole("button", { name: /^Edit / }).click();
   const sheet = page.getByRole("dialog");
   await expect(sheet.getByRole("button", { name: "Deactivate" })).toHaveCount(0);
   await expect(sheet.getByRole("button", { name: "Reset passkeys" })).toHaveCount(0);
