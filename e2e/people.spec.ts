@@ -84,3 +84,32 @@ test("your own role can't be changed, and your sheet has no Deactivate or Reset 
   await expect(sheet.getByRole("button", { name: "Deactivate" })).toHaveCount(0);
   await expect(sheet.getByRole("button", { name: "Reset passkeys" })).toHaveCount(0);
 });
+
+test("Invite person warns, without blocking, about an address outside the workspace's domain", async ({ page }) => {
+  await signInAs(page, "admin");
+  // e2e mails from the example config, which has no workspace domain: stand in this install's own domain.
+  await page.route("**/api/public-config", async (route) => {
+    const config = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...config, workspaceDomain: "acme.example" } });
+  });
+  await page.goto("/settings/people");
+  await page.getByRole("button", { name: "Invite person" }).click();
+  const dialog = page.getByRole("dialog", { name: "Invite person" });
+  const warning = dialog.locator(".dlg-warn");
+
+  await dialog.getByLabel("Email").fill("jo@acme.example");
+  await expect(warning).toHaveCount(0);
+  // A subdomain is still the workspace's own.
+  await dialog.getByLabel("Email").fill("jo@ops.acme.example");
+  await expect(warning).toHaveCount(0);
+  // Not yet a full address: nothing to say.
+  await dialog.getByLabel("Email").fill("jo@gmail");
+  await expect(warning).toHaveCount(0);
+
+  const outsider = `outsider-${Date.now()}@gmail.com`;
+  await dialog.getByLabel("Email").fill(outsider);
+  await expect(warning).toContainText("gmail.com isn't your workspace's domain, acme.example.");
+  await dialog.getByLabel("Name").fill("Out Sider");
+  await dialog.getByRole("button", { name: "Send invite" }).click();
+  await expect(page.locator(".item", { hasText: outsider })).toBeVisible();
+});

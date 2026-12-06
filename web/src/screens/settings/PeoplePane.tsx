@@ -1,8 +1,10 @@
 import { type FormEvent, useCallback, useState } from "react";
+import { Icon } from "../../components/Icon";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { avatarStyle } from "../../lib/avatar";
 import { initials } from "../../lib/initials";
+import { domainOutsideWorkspace, useWorkspaceDomain } from "../../lib/workspace-domain";
 import { EXTRA_ROLES, type ExtraRole, type Me, ROLE_LABEL, type Role } from "../../lib/types";
 import { ConfirmSheet, PaneHead, type PaneRun, PrimaryAdd, SectionTitle, SheetActions, useLoadOnOpen, usePaneActions } from "./pane-bits";
 
@@ -186,6 +188,9 @@ const EMPTY_INVITE: InviteForm = { email: "", name: "", role: "sales", extraRole
 
 function InviteSheet({ open, onClose, onInvite }: { open: boolean; onClose: () => void; onInvite: (invite: InviteForm) => Promise<boolean> }) {
   const [invite, setInvite] = useState<InviteForm>(EMPTY_INVITE);
+  const workspaceDomain = useWorkspaceDomain();
+  // A warning, never a block: a contractor or partner on another domain can be invited on purpose.
+  const outsideDomain = domainOutsideWorkspace(invite.email, workspaceDomain);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -218,6 +223,15 @@ function InviteSheet({ open, onClose, onInvite }: { open: boolean; onClose: () =
             </select>
           </div>
         </div>
+        {outsideDomain && workspaceDomain && (
+          <div className="dlg-warn" role="status">
+            <Icon name="alert" />
+            <div>
+              <b>{outsideDomain}</b> isn't your workspace's domain, {workspaceDomain}. They'll see everything their role allows: check the address before
+              you send.
+            </div>
+          </div>
+        )}
         {extrasFor(invite.role).length > 0 && (
           <fieldset className="dlg-field plain">
             <legend>Also works as</legend>

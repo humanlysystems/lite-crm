@@ -52,6 +52,16 @@ describe("GET /api/public-config", () => {
     const { env } = testEnv();
     const res = await call(env, "GET", "/api/public-config");
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ turnstileSiteKey: baseEnv.TURNSTILE_SITE_KEY, emailDomain: expect.any(String) });
+    expect(await res.json()).toEqual({ turnstileSiteKey: baseEnv.TURNSTILE_SITE_KEY, emailDomain: expect.any(String), workspaceDomain: null });
+  });
+
+  it("names this install's own mail domain, and none while MAIL_FROM is still the example", async () => {
+    const { env } = testEnv();
+    // Env's generated type pins MAIL_FROM to the example config's value; each install sets its own.
+    const mailingFrom = (from: string) => Object.assign({}, env, { MAIL_FROM: from });
+    const example = await (await call(mailingFrom("crm@example.com"), "GET", "/api/public-config")).json<{ emailDomain: string; workspaceDomain: string | null }>();
+    expect(example).toMatchObject({ emailDomain: "company.com", workspaceDomain: null });
+    const own = await (await call(mailingFrom("CRM@Acme.Test"), "GET", "/api/public-config")).json<{ emailDomain: string; workspaceDomain: string | null }>();
+    expect(own).toMatchObject({ emailDomain: "acme.test", workspaceDomain: "acme.test" });
   });
 });
