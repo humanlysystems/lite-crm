@@ -160,15 +160,19 @@ test("an Admin turns on a currency and makes it the default", async ({ page }) =
   // The switches are controlled: they flip once the server has saved, so click and then wait for the state.
   await page.getByRole("checkbox", { name: "Euro" }).click();
   await expect(page.getByRole("checkbox", { name: "Euro" })).toBeChecked();
-  // Find Euro's row by its code: the list keeps the mock's fixed order whatever the default.
+  // Find Euro's row by its code: the list keeps its A to Z order whatever the default.
   const euroDefault = page.locator(".list .item", { hasText: "EUR" }).getByRole("radio", { name: "Default" });
   await euroDefault.click();
   await expect(euroDefault).toBeChecked();
   await expect(page.locator(".pane-head").getByText("Saved")).toBeVisible();
   await page.reload();
-  // Still the default after a reload, and the rows haven't moved: AED leads, as in the mock.
+  // Still the default after a reload, and the rows haven't moved: AED leads, A to Z.
   await expect(page.locator(".list .item", { hasText: "EUR" }).getByRole("radio", { name: "Default" })).toBeChecked();
   await expect(page.locator(".list .item .code").first()).toHaveText("AED");
+  // The default can't be switched off: the app would otherwise pick a new default nobody chose.
+  await page.getByRole("checkbox", { name: "Euro" }).click();
+  await expect(page.getByRole("alert")).toContainText("EUR is the default. Pick another default first");
+  await expect(page.getByRole("checkbox", { name: "Euro" })).toBeChecked();
 
   const name = `Euro deal ${tag()}`;
   await newDeal(page, name, "5000");
