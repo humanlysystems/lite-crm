@@ -46,9 +46,13 @@ export function CurrenciesPane() {
     });
 
   const toggle = (code: string, on: boolean) => {
+    // The default is always a choice someone made: turning it off would leave the app to pick another (new deals
+    // and everyone's view currency follow it), so the default is changed first, with its own Default pick.
+    if (!on && code === settings.default) {
+      return setError(settings.enabled.length > 1 ? `${code} is the default. Pick another default first, then turn ${code} off.` : "Keep at least one currency on.");
+    }
     const enabled = on ? [...settings.enabled, code] : settings.enabled.filter((c) => c !== code);
-    if (enabled.length === 0) return setError("Keep at least one currency on.");
-    void save(enabled, enabled.includes(settings.default) ? settings.default : enabled[0]!);
+    void save(enabled, settings.default);
   };
 
   // A fixed order, A to Z by code, so a currency is found where the eye expects it. Turning one on or picking a
