@@ -50,3 +50,11 @@ export function totalsByCurrency(items: { amount: number; currency: string }[]):
   for (const item of items) totals[item.currency] = (totals[item.currency] ?? 0) + item.amount;
   return totals;
 }
+
+/** "$412.8K": a dashboard amount, short, in the currency's own sign. */
+export const compactMoney = (minor: number, currency: string) =>
+  new Intl.NumberFormat("en-US", { style: "currency", currency, notation: "compact", maximumFractionDigits: 1 }).format(minor / 10 ** minorDigits(currency));
+
+/** "$78,000": a dashboard amount in whole units, in the currency's own sign. */
+export const wholeMoney = (minor: number, currency: string) =>
+  new Intl.NumberFormat("en-US", { style: "currency", currency, maximumFractionDigits: 0 }).format(Math.round(minor / 10 ** minorDigits(currency)));

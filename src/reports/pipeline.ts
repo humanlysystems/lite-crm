@@ -5,8 +5,8 @@ import { type ReportContext, rows } from "./context";
 import { groupBy, sum, topWithOther } from "./stats";
 import { ymd } from "./window";
 
-/** The bubbles chart shows this many of the biggest open deals. */
-export const BIGGEST_DEALS = 7;
+/** The biggest open deals sent; the bubbles chart shows seven of them after its stage filter. */
+export const BIGGEST_DEALS = 40;
 /** Expected closes covers the current month and the five after it, between "Past due" and "No date". */
 export const CLOSE_MONTHS = 6;
 

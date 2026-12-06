@@ -29,7 +29,7 @@ export type UsualStageDays = Map<string, number>;
 const STAYS_SQL = `SELECT stage_id, days FROM (
     SELECT h.to_stage_id AS stage_id,
            julianday(LEAD(h.at) OVER (PARTITION BY h.deal_id ORDER BY h.at)) - julianday(h.at) AS days
-      FROM deal_stage_history h WHERE h.to_stage_id IS NOT NULL)
+      FROM deal_stage_history h)
   WHERE days IS NOT NULL`;
 
 export async function usualStageDays(db: D1Database): Promise<UsualStageDays> {

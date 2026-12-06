@@ -1,17 +1,8 @@
-import { useEffect, useState } from "react";
-import { api } from "../lib/api";
-import { days } from "../lib/deals";
-import { errorMessage } from "../lib/errors";
-import { formatMoney } from "../lib/money";
-
-type Period = "30" | "90" | "365" | "all";
-// phone: false hides the period on phones, so the toolbar fits like the mock's phone toolbars (M:486, 724-737).
-const PERIODS: { period: Period; label: string; phone: boolean }[] = [
-  { period: "30", label: "30 days", phone: false },
-  { period: "90", label: "90 days", phone: true },
-  { period: "365", label: "12 months", phone: true },
-  { period: "all", label: "All time", phone: false },
-];
+import { api } from "../../lib/api";
+import { days } from "../../lib/deals";
+import { formatMoney } from "../../lib/money";
+import { useLoad } from "../../lib/use-load";
+import type { Period } from "./ReportsView";
 
 interface Figures {
   won: number;
@@ -36,43 +27,14 @@ interface Report {
 const percent = (rate: number | null) => (rate === null ? "–" : `${Math.round(rate * 100)}%`);
 const dayCount = (n: number | null) => (n === null ? "–" : days(n));
 
-/** Reports (design §3): how deals end, how long they take, what they cost. One currency at a time, never summed. */
-export function ReportsView() {
-  const [period, setPeriod] = useState<Period>("90");
-  const [currency, setCurrency] = useState<string | null>(null);
-  const [report, setReport] = useState<Report | null>(null);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    setError("");
-    api<Report>("GET", `/api/reports?period=${period}${currency ? `&currency=${currency}` : ""}`).then(setReport, (e) => setError(errorMessage(e)));
-  }, [period, currency]);
-
+/** Reports › Sales (design §3): how deals end, how long they take, what they cost. One currency at a time, never summed. */
+export function SalesTab({ period, currency }: { period: Period; currency: string }) {
+  const { data: report, error } = useLoad(() => api<Report>("GET", `/api/reports?period=${period}&currency=${currency}`), [period, currency]);
   const money = (minor: number | null) => (minor === null ? "–" : formatMoney(minor, report!.currency));
   const s = report?.summary;
 
   return (
     <>
-      <div className="toolbar">
-        <h2>Reports</h2>
-        <div className="seg" role="group" aria-label="Period">
-          {PERIODS.map((p) => (
-            <button key={p.period} type="button" className={p.phone ? undefined : "hide-m"} aria-pressed={period === p.period} onClick={() => setPeriod(p.period)}>
-              {p.label}
-            </button>
-          ))}
-        </div>
-        <div className="spacer" />
-        {report && report.currencies.length > 1 && (
-          <select className="inline" aria-label="Currency" value={report.currency} onChange={(e) => setCurrency(e.target.value)}>
-            {report.currencies.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
       <div className="content" style={{ padding: "0 20px 24px" }}>
         {error && (
           <p className="err" role="alert">

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { errorMessage } from "../lib/errors";
 import { dueDay, overdueText } from "../lib/format";
-import { Link } from "../lib/router";
+import { Link, queryChoice } from "../lib/router";
 import { canWriteCrm, type SessionUser } from "../lib/types";
 
 type View = "open" | "overdue" | "done";
@@ -33,8 +33,8 @@ function dueLabel(task: Task): { text: string; late: boolean } {
 
 /** The Tasks tab: follow-ups across every record, soonest due first. Ticking one off marks it done. */
 export function TasksView({ me }: { me: SessionUser }) {
-  const [view, setView] = useState<View>("open");
-  const [everyone, setEveryone] = useState(false);
+  const [view, setView] = useState<View>(() => queryChoice("view", VIEWS.map((v) => v.view), "open"));
+  const [everyone, setEveryone] = useState(() => queryChoice("owner", ["all", "me"], "me") === "all");
   const [tasks, setTasks] = useState<Task[] | null>(null);
   const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [error, setError] = useState("");
