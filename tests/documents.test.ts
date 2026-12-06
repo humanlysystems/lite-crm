@@ -296,7 +296,7 @@ describe("the route and the signer", () => {
     const s = await sessionAs("sales");
     // A seal image in R2, so the countersigner's signature carries it.
     await s.env.FILES.put("business/seal-test.png", new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
-    await s.env.DB.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('business_profile', ?, ?)").bind(JSON.stringify({ legalName: "Acme Labs Ltd", sealKey: "business/seal-test.png" }), now()).run();
+    await s.env.DB.prepare("UPDATE business_profiles SET legal_name = 'Acme Labs Ltd', seal_key = 'business/seal-test.png' WHERE is_default = 1").run();
     const { approver, director, docId, dealId } = await sentNda(s);
     // The deal page's one-line summary: who it waits for, and which step of how many.
     const progressOnDeal = async () =>
@@ -370,7 +370,7 @@ describe("the route and the signer", () => {
     expect(completed.body.tracker.filter((r) => r.role === "sign").map((r) => r.typedName)).toEqual(["Hank Scorpio", "Dana Director"]);
     // A new seal uploaded later doesn't change the paper of a copy already sealed.
     await s.env.FILES.put("business/seal-new.png", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
-    await s.env.DB.prepare("UPDATE settings SET value = ? WHERE key = 'business_profile'").bind(JSON.stringify({ legalName: "Acme Labs Ltd", sealKey: "business/seal-new.png" })).run();
+    await s.env.DB.prepare("UPDATE business_profiles SET seal_key = 'business/seal-new.png' WHERE is_default = 1").run();
     const sealNow = async () => (await json<{ sealImage: string | null }>(s.env, s.cookie, "GET", `/api/documents/${docId}`)).body.sealImage;
     expect(await sealNow()).toBe(completed.body.sealImage);
     // A copy sealed before the key was recorded: the seal uploaded last before it was applied, from the audit

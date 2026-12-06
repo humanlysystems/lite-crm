@@ -145,10 +145,10 @@ describe("body caps on routes", () => {
 
   it("refuses an oversized image upload with 413", async () => {
     const { env, cookie } = await sessionAs("admin");
-    const res = await call(env, "PUT", "/api/billing/profile/logo", { cookie, headers: { "Content-Type": "image/png" } });
+    const res = await call(env, "PUT", "/api/billing/profiles/business-main/logo", { cookie, headers: { "Content-Type": "image/png" } });
     expect(res.status).toBe(400); // empty file: the normal image check still runs
     const big = await app.request(
-      "/api/billing/profile/logo",
+      "/api/billing/profiles/business-main/logo",
       { method: "PUT", headers: { Origin: ORIGIN, "X-Requested-With": "lite-crm", Cookie: cookie, "Content-Type": "image/png" }, body: new Uint8Array(700 * 1024) },
       env,
     );

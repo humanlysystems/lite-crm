@@ -1,6 +1,6 @@
 import { AppError } from "../lib/errors";
 import { COMPANY_NAME_KEY, getSetting } from "../settings-repo";
-import { type BusinessProfile, getBusinessProfile, getInvoiceApproval, getSealMode, getStripeSwitch, needsApproval, sealApplies, sellerName } from "./billing-settings";
+import { type BusinessProfile, DEFAULT_PROFILE_ID_SQL, getBusinessProfile, getInvoiceApproval, getSealMode, getStripeSwitch, needsApproval, sealApplies, sellerName } from "./billing-settings";
 import { dataUrl } from "./images";
 import type { ApprovedBy, BankAccountBlock, InvoiceView, PartyBlock } from "./render";
 import { type TemplateLayout, type TemplateOptions, parseTemplateOptions } from "./templates";
@@ -43,6 +43,8 @@ export interface InvoiceRow {
   pdf_key: string | null;
   pdf_sha256: string | null;
   apply_seal: number;
+  /** The business profile it's issued by. NULL only on rows from before migration 0021: read as the default. */
+  business_id: string | null;
   submitted_by: string | null;
   stripe_session_id: string | null;
 }
@@ -226,7 +228,10 @@ async function imageDataUrl(files: R2Bucket, key: string | null): Promise<string
 async function sellerBlock(env: Env, profile: BusinessProfile): Promise<InvoiceSnapshot["seller"]> {
   const [companyName, taxIds, logo, icon] = await Promise.all([
     getSetting(env.DB, COMPANY_NAME_KEY),
-    env.DB.prepare("SELECT label, value FROM tax_ids WHERE owner_type = 'business' AND show_on_invoice = 1 ORDER BY position").all<{ label: string; value: string }>(),
+    env.DB
+      .prepare(`SELECT label, value FROM tax_ids WHERE owner_type = 'business' AND COALESCE(business_id, ${DEFAULT_PROFILE_ID_SQL}) = ? AND show_on_invoice = 1 ORDER BY position`)
+      .bind(profile.id)
+      .all<{ label: string; value: string }>(),
     imageDataUrl(env.FILES, profile.logoKey),
     imageDataUrl(env.FILES, profile.iconKey),
   ]);
@@ -244,21 +249,32 @@ async function sellerBlock(env: Env, profile: BusinessProfile): Promise<InvoiceS
   };
 }
 
-async function paymentBlock(db: D1Database, choice: PaymentMethodChoice): Promise<InvoiceSnapshot["paymentMethods"]> {
-  const pick = async <T>(table: string, ids: string[], columns: string): Promise<T[]> => {
-    if (ids.length === 0) return [];
-    const { results } = await db
-      .prepare(`SELECT ${columns} FROM ${table} WHERE id IN (${ids.map(() => "?").join(", ")}) AND archived_at IS NULL`)
-      .bind(...ids)
-      .all<T>();
-    return results;
-  };
-  const bankAccounts = await pick<BankAccountBlock>(
-    "bank_accounts",
-    choice.bankAccountIds,
-    "label, holder, bank_name AS bankName, bank_address AS bankAddress, iban, swift, account_number AS accountNumber, routing_code AS routingCode",
-  );
-  const paymentLinks = await pick<{ name: string; url: string }>("payment_links", choice.paymentLinkIds, "name, url");
+/**
+ * The ticked bank accounts and payment links, as printed. Only accounts of the invoice's own profile in its
+ * currency print: a draft whose From or Currency changed may still list an account picked before.
+ */
+async function paymentBlock(db: D1Database, choice: PaymentMethodChoice, owner: { businessId: string; currency: string }): Promise<InvoiceSnapshot["paymentMethods"]> {
+  const inList = (ids: string[]) => ids.map(() => "?").join(", ");
+  const bankAccounts = choice.bankAccountIds.length
+    ? (
+        await db
+          .prepare(
+            `SELECT label, holder, bank_name AS bankName, bank_address AS bankAddress, iban, swift, account_number AS accountNumber, routing_code AS routingCode
+               FROM bank_accounts WHERE id IN (${inList(choice.bankAccountIds)}) AND archived_at IS NULL
+                AND COALESCE(business_id, ${DEFAULT_PROFILE_ID_SQL}) = ? AND currency = ?`,
+          )
+          .bind(...choice.bankAccountIds, owner.businessId, owner.currency)
+          .all<BankAccountBlock>()
+      ).results
+    : [];
+  const paymentLinks = choice.paymentLinkIds.length
+    ? (
+        await db
+          .prepare(`SELECT name, url FROM payment_links WHERE id IN (${inList(choice.paymentLinkIds)}) AND archived_at IS NULL`)
+          .bind(...choice.paymentLinkIds)
+          .all<{ name: string; url: string }>()
+      ).results
+    : [];
   return { bankAccounts, paymentLinks };
 }
 
@@ -275,9 +291,10 @@ export async function templateFor(db: D1Database, id: string): Promise<InvoiceSn
  */
 export async function buildSnapshot(env: Env, invoice: InvoiceRow, purpose: TaxLabelPurpose = "preview"): Promise<InvoiceSnapshot> {
   const billTo = JSON.parse(invoice.bill_to) as BillTo;
+  const profile = await getBusinessProfile(env.DB, invoice.business_id);
   const [seller, paymentMethods, template, credited] = await Promise.all([
-    getBusinessProfile(env.DB).then((p) => sellerBlock(env, p)),
-    paymentBlock(env.DB, JSON.parse(invoice.payment_methods) as PaymentMethodChoice),
+    sellerBlock(env, profile),
+    paymentBlock(env.DB, JSON.parse(invoice.payment_methods) as PaymentMethodChoice, { businessId: profile.id, currency: invoice.currency }),
     templateFor(env.DB, invoice.template_id),
     invoice.credits_invoice_id
       ? env.DB.prepare("SELECT number, snapshot FROM invoices WHERE id = ?").bind(invoice.credits_invoice_id).first<{ number: string | null; snapshot: string | null }>()
@@ -417,11 +434,11 @@ const stripeConfigured = (env: Env) => Boolean(env.STRIPE_SECRET_KEY && env.STRI
  * The seal of a sent, sealed invoice as a data URL: the file recorded at Send, else (older invoices) today's.
  * Null for anything not sealed. Callers decide who may see it; see invoiceView's `withSeal`.
  */
-export async function sealDataUrlFor(env: Env, invoice: Pick<InvoiceRow, "number" | "snapshot">): Promise<string | null> {
+export async function sealDataUrlFor(env: Env, invoice: Pick<InvoiceRow, "number" | "snapshot" | "business_id">): Promise<string | null> {
   if (!invoice.number || !invoice.snapshot) return null;
   const snapshot = JSON.parse(invoice.snapshot) as InvoiceSnapshot;
   if (!snapshot.sealed) return null;
-  const key = snapshot.sealKey ?? (await getBusinessProfile(env.DB)).sealKey;
+  const key = snapshot.sealKey ?? (await getBusinessProfile(env.DB, invoice.business_id)).sealKey;
   const object = key ? await env.FILES.get(key) : null;
   return object ? dataUrl("image/png", await object.arrayBuffer()) : null;
 }
@@ -513,6 +530,7 @@ export function invoiceJson(row: InvoiceRow, lineRows: LineRow[] | null, related
     status: row.status,
     overdue: isOverdue(row),
     templateId: row.template_id,
+    businessId: row.business_id,
     deal: row.deal_id ? { id: row.deal_id, name: related.dealName ?? "" } : null,
     companyId: row.company_id,
     contactId: row.contact_id,

@@ -51,10 +51,10 @@ export function InvoicePaper({ invoice, paper, lists, draft, onChange }: Invoice
   const css = useMemo(() => scopePaperCss(paperStyle(layout, accent, "", "viewport"), `.${PAPER_SCOPE}`), [layout, accent]);
   const title = invoice.kind === "credit_note" ? "Credit note" : template.title;
   const totals = useMemo(() => {
-    const parsed = parsedLines(draft, invoice.currency).map((p) => ({ quantityMilli: p.quantityMilli ?? 0, unitPriceMinor: p.unitPriceMinor ?? 0, taxRateIds: p.taxRateIds }));
+    const parsed = parsedLines(draft, draft.currency).map((p) => ({ quantityMilli: p.quantityMilli ?? 0, unitPriceMinor: p.unitPriceMinor ?? 0, taxRateIds: p.taxRateIds }));
     // Archived rates a line still carries count, as they do in the totals the server saves.
     return draftTotals(parsed, [...lists.taxRates, ...lists.archivedTaxRates]);
-  }, [draft, invoice.currency, lists.taxRates, lists.archivedTaxRates]);
+  }, [draft, lists.taxRates, lists.archivedTaxRates]);
   const setLine = (key: number, patch: Partial<LineDraft>) => onChange({ ...draft, lines: draft.lines.map((l) => (l.key === key ? { ...l, ...patch } : l)) });
   const defaultRateIds = lists.taxRates.filter((r) => r.isDefault).map((r) => r.id);
   const addLine = () => onChange({ ...draft, lines: [...draft.lines, { key: newLineKey(), description: "", quantity: "1", price: "", taxRateIds: defaultRateIds.slice(0, 1) }] });
@@ -62,7 +62,7 @@ export function InvoicePaper({ invoice, paper, lists, draft, onChange }: Invoice
   const watermark = <div className="watermark">{invoice.status === "awaiting_approval" ? "Waiting for approval. Not sent yet." : "Draft. Not sent yet."}</div>;
   const meta = <PaperMeta invoice={invoice} paper={paper} dueDate={draft.dueDate} />;
   const parties = <PaperParties paper={paper} draft={draft} showTaxIds={template.options.showTaxIds} kind={invoice.kind} />;
-  const pay = invoice.kind === "invoice" && template.options.showPaymentMethods ? <PaperPay draft={draft} lists={lists} payOnline={paper.payOnline} currency={invoice.currency} /> : null;
+  const pay = invoice.kind === "invoice" && template.options.showPaymentMethods ? <PaperPay draft={draft} lists={lists} payOnline={paper.payOnline} currency={draft.currency} /> : null;
   const lineTable = (
     <>
       <table>
@@ -72,12 +72,12 @@ export function InvoicePaper({ invoice, paper, lists, draft, onChange }: Invoice
             <th className="r">Qty</th>
             <th className="r">Unit price</th>
             <th className="r">Tax</th>
-            <th className="r">Amount ({invoice.currency})</th>
+            <th className="r">Amount ({draft.currency})</th>
           </tr>
         </thead>
         <tbody>
           {draft.lines.map((line, index) => (
-            <EditLine key={line.key} line={line} index={index} draft={draft} lists={lists} currency={invoice.currency} onLine={setLine} onRemove={() => onChange({ ...draft, lines: draft.lines.filter((l) => l.key !== line.key) })} />
+            <EditLine key={line.key} line={line} index={index} draft={draft} lists={lists} currency={draft.currency} onLine={setLine} onRemove={() => onChange({ ...draft, lines: draft.lines.filter((l) => l.key !== line.key) })} />
           ))}
         </tbody>
       </table>
@@ -87,7 +87,7 @@ export function InvoicePaper({ invoice, paper, lists, draft, onChange }: Invoice
           Add line
         </button>
       )}
-      <PaperSums kind={invoice.kind} currency={invoice.currency} totals={totals} />
+      <PaperSums kind={invoice.kind} currency={draft.currency} totals={totals} />
     </>
   );
   const closing = (
@@ -151,7 +151,7 @@ export function InvoicePaper({ invoice, paper, lists, draft, onChange }: Invoice
             </div>
           </div>
         )}
-        {layout === "due" && <DueBand invoice={invoice} dueDate={draft.dueDate} totals={totals} />}
+        {layout === "due" && <DueBand invoice={invoice} currency={draft.currency} dueDate={draft.dueDate} totals={totals} />}
         {parties}
         {lineTable}
         {pay}
@@ -250,13 +250,13 @@ function PaperMeta({ invoice, paper, dueDate }: { invoice: Invoice; paper: Paper
 }
 
 /** As render.ts dueBand (Amount first): the total as you type it and the due date, in the tinted band. */
-function DueBand({ invoice, dueDate, totals }: { invoice: Invoice; dueDate: string; totals: Totals }) {
+function DueBand({ invoice, currency, dueDate, totals }: { invoice: Invoice; currency: string; dueDate: string; totals: Totals }) {
   const credit = invoice.kind === "credit_note";
   return (
     <div className="due-band">
       <div>
         <div className="lbl">{credit ? "Total credit" : `Amount due by ${paperDate(dueDate)}`}</div>
-        <strong>{invoiceMoney(totals.totalMinor, invoice.currency)}</strong>
+        <strong>{invoiceMoney(totals.totalMinor, currency)}</strong>
       </div>
       {/* A draft has no number yet, as render.ts prints it without one. */}
       <span className="muted">{credit ? "Credit note" : "Invoice"}</span>
@@ -380,7 +380,8 @@ function PaperSums({ kind, currency, totals }: { kind: Invoice["kind"]; currency
 
 /** "Pay by bank transfer" | "Pay online", from what "Show on invoice" ticks. */
 function PaperPay({ draft, lists, payOnline, currency }: { draft: InvoiceDraft; lists: BillingLists; payOnline: boolean; currency: string }) {
-  const banks = lists.bankAccounts.filter((b) => draft.bankAccountIds.includes(b.id) && b.currency === currency);
+  // As render.ts payBlock: only the From profile's accounts in the invoice's currency, whatever else is ticked.
+  const banks = lists.bankAccounts.filter((b) => draft.bankAccountIds.includes(b.id) && b.businessId === draft.businessId && b.currency === currency);
   const links = lists.paymentLinks.filter((l) => draft.paymentLinkIds.includes(l.id));
   // With nothing ticked the section stays, empty, keeping its top rule and spacing as the mock does (A:1444) and
   // as render.ts payBlock prints it on the preview, public page and PDF.

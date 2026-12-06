@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Icon } from "../../components/Icon";
 import { api } from "../../lib/api";
 import { avatarStyle } from "../../lib/avatar";
+import { newDealCurrency, useProfiles } from "../../lib/business-profiles";
 import { type Deal, type Stage, useCurrencies } from "../../lib/deals";
 import { personLabel } from "../../lib/directory";
 import { errorMessage } from "../../lib/errors";
@@ -85,6 +86,8 @@ export function PipelineView({ me }: { me: Me }) {
   const [view, setView] = useState(me.viewCurrency);
   const board = useLoad(() => api<Board>("GET", `/api/deals/board?owner=${mine ? "me" : "anyone"}`), [mine]);
   const currencies = useCurrencies();
+  // A new deal starts with the default business profile, so in its default currency.
+  const profiles = useProfiles();
   const [over, setOver] = useState<string | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [creating, setCreating] = useState<{ stageId?: string } | null>(null);
@@ -350,7 +353,7 @@ export function PipelineView({ me }: { me: Me }) {
         open={creating !== null}
         stages={stages}
         initialStageId={creating?.stageId}
-        defaultCurrency={currencies?.default ?? me.currencies.default}
+        defaultCurrency={newDealCurrency(profiles, currencies) ?? currencies?.default ?? me.currencies.default}
         onClose={() => setCreating(null)}
         onSaved={(deal) => {
           setCreating(null);

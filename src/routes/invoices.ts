@@ -4,10 +4,11 @@ import { z } from "zod";
 import { auditStatement, auditStatementAfterChange } from "../audit";
 import { requireRole, requireUser } from "../auth/require-user";
 import { assertEnabledCurrency } from "../crm/currencies";
+import { assertLiveProfile } from "../crm/deals";
 import { canSee, ownerScope } from "../crm/visibility";
 import { documentOffersInvoice } from "../documents/repo";
 import { emitSafely } from "../events";
-import { getInvoiceApproval, getInvoiceSettings, needsApproval } from "../invoices/billing-settings";
+import { DEFAULT_PROFILE_ID_SQL, getBusinessProfile, getInvoiceApproval, needsApproval } from "../invoices/billing-settings";
 import { renderInvoiceHtml } from "../invoices/render";
 import { ROLE_LABEL, approveInvoice, approvalRequired, canActOn, loadRoute, returnInvoice, submitForApproval, withdrawInvoice } from "../invoices/approvals";
 import { storedPdfResponse } from "../invoices/pdf";
@@ -78,6 +79,9 @@ const DraftBody = z.object({
   lines: z.array(LineBody).min(1).max(100),
   // Only read when "Seal on invoices" is set to choose per invoice.
   applySeal: z.boolean().default(false),
+  // From and Currency (mock frame 4). Omitted by clients from before business profiles: left as they are.
+  businessId: z.string().max(64).optional(),
+  currency: z.string().regex(/^[A-Z]{3}$/).optional(),
 });
 /**
  * A full draft: 100 lines of up to 2,000-character descriptions plus notes, address and ids, about 225k
@@ -227,13 +231,31 @@ async function fullJson(c: Context<AppEnv>, invoice: InvoiceRow) {
   };
 }
 
+/** A profile's default account in one currency that's offered on invoices, if it has one. */
+function defaultBankAccount(db: D1Database, businessId: string, currency: string): Promise<{ id: string } | null> {
+  return db
+    .prepare(`SELECT id FROM bank_accounts WHERE COALESCE(business_id, ${DEFAULT_PROFILE_ID_SQL}) = ? AND currency = ? AND is_default = 1 AND enabled = 1 AND archived_at IS NULL`)
+    .bind(businessId, currency)
+    .first<{ id: string }>();
+}
+
 /** The draft filled from a won deal (design §7 flow step 2). */
 async function draftFromDeal(c: Context<AppEnv>, dealId: string) {
   const db = c.env.DB;
   const deal = await db
-    .prepare("SELECT id, name, amount, currency, outcome, owner_id, company_id, primary_contact_id FROM deals WHERE id = ? AND archived_at IS NULL")
+    .prepare("SELECT id, name, amount, currency, outcome, owner_id, company_id, primary_contact_id, business_id FROM deals WHERE id = ? AND archived_at IS NULL")
     .bind(dealId)
-    .first<{ id: string; name: string; amount: number; currency: string; outcome: string; owner_id: string | null; company_id: string | null; primary_contact_id: string | null }>();
+    .first<{
+      id: string;
+      name: string;
+      amount: number;
+      currency: string;
+      outcome: string;
+      owner_id: string | null;
+      company_id: string | null;
+      primary_contact_id: string | null;
+      business_id: string | null;
+    }>();
   const scope = await ownerScope(c);
   if (!deal || !canSee(scope, deal.owner_id)) throw notFound();
   // Plan 10: a completed document whose template offers it (a signed SOW, an order form) also allows an invoice.
@@ -241,16 +263,17 @@ async function draftFromDeal(c: Context<AppEnv>, dealId: string) {
     throw new AppError(409, "deal_not_won", "Invoices are created from won deals. Mark the deal won first.");
   }
 
-  const [company, contact, companyTaxIds, settings, template, defaultRate, bank, links, timeZone] = await Promise.all([
+  // The deal's business profile issues it: its terms, and its default account in the deal's currency.
+  const profile = await getBusinessProfile(db, deal.business_id);
+  const [company, contact, companyTaxIds, template, defaultRate, bank, links, timeZone] = await Promise.all([
     deal.company_id ? db.prepare("SELECT name, address, country FROM companies WHERE id = ?").bind(deal.company_id).first<{ name: string; address: string; country: string }>() : null,
     deal.primary_contact_id ? db.prepare("SELECT first_name, last_name, email FROM contacts WHERE id = ?").bind(deal.primary_contact_id).first<{ first_name: string; last_name: string; email: string | null }>() : null,
     deal.company_id
       ? db.prepare("SELECT label, value FROM tax_ids WHERE owner_type = 'company' AND owner_id = ? AND show_on_invoice = 1 ORDER BY position").bind(deal.company_id).all<{ label: string; value: string }>()
       : null,
-    getInvoiceSettings(db),
     db.prepare("SELECT id FROM invoice_templates WHERE is_default = 1 AND archived_at IS NULL").first<{ id: string }>(),
     db.prepare("SELECT id FROM tax_rates WHERE is_default = 1 AND archived_at IS NULL").first<{ id: string }>(),
-    db.prepare("SELECT id FROM bank_accounts WHERE currency = ? AND is_default = 1 AND enabled = 1 AND archived_at IS NULL").bind(deal.currency).first<{ id: string }>(),
+    defaultBankAccount(db, profile.id, deal.currency),
     db.prepare("SELECT id FROM payment_links WHERE enabled = 1 AND archived_at IS NULL ORDER BY name").all<{ id: string }>(),
     getTimeZone(db),
   ]);
@@ -266,13 +289,31 @@ async function draftFromDeal(c: Context<AppEnv>, dealId: string) {
   const today = todayInZone(timeZone);
   return {
     deal,
+    businessId: profile.id,
     templateId: template?.id ?? "template-standard",
     billTo,
     payment,
     issueDate: today,
-    dueDate: addDays(today, settings.termsDays),
+    dueDate: addDays(today, profile.termsDays),
     line: { description: deal.name, quantityMilli: 1000, unitPriceMinor: deal.amount, taxRateIds: defaultRate ? [defaultRate.id] : [] },
   };
+}
+
+/**
+ * From and Currency for a saved draft: what the body asks for, checked, else what the draft has. A credit note
+ * mirrors the invoice it credits, so it keeps that invoice's profile and currency whatever the body says.
+ */
+async function draftIssuer(db: D1Database, invoice: InvoiceRow, body: { businessId?: string; currency?: string }): Promise<{ businessId: string | null; currency: string }> {
+  if (invoice.kind === "credit_note") return { businessId: invoice.business_id, currency: invoice.currency };
+  let businessId = invoice.business_id;
+  if (body.businessId !== undefined && body.businessId !== invoice.business_id) {
+    const profile = await db.prepare("SELECT id FROM business_profiles WHERE id = ? AND archived_at IS NULL").bind(body.businessId).first<{ id: string }>();
+    if (!profile) throw new AppError(400, "unknown_business", "That business profile no longer exists. Pick another.");
+    businessId = profile.id;
+  }
+  const currency = body.currency ?? invoice.currency;
+  if (currency !== invoice.currency) await assertEnabledCurrency(db, currency);
+  return { businessId, currency };
 }
 
 /** Strict CSP for invoice HTML: no script at all, images only from data: URLs, fonts from our own origin. */
@@ -388,14 +429,17 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const actor = c.get("user");
     const id = newId();
     const now = nowIso();
-    await c.env.DB.batch([
+    // Only while the deal's profile is still live: one deleted since the read above has moved the deal, and a
+    // draft on an archived profile could never be sent.
+    const [created] = await c.env.DB.batch([
       c.env.DB.prepare(
-        `INSERT INTO invoices (id, kind, status, template_id, deal_id, company_id, contact_id, currency, issue_date, due_date, bill_to, payment_methods, created_at, updated_at, created_by, updated_by)
-         VALUES (?, 'invoice', 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(id, draft.templateId, draft.deal.id, draft.deal.company_id, draft.deal.primary_contact_id, draft.deal.currency, draft.issueDate, draft.dueDate, JSON.stringify(draft.billTo), JSON.stringify(draft.payment), now, now, actor.id, actor.id),
-      ...(await replaceLinesStatements(c.env.DB, id, [draft.line])),
-      auditStatement(c.env.DB, { actorId: actor.id, action: "invoice.created", objectType: "invoice", objectId: id, detail: { dealId } }),
+        `INSERT INTO invoices (id, kind, status, business_id, template_id, deal_id, company_id, contact_id, currency, issue_date, due_date, bill_to, payment_methods, created_at, updated_at, created_by, updated_by)
+         SELECT ?, 'invoice', 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM business_profiles WHERE id = ? AND archived_at IS NULL)`,
+      ).bind(id, draft.businessId, draft.templateId, draft.deal.id, draft.deal.company_id, draft.deal.primary_contact_id, draft.deal.currency, draft.issueDate, draft.dueDate, JSON.stringify(draft.billTo), JSON.stringify(draft.payment), now, now, actor.id, actor.id, draft.businessId),
+      auditStatementAfterChange(c.env.DB, { actorId: actor.id, action: "invoice.created", objectType: "invoice", objectId: id, detail: { dealId } }),
+      ...(await replaceLinesStatements(c.env.DB, id, [draft.line], { sql: "EXISTS (SELECT 1 FROM invoices WHERE id = ?)", binds: [id] })),
     ]);
+    if (created!.meta.changes === 0) throw new AppError(409, "stale", "This deal's business profile changed. Reload and try again.");
     return c.json({ invoice: await fullJson(c, await loadInvoice(c.env.DB, id)) }, 201);
   })
 
@@ -421,7 +465,12 @@ export const invoiceRoutes = new Hono<AppEnv>()
   // is never in this JSON; drafts have none and the editor shows the placeholder.
   .get("/:id/paper", async (c) => {
     const invoice = await visibleInvoice(c);
-    const view = await invoiceView(c.env, invoice, await loadLines(c.env.DB, invoice.id));
+    // ?business=: a draft being edited shows the From picked in the editor before it's saved. Sent invoices
+    // always show their own.
+    const business = c.req.query("business");
+    const issuer = invoice.status === "draft" && business ? business : invoice.business_id;
+    if (issuer !== invoice.business_id && issuer) await assertLiveProfile(c.env.DB, issuer);
+    const view = await invoiceView(c.env, { ...invoice, business_id: issuer }, await loadLines(c.env.DB, invoice.id));
     return c.json({ paper: { ...view, seal: null } }, 200, { "Cache-Control": "private, no-store" });
   })
 
@@ -433,13 +482,29 @@ export const invoiceRoutes = new Hono<AppEnv>()
     if (body.dueDate < invoice.issue_date) throw new AppError(400, "due_before_issue", "The due date can't be before the issue date.");
     const template = await c.env.DB.prepare("SELECT 1 AS yes FROM invoice_templates WHERE id = ? AND archived_at IS NULL").bind(body.templateId).first();
     if (!template) throw new AppError(400, "unknown_template", "That template no longer exists. Pick another.");
+    const issuer = await draftIssuer(c.env.DB, invoice, body);
     const actor = c.get("user");
     const now = nowIso();
     const [update] = await c.env.DB.batch([
       c.env.DB.prepare(
-        `UPDATE invoices SET template_id = ?, due_date = ?, bill_to = ?, payment_methods = ?, notes = ?, apply_seal = ?, version = version + 1, updated_at = ?, updated_by = ?
-          WHERE id = ? AND status = 'draft' AND version = ?`,
-      ).bind(body.templateId, body.dueDate, JSON.stringify(body.billTo), JSON.stringify(body.paymentMethods), body.notes, body.applySeal ? 1 : 0, now, actor.id, invoice.id, body.version),
+        `UPDATE invoices SET template_id = ?, business_id = ?, currency = ?, due_date = ?, bill_to = ?, payment_methods = ?, notes = ?, apply_seal = ?, version = version + 1, updated_at = ?, updated_by = ?
+          WHERE id = ? AND status = 'draft' AND version = ? AND EXISTS (SELECT 1 FROM business_profiles WHERE id = ? AND archived_at IS NULL)`,
+      ).bind(
+        body.templateId,
+        issuer.businessId,
+        issuer.currency,
+        body.dueDate,
+        JSON.stringify(body.billTo),
+        JSON.stringify(body.paymentMethods),
+        body.notes,
+        body.applySeal ? 1 : 0,
+        now,
+        actor.id,
+        invoice.id,
+        body.version,
+        // The From picked must still be live: a profile deleted since draftIssuer checked it is refused.
+        issuer.businessId,
+      ),
       // Applied only if the guarded update above did: it stamped this exact updated_at and updated_by.
       ...(await replaceLinesStatements(c.env.DB, invoice.id, body.lines, {
         sql: "EXISTS (SELECT 1 FROM invoices WHERE id = ? AND updated_at = ? AND updated_by = ?)",
@@ -632,9 +697,9 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const today = todayInZone(await getTimeZone(c.env.DB));
     await c.env.DB.batch([
       c.env.DB.prepare(
-        `INSERT INTO invoices (id, kind, status, template_id, deal_id, company_id, contact_id, credits_invoice_id, currency, issue_date, due_date, bill_to, payment_methods, notes, created_at, updated_at, created_by, updated_by)
-         VALUES (?, 'credit_note', 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, '{"bankAccountIds":[],"paymentLinkIds":[]}', ?, ?, ?, ?, ?)`,
-      ).bind(id, invoice.template_id, invoice.deal_id, invoice.company_id, invoice.contact_id, invoice.id, invoice.currency, today, today, invoice.bill_to, `Credit for invoice ${invoice.number}.`, now, now, actor.id, actor.id),
+        `INSERT INTO invoices (id, kind, status, business_id, template_id, deal_id, company_id, contact_id, credits_invoice_id, currency, issue_date, due_date, bill_to, payment_methods, notes, created_at, updated_at, created_by, updated_by)
+         VALUES (?, 'credit_note', 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{"bankAccountIds":[],"paymentLinkIds":[]}', ?, ?, ?, ?, ?)`,
+      ).bind(id, invoice.business_id, invoice.template_id, invoice.deal_id, invoice.company_id, invoice.contact_id, invoice.id, invoice.currency, today, today, invoice.bill_to, `Credit for invoice ${invoice.number}.`, now, now, actor.id, actor.id),
       // Same lines with the tax rates they were sent with: the credit mirrors the invoice exactly.
       ...lines.map((l) =>
         c.env.DB.prepare(

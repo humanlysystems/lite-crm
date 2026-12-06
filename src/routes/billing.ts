@@ -3,16 +3,14 @@ import { type Context, Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
 import { requireRole, requireUser } from "../auth/require-user";
-import { assertEnabledCurrency } from "../crm/currencies";
+import { assertEnabledCurrency, getCurrencies } from "../crm/currencies";
 import { isCurrencyCode } from "../crm/money";
 import { assertVisible } from "../crm/visibility";
 import {
-  BUSINESS_PROFILE_KEY,
-  COUNTER_KEYS,
-  INVOICE_SETTINGS_KEY,
+  type BusinessProfileRow,
+  DEFAULT_PROFILE_ID_SQL,
   getBusinessProfile,
-  getCounter,
-  getInvoiceSettings,
+  profileFromRow,
   INVOICE_APPROVAL_KEY,
   INVOICE_SEAL_KEY,
   getInvoiceApproval,
@@ -59,6 +57,7 @@ const imageTooLarge = () => new AppError(413, "too_large", "The file is over 512
 
 const ProfileBody = z.object({
   legalName: text(200),
+  defaultCurrency: z.string().regex(/^[A-Z]{3}$/).optional(),
   tradingName: text(200),
   address: text(1000),
   country: text(80),
@@ -66,6 +65,9 @@ const ProfileBody = z.object({
   phone: text(60),
   website: z.union([z.literal(""), z.url({ protocol: /^https$/ }).max(300)]),
 });
+
+// A new profile needs its legal name: it's how the list, deals and invoices name it.
+const NewProfileBody = ProfileBody.partial().extend({ legalName: text(200).min(1) });
 
 const NumberingBody = z.object({
   prefix: text(20),
@@ -110,6 +112,8 @@ const BankAccountBody = z.object({
   routingCode: text(40),
   isDefault: z.boolean().optional(),
   enabled: z.boolean().optional(),
+  /** Omitted: the default profile, as clients from before business profiles send. */
+  businessId: z.string().max(64).optional(),
 });
 const PaymentLinkBody = z.object({ name: text(80).min(1), url: z.url({ protocol: /^https$/ }).max(500), enabled: z.boolean().optional() });
 const TemplateBody = z.object({
@@ -158,9 +162,11 @@ interface BankRow {
   routing_code: string;
   is_default: number;
   enabled: number;
+  business_id: string | null;
 }
 export const bankAccountOut = (r: BankRow) => ({
   id: r.id,
+  businessId: r.business_id,
   currency: r.currency,
   label: r.label,
   holder: r.holder,
@@ -207,15 +213,62 @@ interface TaxIdRow {
 }
 const taxIdOut = (r: TaxIdRow) => ({ id: r.id, label: r.label, value: r.value, showOnInvoice: r.show_on_invoice === 1 });
 
+/** A profile's default account in one currency is cleared in the same batch that sets the new one (unique index). */
+function clearBankDefault(db: D1Database, businessId: string, currency: string) {
+  return db.prepare(`UPDATE bank_accounts SET is_default = 0 WHERE ${OWNED_BY} AND currency = ? AND is_default = 1`).bind(businessId, currency);
+}
+
 /** Clearing every other default in the same batch as setting this one keeps the partial unique index happy. */
 function clearDefault(db: D1Database, table: "tax_rates" | "invoice_templates") {
   return db.prepare(`UPDATE ${table} SET is_default = 0 WHERE is_default = 1 AND archived_at IS NULL`);
 }
 
-/** Tax IDs belong to us (no company) or to one customer company. */
+/** Tax IDs belong to one of our business profiles (no company) or to one customer company. */
 function taxIdOwner(company: string | undefined): { type: "business" | "company"; id: string | null } {
   return company ? { type: "company", id: company } : { type: "business", id: null };
 }
+
+/** A live (not archived) profile's id: the one named, or the default when none is. 404 for anything else. */
+async function liveProfileId(db: D1Database, id: string | undefined): Promise<string> {
+  const row = await db
+    .prepare(`SELECT id FROM business_profiles WHERE id = COALESCE(?, ${DEFAULT_PROFILE_ID_SQL}) AND archived_at IS NULL`)
+    .bind(id ?? null)
+    .first<{ id: string }>();
+  if (!row) throw notFound();
+  return row.id;
+}
+
+/** Rows whose business_id may be NULL (written before migration 0021) count as the default profile's. */
+const OWNED_BY = `COALESCE(business_id, ${DEFAULT_PROFILE_ID_SQL}) = ?`;
+
+interface ProfileListRow extends BusinessProfileRow {
+  sent_count: number;
+  bank_currencies: string | null;
+}
+
+/** A profile as Settings and the pickers read it. Image keys stay on the server: only whether each is set. */
+function profileOut(row: BusinessProfileRow) {
+  const { logoKey, iconKey, sealKey, archivedAt: _archived, ...fields } = profileFromRow(row);
+  return { ...fields, hasLogo: logoKey !== null, hasIcon: iconKey !== null, hasSeal: sealKey !== null };
+}
+
+/** The list row adds what the list prints: sent invoices (which lock delete) and its bank accounts' currencies. */
+const profileListOut = (row: ProfileListRow) => ({
+  ...profileOut(row),
+  sentCount: row.sent_count,
+  bankCurrencies: row.bank_currencies ? [...new Set(row.bank_currencies.split(","))].sort() : [],
+  bankCount: row.bank_currencies ? row.bank_currencies.split(",").length : 0,
+});
+
+const PROFILE_COLUMNS: Record<Exclude<keyof z.infer<typeof ProfileBody>, "defaultCurrency">, string> = {
+  legalName: "legal_name",
+  tradingName: "trading_name",
+  address: "address",
+  country: "country",
+  billingEmail: "billing_email",
+  phone: "phone",
+  website: "website",
+};
 
 /**
  * A customer company's tax IDs are part of that company's record, so "Sales see only their own records"
@@ -227,32 +280,148 @@ async function assertTaxIdOwnerVisible(c: Context<AppEnv>, ownerType: string, ow
 }
 
 const IMAGE_SLOTS: BusinessImage[] = ["logo", "icon", "seal"];
-const IMAGE_KEY_FIELD = { logo: "logoKey", icon: "iconKey", seal: "sealKey" } as const;
+/** Fixed column names, safe to put into SQL. */
+const IMAGE_KEY_COLUMN = { logo: "logo_key", icon: "icon_key", seal: "seal_key" } as const;
+
+/** What the Invoice numbers tab edits, in the shape Settings › Invoices › Numbering used before profiles. */
+const numberingOut = (p: Awaited<ReturnType<typeof getBusinessProfile>>) => ({
+  prefix: p.invoicePrefix,
+  creditPrefix: p.creditPrefix,
+  termsDays: p.termsDays,
+  nextNumber: p.nextInvoice,
+  nextCreditNumber: p.nextCredit,
+});
 
 export const billingRoutes = new Hono<AppEnv>()
   .use("*", requireUser)
 
-  // --- Business profile -------------------------------------------------------------------------
-  .get("/profile", async (c) => {
-    const profile = await getBusinessProfile(c.env.DB);
-    const { logoKey, iconKey, sealKey, ...fields } = profile;
-    return c.json({ ...fields, hasLogo: logoKey !== null, hasIcon: iconKey !== null, hasSeal: sealKey !== null });
+  // --- Business profiles (one per legal entity) ---------------------------------------------------
+  .get("/profiles", async (c) => {
+    const { results } = await c.env.DB.prepare(
+      `SELECT p.*,
+              (SELECT COUNT(*) FROM invoices i WHERE COALESCE(i.business_id, ${DEFAULT_PROFILE_ID_SQL}) = p.id AND i.number IS NOT NULL) AS sent_count,
+              (SELECT group_concat(b.currency) FROM bank_accounts b WHERE COALESCE(b.business_id, ${DEFAULT_PROFILE_ID_SQL}) = p.id AND b.archived_at IS NULL) AS bank_currencies
+         FROM business_profiles p WHERE p.archived_at IS NULL ORDER BY p.is_default DESC, p.legal_name, p.created_at`,
+    ).all<ProfileListRow>();
+    return c.json({ profiles: results.map(profileListOut) });
   })
-  .put("/profile", ADMIN_ONLY, async (c) => {
-    const body = await parseJson(c, ProfileBody);
+  .post("/profiles", ADMIN_ONLY, async (c) => {
+    const body = await parseJson(c, NewProfileBody);
+    const db = c.env.DB;
+    // A new entity starts in the workspace's default currency unless it names another one that's turned on.
+    const defaultCurrency = body.defaultCurrency ?? (await getCurrencies(db)).default;
+    await assertEnabledCurrency(db, defaultCurrency);
     const actor = c.get("user");
-    const current = await getBusinessProfile(c.env.DB);
-    const next = { ...current, ...body };
-    await c.env.DB.batch([
-      putSettingStatement(c.env.DB, BUSINESS_PROFILE_KEY, JSON.stringify(next), actor.id),
-      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.profile_updated", objectType: "settings", detail: { fields: Object.keys(body) } }),
+    const id = newId();
+    const now = nowIso();
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO business_profiles (id, legal_name, trading_name, address, country, billing_email, phone, website, default_currency,
+                                          created_at, updated_at, created_by, updated_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(id, body.legalName, body.tradingName ?? "", body.address ?? "", body.country ?? "", body.billingEmail ?? "", body.phone ?? "", body.website ?? "", defaultCurrency, now, now, actor.id, actor.id),
+      auditStatement(db, { actorId: actor.id, action: "billing.profile_added", objectType: "business_profile", objectId: id, detail: { legalName: body.legalName } }),
     ]);
+    return c.json({ id }, 201);
+  })
+  .get("/profiles/:id", async (c) => {
+    const row = await c.env.DB.prepare("SELECT * FROM business_profiles WHERE id = ? AND archived_at IS NULL").bind(c.req.param("id")).first<BusinessProfileRow>();
+    if (!row) throw notFound();
+    return c.json({ profile: profileOut(row) });
+  })
+  .put("/profiles/:id", ADMIN_ONLY, async (c) => {
+    const body = await parseJson(c, ProfileBody.partial());
+    const db = c.env.DB;
+    const id = await liveProfileId(db, c.req.param("id"));
+    if (body.defaultCurrency !== undefined) await assertEnabledCurrency(db, body.defaultCurrency);
+    const sets: string[] = [];
+    const binds: (string | null)[] = [];
+    for (const [key, column] of Object.entries(PROFILE_COLUMNS) as [keyof typeof PROFILE_COLUMNS, string][]) {
+      if (body[key] === undefined) continue;
+      sets.push(`${column} = ?`);
+      binds.push(body[key]);
+    }
+    if (body.defaultCurrency !== undefined) {
+      sets.push("default_currency = ?");
+      binds.push(body.defaultCurrency);
+    }
+    if (body.legalName === "") throw new AppError(400, "no_legal_name", "Give the legal name: it's how deals and invoices name this business.");
+    const actor = c.get("user");
+    if (sets.length) {
+      await db.batch([
+        db.prepare(`UPDATE business_profiles SET ${sets.join(", ")}, updated_at = ?, updated_by = ? WHERE id = ?`).bind(...binds, nowIso(), actor.id, id),
+        auditStatement(db, { actorId: actor.id, action: "billing.profile_updated", objectType: "business_profile", objectId: id, detail: { fields: Object.keys(body) } }),
+      ]);
+    }
+    return c.json({ ok: true });
+  })
+  // New deals start with the default profile.
+  .put("/profiles/:id/default", ADMIN_ONLY, async (c) => {
+    const db = c.env.DB;
+    const id = await liveProfileId(db, c.req.param("id"));
+    const actor = c.get("user");
+    // Cleared and set in one batch, so the one-default index never sees two or none. Both are guarded on the
+    // profile still being live: one deleted since the read above must not leave the workspace without a default.
+    const live = "EXISTS (SELECT 1 FROM business_profiles WHERE id = ? AND archived_at IS NULL)";
+    const [, picked] = await db.batch([
+      db.prepare(`UPDATE business_profiles SET is_default = 0 WHERE is_default = 1 AND id != ? AND ${live}`).bind(id, id),
+      db.prepare("UPDATE business_profiles SET is_default = 1, updated_at = ?, updated_by = ? WHERE id = ? AND archived_at IS NULL").bind(nowIso(), actor.id, id),
+      auditStatement(db, { actorId: actor.id, action: "billing.profile_default", objectType: "business_profile", objectId: id }),
+    ]);
+    if (picked!.meta.changes === 0) throw new AppError(409, "profile_changed", "This profile changed since you opened it. Reload and try again.");
+    return c.json({ ok: true });
+  })
+  // Archived, never deleted. Refused for the default and for a profile with sent invoices: those keep its details.
+  // Its open deals and drafts move to the default profile, so nothing is left pointing at a profile you can't pick.
+  .delete("/profiles/:id", ADMIN_ONLY, async (c) => {
+    const db = c.env.DB;
+    const id = await liveProfileId(db, c.req.param("id"));
+    const row = await db
+      .prepare(
+        `SELECT is_default,
+                (SELECT COUNT(*) FROM invoices WHERE business_id = ? AND number IS NOT NULL) AS sent,
+                (SELECT COUNT(*) FROM invoices WHERE business_id = ? AND status = 'awaiting_approval') AS waiting
+           FROM business_profiles WHERE id = ?`,
+      )
+      .bind(id, id, id)
+      .first<{ is_default: number; sent: number; waiting: number }>();
+    if (row!.is_default === 1) throw new AppError(409, "default_profile", "The default can't be deleted. Make another the default first.");
+    if (row!.sent > 0) throw new AppError(409, "profile_has_invoices", "It has sent invoices. Those keep its details, so it stays.");
+    // An approver may already have approved it as this entity's invoice; moving it would send it from another.
+    if (row!.waiting > 0) throw new AppError(409, "profile_has_approvals", "It has invoices waiting for approval. Approve or return them first.");
+    const actor = c.get("user");
+    const now = nowIso();
+    const [archive] = await db.batch([
+      // Guarded again inside the batch: an invoice sent or a default picked since the read above stops it.
+      db
+        .prepare(
+          `UPDATE business_profiles SET archived_at = ?, updated_at = ?, updated_by = ?
+            WHERE id = ? AND archived_at IS NULL AND is_default = 0
+              AND NOT EXISTS (SELECT 1 FROM invoices WHERE business_id = ? AND (number IS NOT NULL OR status != 'draft'))`,
+        )
+        .bind(now, now, actor.id, id, id),
+      db.prepare(`UPDATE deals SET business_id = ${DEFAULT_PROFILE_ID_SQL} WHERE business_id = ? AND changes() = 1`).bind(id),
+      // Drafts only (the guard above refused anything else), with a new version: an edit or Send that read this
+      // profile is refused and reads again.
+      db
+        .prepare(
+          `UPDATE invoices SET business_id = ${DEFAULT_PROFILE_ID_SQL}, version = version + 1, updated_at = ?
+            WHERE business_id = ? AND status = 'draft' AND EXISTS (SELECT 1 FROM business_profiles WHERE id = ? AND archived_at IS NOT NULL)`,
+        )
+        .bind(now, id, id),
+      db.prepare("UPDATE bank_accounts SET archived_at = ?, is_default = 0 WHERE business_id = ? AND archived_at IS NULL AND EXISTS (SELECT 1 FROM business_profiles WHERE id = ? AND archived_at IS NOT NULL)").bind(now, id, id),
+      auditStatement(db, { actorId: actor.id, action: "billing.profile_removed", objectType: "business_profile", objectId: id }),
+    ]);
+    if (archive!.meta.changes === 0) throw new AppError(409, "profile_changed", "This profile changed since you opened it. Reload and try again.");
     return c.json({ ok: true });
   })
 
   // Raw image body; the type comes from its bytes (src/invoices/images.ts).
-  .put("/profile/:slot{logo|icon|seal}", ADMIN_ONLY, async (c) => {
+  .put("/profiles/:id/:slot{logo|icon|seal}", ADMIN_ONLY, async (c) => {
     const slot = c.req.param("slot") as BusinessImage;
+    const id = await liveProfileId(c.env.DB, c.req.param("id"));
     // Counted while streaming (Content-Length alone can be absent or wrong). A little over the image limit,
     // so a file just past 512 KB still gets imageProblem's own message rather than a bare 413.
     const bytes = await readBodyCapped(c.req.raw, IMAGE_UPLOAD_MAX_BYTES).catch((error: unknown) => {
@@ -264,38 +433,38 @@ export const billingRoutes = new Hono<AppEnv>()
     const actor = c.get("user");
     const key = `business/${slot}-${newId()}`;
     await c.env.FILES.put(key, bytes, { httpMetadata: { contentType: info.type } });
-    const profile = await getBusinessProfile(c.env.DB);
     await c.env.DB.batch([
-      putSettingStatement(c.env.DB, BUSINESS_PROFILE_KEY, JSON.stringify({ ...profile, [IMAGE_KEY_FIELD[slot]]: key }), actor.id),
-      auditStatement(c.env.DB, { actorId: actor.id, action: `billing.${slot}_uploaded`, objectType: "settings", detail: { key, type: info.type } }),
+      c.env.DB.prepare(`UPDATE business_profiles SET ${IMAGE_KEY_COLUMN[slot]} = ?, updated_at = ?, updated_by = ? WHERE id = ?`).bind(key, nowIso(), actor.id, id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: `billing.${slot}_uploaded`, objectType: "business_profile", objectId: id, detail: { key, type: info.type } }),
     ]);
     return c.json({ ok: true, width: info.width, height: info.height });
   })
-  .delete("/profile/:slot{logo|icon|seal}", ADMIN_ONLY, async (c) => {
+  .delete("/profiles/:id/:slot{logo|icon|seal}", ADMIN_ONLY, async (c) => {
     const slot = c.req.param("slot") as BusinessImage;
+    const id = await liveProfileId(c.env.DB, c.req.param("id"));
     const actor = c.get("user");
-    const profile = await getBusinessProfile(c.env.DB);
     // The file stays in R2: invoices already sent embedded it, and the audit log points at it.
     await c.env.DB.batch([
-      putSettingStatement(c.env.DB, BUSINESS_PROFILE_KEY, JSON.stringify({ ...profile, [IMAGE_KEY_FIELD[slot]]: null }), actor.id),
-      auditStatement(c.env.DB, { actorId: actor.id, action: `billing.${slot}_removed`, objectType: "settings" }),
+      c.env.DB.prepare(`UPDATE business_profiles SET ${IMAGE_KEY_COLUMN[slot]} = NULL, updated_at = ?, updated_by = ? WHERE id = ?`).bind(nowIso(), actor.id, id),
+      auditStatement(c.env.DB, { actorId: actor.id, action: `billing.${slot}_removed`, objectType: "business_profile", objectId: id }),
     ]);
     return c.json({ ok: true });
   })
-  // The seal's thumbnail on the Admin's Business profile (mock M:1857). Not a link anyone can open: Admin only,
+  // The seal's thumbnail on the Admin's Branding tab (mock M:1857). Not a link anyone can open: Admin only,
   // inline in a no-store JSON answer, like the seal the signed-in invoice preview already draws. (Plan 9b kept
   // the seal off every URL; this is the one view of it, for the person who uploads and replaces it.)
-  .get("/profile/seal-preview", ADMIN_ONLY, async (c) => {
-    const key = (await getBusinessProfile(c.env.DB)).sealKey;
+  .get("/profiles/:id/seal-preview", ADMIN_ONLY, async (c) => {
+    const key = (await getBusinessProfile(c.env.DB, await liveProfileId(c.env.DB, c.req.param("id")))).sealKey;
     const object = key ? await c.env.FILES.get(key) : null;
     if (!object) throw notFound();
     const image = dataUrl(object.httpMetadata?.contentType ?? "image/png", await object.arrayBuffer());
     return c.json({ image }, 200, { "Cache-Control": "private, no-store" });
   })
   // Logo and icon are shown in the app. The seal is never served as a file: it is only drawn into a PDF (Plan 9b).
-  .get("/profile/:slot{logo|icon}", async (c) => {
+  .get("/profiles/:id/:slot{logo|icon}", async (c) => {
     const slot = c.req.param("slot") as "logo" | "icon";
-    const key = (await getBusinessProfile(c.env.DB))[IMAGE_KEY_FIELD[slot]];
+    const profile = await getBusinessProfile(c.env.DB, await liveProfileId(c.env.DB, c.req.param("id")));
+    const key = slot === "logo" ? profile.logoKey : profile.iconKey;
     const object = key ? await c.env.FILES.get(key) : null;
     if (!object) throw notFound();
     return new Response(object.body, {
@@ -303,30 +472,28 @@ export const billingRoutes = new Hono<AppEnv>()
     });
   })
 
-  // --- Numbering and terms ----------------------------------------------------------------------
-  .get("/numbering", async (c) => {
-    const [settings, nextNumber, nextCreditNumber] = await Promise.all([
-      getInvoiceSettings(c.env.DB),
-      getCounter(c.env.DB, "invoice"),
-      getCounter(c.env.DB, "credit_note"),
-    ]);
-    return c.json({ ...settings, nextNumber, nextCreditNumber });
+  // --- A profile's invoice numbers and payment terms ---------------------------------------------
+  .get("/profiles/:id/numbering", async (c) => {
+    const profile = await getBusinessProfile(c.env.DB, await liveProfileId(c.env.DB, c.req.param("id")));
+    return c.json(numberingOut(profile));
   })
-  .put("/numbering", BILLING_MANAGERS, async (c) => {
+  .put("/profiles/:id/numbering", BILLING_MANAGERS, async (c) => {
     const body = await parseJson(c, NumberingBody);
+    const db = c.env.DB;
+    const id = await liveProfileId(db, c.req.param("id"));
     const actor = c.get("user");
-    // Numbers only move forward: going back would hand out a number that is already printed on an invoice.
-    const [nextNumber, nextCreditNumber] = await Promise.all([getCounter(c.env.DB, "invoice"), getCounter(c.env.DB, "credit_note")]);
-    if (body.nextNumber < nextNumber || body.nextCreditNumber < nextCreditNumber) {
-      throw new AppError(409, "number_backwards", "The next number can only go up, so no number is given twice.");
-    }
-    const { nextNumber: n, nextCreditNumber: cn, ...settings } = body;
-    await c.env.DB.batch([
-      putSettingStatement(c.env.DB, INVOICE_SETTINGS_KEY, JSON.stringify(settings), actor.id),
-      putSettingStatement(c.env.DB, COUNTER_KEYS.invoice, String(n), actor.id),
-      putSettingStatement(c.env.DB, COUNTER_KEYS.credit_note, String(cn), actor.id),
-      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.numbering_updated", objectType: "settings", detail: body }),
+    // Numbers only move forward: going back would hand out a number that is already printed on an invoice. The
+    // check is in the UPDATE itself, so a Send that moved the counter since the page loaded is never undone.
+    const [update] = await db.batch([
+      db
+        .prepare(
+          `UPDATE business_profiles SET invoice_prefix = ?, credit_prefix = ?, terms_days = ?, next_invoice = ?, next_credit = ?, updated_at = ?, updated_by = ?
+            WHERE id = ? AND next_invoice <= ? AND next_credit <= ?`,
+        )
+        .bind(body.prefix, body.creditPrefix, body.termsDays, body.nextNumber, body.nextCreditNumber, nowIso(), actor.id, id, body.nextNumber, body.nextCreditNumber),
+      auditStatement(db, { actorId: actor.id, action: "billing.numbering_updated", objectType: "business_profile", objectId: id, detail: body }),
     ]);
+    if (update!.meta.changes === 0) throw new AppError(409, "number_backwards", "The next number can only go up, so no number is given twice.");
     return c.json(body);
   })
 
@@ -368,8 +535,12 @@ export const billingRoutes = new Hono<AppEnv>()
     return c.json({ approvers: results.map((u) => ({ id: u.id, name: u.name || u.email, role: ROLE_LABEL[u.role] })) });
   })
   .get("/seal", async (c) => {
-    const [mode, profile] = await Promise.all([getSealMode(c.env.DB), getBusinessProfile(c.env.DB)]);
-    return c.json({ mode, hasSeal: profile.sealKey !== null });
+    const [mode, sealed] = await Promise.all([
+      getSealMode(c.env.DB),
+      c.env.DB.prepare("SELECT 1 AS yes FROM business_profiles WHERE seal_key IS NOT NULL AND archived_at IS NULL LIMIT 1").first(),
+    ]);
+    // Whether any profile has a seal to apply; Send checks the invoice's own profile.
+    return c.json({ mode, hasSeal: sealed !== null });
   })
   .put("/seal", ADMIN_ONLY, async (c) => {
     const { mode } = await parseJson(c, z.object({ mode: z.enum(["never", "always", "choose"]) }));
@@ -496,14 +667,17 @@ export const billingRoutes = new Hono<AppEnv>()
   })
 
   // --- Tax IDs: ours (?company omitted) or a customer company's (?company=<id>) ---------------
+  // Ours are per business profile (?business=<id>, else the default's).
   .get("/tax-ids", async (c) => {
     const owner = taxIdOwner(c.req.query("company"));
     await assertTaxIdOwnerVisible(c, owner.type, owner.id);
-    const { results } = await c.env.DB.prepare(
-      "SELECT id, label, value, show_on_invoice FROM tax_ids WHERE owner_type = ? AND owner_id IS ? ORDER BY position, created_at",
-    )
-      .bind(owner.type, owner.id)
-      .all<TaxIdRow>();
+    const statement =
+      owner.type === "business"
+        ? c.env.DB.prepare(`SELECT id, label, value, show_on_invoice FROM tax_ids WHERE owner_type = 'business' AND ${OWNED_BY} ORDER BY position, created_at`).bind(
+            await liveProfileId(c.env.DB, c.req.query("business")),
+          )
+        : c.env.DB.prepare("SELECT id, label, value, show_on_invoice FROM tax_ids WHERE owner_type = 'company' AND owner_id = ? ORDER BY position, created_at").bind(owner.id);
+    const { results } = await statement.all<TaxIdRow>();
     return c.json({ taxIds: results.map(taxIdOut) });
   })
   .post("/tax-ids", INVOICE_WRITERS, async (c) => {
@@ -516,14 +690,21 @@ export const billingRoutes = new Hono<AppEnv>()
       if (!company) throw notFound();
     }
     await assertTaxIdOwnerVisible(c, owner.type, owner.id);
+    const businessId = owner.type === "business" ? await liveProfileId(c.env.DB, c.req.query("business")) : null;
     const id = newId();
     const now = nowIso();
     await c.env.DB.batch([
       c.env.DB.prepare(
-        `INSERT INTO tax_ids (id, owner_type, owner_id, label, value, show_on_invoice, position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM tax_ids WHERE owner_type = ? AND owner_id IS ?), ?, ?)`,
-      ).bind(id, owner.type, owner.id, body.label, body.value, body.showOnInvoice ? 1 : 0, owner.type, owner.id, now, now),
-      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.tax_id_added", objectType: owner.type === "business" ? "settings" : "company", objectId: owner.id ?? undefined, detail: { label: body.label } }),
+        `INSERT INTO tax_ids (id, owner_type, owner_id, business_id, label, value, show_on_invoice, position, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM tax_ids WHERE owner_type = ? AND owner_id IS ? AND business_id IS ?), ?, ?)`,
+      ).bind(id, owner.type, owner.id, businessId, body.label, body.value, body.showOnInvoice ? 1 : 0, owner.type, owner.id, businessId, now, now),
+      auditStatement(c.env.DB, {
+        actorId: actor.id,
+        action: "billing.tax_id_added",
+        objectType: owner.type === "business" ? "business_profile" : "company",
+        objectId: owner.id ?? businessId ?? undefined,
+        detail: { label: body.label },
+      }),
     ]);
     return c.json({ id }, 201);
   })
@@ -564,47 +745,66 @@ export const billingRoutes = new Hono<AppEnv>()
     return c.json({ ok: true });
   })
 
-  // --- Bank accounts ----------------------------------------------------------------------------
+  // --- Bank accounts, each one profile's, in one currency ------------------------------------------
   .get("/bank-accounts", async (c) => {
-    const { results } = await c.env.DB.prepare("SELECT * FROM bank_accounts WHERE archived_at IS NULL ORDER BY currency, label").all<BankRow>();
-    return c.json({ bankAccounts: results.map(bankAccountOut) });
+    const business = c.req.query("business");
+    const statement = business
+      ? c.env.DB.prepare(`SELECT * FROM bank_accounts WHERE archived_at IS NULL AND ${OWNED_BY} ORDER BY currency, label`).bind(business)
+      : c.env.DB.prepare("SELECT * FROM bank_accounts WHERE archived_at IS NULL ORDER BY currency, label");
+    const { results } = await statement.all<BankRow>();
+    // business_id is NULL only on rows from before migration 0021; they belong to the default profile.
+    const defaultId = (await getBusinessProfile(c.env.DB)).id;
+    return c.json({ bankAccounts: results.map((r) => bankAccountOut({ ...r, business_id: r.business_id ?? defaultId })) });
   })
   .post("/bank-accounts", BILLING_MANAGERS, async (c) => {
     const body = await parseJson(c, BankAccountBody);
-    await assertEnabledCurrency(c.env.DB, body.currency);
+    const db = c.env.DB;
+    // Only currencies turned on in Settings › Currencies (the Add sheet offers just those).
+    await assertEnabledCurrency(db, body.currency);
+    const businessId = await liveProfileId(db, body.businessId);
     const actor = c.get("user");
     const id = newId();
     const now = nowIso();
-    // The first account in a currency becomes its default, so a draft always has one to show.
-    const hasDefault = await c.env.DB.prepare("SELECT 1 AS yes FROM bank_accounts WHERE currency = ? AND is_default = 1 AND archived_at IS NULL").bind(body.currency).first();
+    // The first account in a currency becomes its default for that profile, so a draft always has one to show.
+    const hasDefault = await db
+      .prepare(`SELECT 1 AS yes FROM bank_accounts WHERE ${OWNED_BY} AND currency = ? AND is_default = 1 AND archived_at IS NULL`)
+      .bind(businessId, body.currency)
+      .first();
     const isDefault = body.isDefault ?? !hasDefault;
-    const statements = isDefault ? [c.env.DB.prepare("UPDATE bank_accounts SET is_default = 0 WHERE currency = ? AND is_default = 1").bind(body.currency)] : [];
+    const statements = isDefault ? [clearBankDefault(db, businessId, body.currency)] : [];
     statements.push(
-      c.env.DB.prepare(
-        `INSERT INTO bank_accounts (id, currency, label, holder, bank_name, bank_address, iban, swift, account_number, routing_code, is_default, enabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(id, body.currency, body.label, body.holder, body.bankName, body.bankAddress, body.iban, body.swift, body.accountNumber, body.routingCode, isDefault ? 1 : 0, body.enabled === false ? 0 : 1, now, now),
-      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.bank_account_added", objectType: "bank_account", objectId: id, detail: { currency: body.currency, label: body.label } }),
+      db
+        .prepare(
+          `INSERT INTO bank_accounts (id, business_id, currency, label, holder, bank_name, bank_address, iban, swift, account_number, routing_code, is_default, enabled, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(id, businessId, body.currency, body.label, body.holder, body.bankName, body.bankAddress, body.iban, body.swift, body.accountNumber, body.routingCode, isDefault ? 1 : 0, body.enabled === false ? 0 : 1, now, now),
+      auditStatement(db, { actorId: actor.id, action: "billing.bank_account_added", objectType: "bank_account", objectId: id, detail: { businessId, currency: body.currency, label: body.label } }),
     );
-    await c.env.DB.batch(statements);
+    await db.batch(statements);
     return c.json({ id }, 201);
   })
   .patch("/bank-accounts/:id", BILLING_MANAGERS, async (c) => {
-    const body = await parseJson(c, BankAccountBody.omit({ currency: true }).partial());
+    // Currency and profile are fixed once an account exists: drafts already point at it.
+    const body = await parseJson(c, BankAccountBody.omit({ currency: true, businessId: true }).partial());
     const id = c.req.param("id");
     const actor = c.get("user");
-    const row = await c.env.DB.prepare("SELECT * FROM bank_accounts WHERE id = ? AND archived_at IS NULL").bind(id).first<BankRow>();
+    const db = c.env.DB;
+    const row = await db.prepare("SELECT * FROM bank_accounts WHERE id = ? AND archived_at IS NULL").bind(id).first<BankRow>();
     if (!row) throw notFound();
+    const businessId = row.business_id ?? (await getBusinessProfile(db)).id;
     const next = { ...bankAccountOut(row), ...body };
-    const statements = body.isDefault ? [c.env.DB.prepare("UPDATE bank_accounts SET is_default = 0 WHERE currency = ? AND is_default = 1").bind(row.currency)] : [];
+    const statements = body.isDefault ? [clearBankDefault(db, businessId, row.currency)] : [];
     statements.push(
-      c.env.DB.prepare(
-        `UPDATE bank_accounts SET label = ?, holder = ?, bank_name = ?, bank_address = ?, iban = ?, swift = ?, account_number = ?, routing_code = ?,
-                is_default = ?, enabled = ?, updated_at = ? WHERE id = ?`,
-      ).bind(next.label, next.holder, next.bankName, next.bankAddress, next.iban, next.swift, next.accountNumber, next.routingCode, next.isDefault ? 1 : 0, next.enabled ? 1 : 0, nowIso(), id),
-      auditStatement(c.env.DB, { actorId: actor.id, action: "billing.bank_account_updated", objectType: "bank_account", objectId: id, detail: { fields: Object.keys(body) } }),
+      db
+        .prepare(
+          `UPDATE bank_accounts SET business_id = ?, label = ?, holder = ?, bank_name = ?, bank_address = ?, iban = ?, swift = ?, account_number = ?, routing_code = ?,
+                  is_default = ?, enabled = ?, updated_at = ? WHERE id = ?`,
+        )
+        .bind(businessId, next.label, next.holder, next.bankName, next.bankAddress, next.iban, next.swift, next.accountNumber, next.routingCode, next.isDefault ? 1 : 0, next.enabled ? 1 : 0, nowIso(), id),
+      auditStatement(db, { actorId: actor.id, action: "billing.bank_account_updated", objectType: "bank_account", objectId: id, detail: { fields: Object.keys(body) } }),
     );
-    await c.env.DB.batch(statements);
+    await db.batch(statements);
     return c.json({ ok: true });
   })
   .delete("/bank-accounts/:id", BILLING_MANAGERS, async (c) => {

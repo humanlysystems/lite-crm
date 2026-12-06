@@ -5,6 +5,7 @@ import { DAY } from "../lib/time";
 import { type OwnerColumns, notFound, ownerJson } from "./common";
 import { canSee } from "./visibility";
 import { assertEnabledCurrency } from "./currencies";
+import { DEFAULT_PROFILE_ID_SQL } from "../invoices/billing-settings";
 import { MAX_MINOR } from "./money";
 import { type Guard, guardedAuditStatement } from "./versioned-write";
 
@@ -24,6 +25,8 @@ export interface DealRow extends OwnerColumns {
   stage_entered_at: string;
   amount: number;
   currency: string;
+  /** The business profile it invoices from. NULL only on rows from before migration 0021: the default. */
+  business_id: string | null;
   expected_close: string | null;
   next_step: string;
   source_lead_id: string | null;
@@ -87,6 +90,7 @@ export function dealJson(row: DealRow, related: string | null = null) {
     stageEnteredAt: row.stage_entered_at,
     amount: row.amount,
     currency: row.currency,
+    businessId: row.business_id,
     expectedClose: row.expected_close,
     nextStep: row.next_step,
     sourceLeadId: row.source_lead_id,
@@ -149,6 +153,8 @@ export interface NewDeal {
   stageId: string;
   amount: number;
   currency: string;
+  /** Omitted: the default business profile. */
+  businessId?: string | null;
   expectedClose: string | null;
   nextStep: string;
   sourceLeadId: string | null;
@@ -166,9 +172,9 @@ export function newDealStatements(db: D1Database, deal: NewDeal, actorId: string
   const statements = [
     db
       .prepare(
-        `INSERT INTO deals (id, name, company_id, primary_contact_id, owner_id, stage_id, stage_entered_at, amount, currency,
+        `INSERT INTO deals (id, name, company_id, primary_contact_id, owner_id, stage_id, stage_entered_at, amount, currency, business_id,
            expected_close, next_step, source_lead_id, source_json, created_at, updated_at, created_by, updated_by)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`,
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ${DEFAULT_PROFILE_ID_SQL}), ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`,
       )
       .bind(
         deal.id,
@@ -180,6 +186,7 @@ export function newDealStatements(db: D1Database, deal: NewDeal, actorId: string
         at,
         deal.amount,
         deal.currency,
+        deal.businessId ?? null,
         deal.expectedClose,
         deal.nextStep,
         deal.sourceLeadId,
@@ -264,3 +271,9 @@ export function pocProgress(poc: PocRow, today: string) {
 }
 
 export const todayUtc = (now = new Date()) => now.toISOString().slice(0, 10);
+
+/** A business profile a deal can pick: one that exists and isn't archived. */
+export async function assertLiveProfile(db: D1Database, id: string): Promise<void> {
+  const row = await db.prepare("SELECT 1 AS yes FROM business_profiles WHERE id = ? AND archived_at IS NULL").bind(id).first();
+  if (!row) throw new AppError(400, "unknown_business", "Pick a business profile that exists.");
+}

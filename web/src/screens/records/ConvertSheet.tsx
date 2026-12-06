@@ -3,6 +3,7 @@ import { CompanyPicker } from "../../components/CompanyPicker";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import { type Lead, announceLeadsChanged, leadName } from "../../lib/crm";
+import { newDealCurrency, useProfiles } from "../../lib/business-profiles";
 import { type Stage, loadStages, useCurrencies } from "../../lib/deals";
 import { errorMessage } from "../../lib/errors";
 import { parseMoney } from "../../lib/money";
@@ -30,6 +31,7 @@ type CompanyMode = "existing" | "new" | "none";
  */
 export function ConvertSheet({ open, lead, matchedContact, suggestedCompany, onClose }: ConvertSheetProps) {
   const currencies = useCurrencies();
+  const profiles = useProfiles();
   const [stages, setStages] = useState<Stage[]>([]);
   const [contactMode, setContactMode] = useState<ContactMode>("new");
   const [contact, setContact] = useState<Pick | null>(null);
@@ -63,8 +65,10 @@ export function ConvertSheet({ open, lead, matchedContact, suggestedCompany, onC
   }, [open, lead, matchedContact, suggestedCompany]);
 
   useEffect(() => {
-    if (currencies && !currency) setCurrency(currencies.default);
-  }, [currencies, currency]);
+    // The deal starts with the default business profile, so in its default currency.
+    const start = newDealCurrency(profiles, currencies);
+    if (start && !currency) setCurrency(start);
+  }, [currencies, profiles, currency]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();

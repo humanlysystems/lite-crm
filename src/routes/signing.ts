@@ -2,9 +2,8 @@ import { type Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { documentView } from "../documents/flow";
 import { DOCUMENT_CSS, MAX_SIGNATURE_IMAGE_LENGTH, paperBodyHtml } from "../documents/render";
-import { loadDocRouteSummary, signerJobTitles } from "../documents/repo";
+import { loadDocRouteSummary, profileForDocument, signerJobTitles } from "../documents/repo";
 import { codeDueOnOpen, decline, hasSession, requestCode, sign, type SignerContext, signerForToken, verifyCode } from "../documents/signer";
-import { getBusinessProfile } from "../invoices/billing-settings";
 import { dataUrl } from "../invoices/images";
 import { escapeHtml as e } from "../invoices/render";
 import { readFormCapped } from "../lib/body";
@@ -120,7 +119,7 @@ async function businessIcon(env: Env, iconKey: string | null): Promise<string | 
 async function signerFacts(env: Env, ctx: SignerContext): Promise<SignerFacts> {
   const [view, profile, sender, route, timeZone] = await Promise.all([
     documentView(env, ctx.doc),
-    getBusinessProfile(env.DB),
+    profileForDocument(env.DB, ctx.doc),
     ctx.doc.sender_id ? env.DB.prepare("SELECT name, email FROM users WHERE id = ?").bind(ctx.doc.sender_id).first<{ name: string; email: string }>() : null,
     loadDocRouteSummary(env.DB, ctx.doc.id),
     getTimeZone(env.DB),

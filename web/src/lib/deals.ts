@@ -25,6 +25,8 @@ export interface Deal {
   stageEnteredAt: string;
   amount: number;
   currency: string;
+  /** The business profile its invoices and documents come from (Settings › Business profiles). */
+  businessId: string;
   expectedClose: string | null;
   nextStep: string;
   sourceLeadId: string | null;

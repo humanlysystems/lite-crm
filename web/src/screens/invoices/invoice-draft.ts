@@ -15,6 +15,9 @@ export interface LineDraft {
 }
 
 export interface InvoiceDraft {
+  /** From and Currency (business-entities mock, frame 4): both can change while it's a draft. */
+  businessId: string;
+  currency: string;
   templateId: string;
   dueDate: string;
   billTo: BillTo;
@@ -30,6 +33,8 @@ export const newLineKey = () => nextLineKey++;
 
 export function draftFromInvoice(invoice: Invoice): InvoiceDraft {
   return {
+    businessId: invoice.businessId,
+    currency: invoice.currency,
     templateId: invoice.templateId,
     dueDate: invoice.dueDate,
     billTo: invoice.billTo,
@@ -53,13 +58,16 @@ export function parsedLines(draft: InvoiceDraft, currency: string) {
 }
 
 /** The PUT body for a draft, or the first thing a person has to fix. */
-export function draftRequestBody(draft: InvoiceDraft, invoice: Pick<Invoice, "version" | "currency">): { body: Record<string, unknown> } | { error: string } {
-  const parsed = parsedLines(draft, invoice.currency);
+export function draftRequestBody(draft: InvoiceDraft, invoice: Pick<Invoice, "version">): { body: Record<string, unknown> } | { error: string } {
+  // Prices keep the figures typed when the currency changes, read in the new currency.
+  const parsed = parsedLines(draft, draft.currency);
   const bad = parsed.findIndex((p) => p.quantityMilli === null || p.unitPriceMinor === null);
   if (bad >= 0) return { error: `Line ${bad + 1}: quantity and price must be numbers, like 2 or 1250.50.` };
   return {
     body: {
       version: invoice.version,
+      businessId: draft.businessId,
+      currency: draft.currency,
       templateId: draft.templateId,
       dueDate: draft.dueDate,
       // Half-filled tax ID rows are dropped rather than refused.

@@ -1,6 +1,6 @@
 import { notFound } from "../crm/common";
 import { scopeFilter } from "../crm/visibility";
-import { getBusinessProfile } from "../invoices/billing-settings";
+import { type BusinessProfile, getBusinessProfile, getBusinessProfileForDeal } from "../invoices/billing-settings";
 import { formatAmount } from "../invoices/render";
 import { getTimeZone } from "../settings-repo";
 import { type RouteRole, type RouteStatus, openRows } from "../routing/engine";
@@ -32,6 +32,8 @@ export interface DocumentRow {
   subject_id: string;
   title: string;
   type_label: string;
+  /** The business profile it was sent from (migration 0021); NULL while a draft, which follows its deal. */
+  business_id: string | null;
   status: DocumentStatus;
   body_markdown: string;
   route_draft: string;
@@ -235,9 +237,20 @@ export function todayLabel(timeZone: string, now = new Date()): string {
   return new Intl.DateTimeFormat("en-GB", { timeZone, day: "numeric", month: "long", year: "numeric" }).format(now);
 }
 
+/**
+ * The business profile a document is from. Once sent, the one frozen on it at Send, so a later change to its
+ * deal never puts another entity's seal or name on it. A draft follows its deal's, or the default for a document
+ * about a contact or lead.
+ */
+export function profileForDocument(db: D1Database, doc: Pick<DocumentRow, "subject_type" | "subject_id" | "status" | "business_id">): Promise<BusinessProfile> {
+  if (doc.status !== "draft" && doc.business_id) return getBusinessProfile(db, doc.business_id);
+  return doc.subject_type === "deal" ? getBusinessProfileForDeal(db, doc.subject_id) : getBusinessProfile(db);
+}
+
 /** Every merge value for one document: our business profile, the record, today, and the sender. */
 export async function mergeValuesFor(db: D1Database, facts: SubjectFacts, senderName: string): Promise<MergeValues> {
-  const [profile, timeZone] = await Promise.all([getBusinessProfile(db), getTimeZone(db)]);
+  // A deal's document speaks for the deal's business profile; one about a contact or lead, for the default.
+  const [profile, timeZone] = await Promise.all([getBusinessProfileForDeal(db, facts.info.dealId), getTimeZone(db)]);
   return {
     ...facts.values,
     "company.legal_name": profile.legalName || profile.tradingName,

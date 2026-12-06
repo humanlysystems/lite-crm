@@ -4,14 +4,14 @@ import { Link, navigate } from "../../lib/router";
 import type { Me, MeChange, Role } from "../../lib/types";
 import { ApiKeysPane } from "./ApiKeysPane";
 import { AuditPane } from "./AuditPane";
-import { type BusinessTab, BusinessPane } from "./BusinessPane";
+import { BusinessProfilesPane } from "./BusinessProfilesPane";
 import { CurrenciesPane } from "./CurrenciesPane";
 import { type DataTab, DataPane } from "./DataPane";
 import { DocumentTemplatesPane } from "./DocumentTemplatesPane";
 import { EmailIntakePane } from "./EmailIntakePane";
 import { RegionalTab, VisibilityTab } from "./GeneralPane";
 import { type InvoicesTab, InvoicesPane } from "./InvoicesPane";
-import { type PaymentTab, PaymentMethodsPane } from "./PaymentMethodsPane";
+import { PaymentMethodsPane } from "./PaymentMethodsPane";
 import { type PeopleTab, PeoplePane } from "./PeoplePane";
 import { type ProfileTab, ProfilePane } from "./ProfilePane";
 import { LegalTab, SessionLimitsTab, SigningInTab } from "./SecurityPane";
@@ -29,7 +29,7 @@ const ADMIN: Role[] = ["admin"];
 const WRITERS: Role[] = ["admin", "manager", "sales"];
 /** Business profile: Admins change it; Accounts open it for the tax and company IDs they manage. */
 const BUSINESS_READERS: Role[] = ["admin", "accounts"];
-/** Numbering, templates, tax rates, bank accounts and online payment: Admin and Accounts. */
+/** Templates, tax rates and online payment: Admin and Accounts. */
 const BILLING: Role[] = ["admin", "accounts"];
 /** Invoice approval and the seal rule, and document templates (they carry approval routes): Admin and Manager. */
 const APPROVAL_SETUP: Role[] = ["admin", "manager"];
@@ -38,6 +38,8 @@ interface BodyProps {
   me: Me;
   /** The open tab's slug ("" on a page with one tab). */
   tab: string;
+  /** On a page with pages under it (Business profiles): the rest of the URL, as ["<id>", "bank-accounts"]. */
+  sub: string[];
   onCompanySaved?: (name: string) => void;
   onMeChanged?: MeChange;
 }
@@ -53,6 +55,8 @@ interface TabDef {
 interface PageDef {
   slug: string;
   label: string;
+  /** One tab, with pages of its own below it (/settings/business/<id>/<tab>): the pane reads them from `sub`. */
+  nested?: boolean;
   /** Rail heading. null: Your profile, pinned at the foot of the rail. */
   group: NavGroup | null;
   tabs: TabDef[];
@@ -132,22 +136,20 @@ const PAGES: PageDef[] = [
   },
   { slug: "api-keys", label: "API keys", group: "Lead capture", tabs: [{ slug: "", label: "API keys", roles: ADMIN }], body: () => <ApiKeysPane /> },
   {
+    // One row per legal entity (business-entities mock); each opens its own page with its own tabs.
     slug: "business",
-    label: "Business profile",
+    label: "Business profiles",
     group: "Billing and documents",
-    tabs: [
-      { slug: "details", label: "Details", roles: BUSINESS_READERS },
-      { slug: "tax-ids", label: "Tax IDs", roles: BUSINESS_READERS },
-      { slug: "branding", label: "Branding", roles: BUSINESS_READERS },
-    ],
-    body: ({ me, tab }) => <BusinessPane me={me} tab={tab as BusinessTab} />,
+    nested: true,
+    tabs: [{ slug: "", label: "Business profiles", roles: BUSINESS_READERS }],
+    body: ({ me, sub }) => <BusinessProfilesPane me={me} sub={sub} />,
   },
   {
     slug: "invoices",
     label: "Invoices",
     group: "Billing and documents",
     tabs: [
-      { slug: "numbering", label: "Numbering", roles: BILLING },
+      // Numbering moved to each business profile's Invoice numbers tab.
       { slug: "templates", label: "Templates", roles: BILLING },
       { slug: "tax-rates", label: "Tax rates", roles: BILLING },
       { slug: "approval", label: "Approval", roles: APPROVAL_SETUP },
@@ -158,11 +160,9 @@ const PAGES: PageDef[] = [
     slug: "payment-methods",
     label: "Payment methods",
     group: "Billing and documents",
-    tabs: [
-      { slug: "bank-accounts", label: "Bank accounts", roles: BILLING },
-      { slug: "online", label: "Online", roles: BILLING },
-    ],
-    body: ({ tab }) => <PaymentMethodsPane tab={tab as PaymentTab} />,
+    // Bank accounts moved to each business profile; online payment stays here, for every profile.
+    tabs: [{ slug: "", label: "Payment methods", roles: BILLING }],
+    body: () => <PaymentMethodsPane />,
   },
   {
     slug: "documents",
@@ -206,7 +206,10 @@ const MOVED: Record<string, string> = {
   "/settings/audit": "/settings/security/audit",
   "/settings/tax": "/settings/invoices/tax-rates",
   "/settings/invoice-templates": "/settings/invoices/templates",
-  "/settings/numbering": "/settings/invoices/numbering",
+  "/settings/numbering": "/settings/business",
+  "/settings/invoices/numbering": "/settings/business",
+  "/settings/payment-methods/bank-accounts": "/settings/business",
+  "/settings/payment-methods/online": "/settings/payment-methods",
   "/settings/approval": "/settings/invoices/approval",
   "/settings/payment-details": "/settings/payment-methods",
 };
@@ -224,7 +227,7 @@ function openablePages(me: Me): OpenablePage[] {
   return PAGES.map((page) => ({ page, tabs: page.tabs.filter((t) => canOpenTab(me, t)) })).filter((p) => p.tabs.length > 0);
 }
 
-type Resolved = { kind: "show"; open: OpenablePage; tab: TabDef } | { kind: "redirect"; to: string };
+type Resolved = { kind: "show"; open: OpenablePage; tab: TabDef; sub: string[] } | { kind: "redirect"; to: string };
 
 /**
  * What a Settings URL shows for this person, or where it should send them: an old URL to its new tab, a page
@@ -244,9 +247,10 @@ export function resolveSettingsPath(rawPath: string, pages: OpenablePage[]): Res
 
   const [, , pageSlug = "", tabSlug = "", ...rest] = path.split("/");
   const open = pages.find((p) => p.page.slug === pageSlug);
+  if (open?.page.nested) return { kind: "show", open, tab: open.tabs[0]!, sub: [tabSlug, ...rest].filter(Boolean) };
   if (!open || rest.length > 0) return fallback;
   const tab = open.tabs.find((t) => t.slug === tabSlug);
-  if (tab) return { kind: "show", open, tab };
+  if (tab) return { kind: "show", open, tab, sub: [] };
   return { kind: "redirect", to: firstTabOf(open) };
 }
 
@@ -309,7 +313,7 @@ export function Settings({ me, path, onCompanySaved, onMeChanged }: { me: Me; pa
             {shown && pageInfo && (
               <SettingsPageContext.Provider value={pageInfo}>
                 <SaveTrackerContext.Provider value={tracker}>
-                  <Fragment key={shown.open.page.slug}>{shown.open.page.body({ me, tab: shown.tab.slug, onCompanySaved, onMeChanged })}</Fragment>
+                  <Fragment key={shown.open.page.slug}>{shown.open.page.body({ me, tab: shown.tab.slug, sub: shown.sub, onCompanySaved, onMeChanged })}</Fragment>
                 </SaveTrackerContext.Provider>
               </SettingsPageContext.Provider>
             )}

@@ -112,10 +112,10 @@ describe("seal", () => {
     expect((await send(env, cookie, edited)).body.error.code).toBe("seal_not_allowed");
     await grant(env, user.id, "can_apply_seal");
     // Remove any seal an earlier run uploaded, then check the missing-seal message.
-    await json(admin.env, admin.cookie, "DELETE", "/api/billing/profile/seal");
+    await json(admin.env, admin.cookie, "DELETE", "/api/billing/profiles/business-main/seal");
     expect((await send(env, cookie, edited)).body.error.code).toBe("no_seal");
     const upload = await app.request(
-      "/api/billing/profile/seal",
+      "/api/billing/profiles/business-main/seal",
       { method: "PUT", headers: { Origin: ORIGIN, "X-Requested-With": "lite-crm", Cookie: admin.cookie, "Content-Type": "image/png" }, body: png(300, 300) },
       admin.env,
     );
