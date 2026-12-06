@@ -159,11 +159,11 @@ function CostForm({ dealId, open, onClose, onSaved }: { dealId: string; open: bo
   return (
     <Sheet open={open} title="Add cost" onClose={onClose}>
       <form onSubmit={submit}>
-        <label className="dlg-field">
-          What was it for?
-          <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} placeholder="Cloud sandbox for the PoC" autoFocus />
-        </label>
-        <div className="field-row">
+        <div className="field-row sheet-rows">
+          <label className="dlg-field">
+            What was it for?
+            <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} placeholder="Cloud sandbox for the PoC" autoFocus />
+          </label>
           <label className="dlg-field">
             Category
             <select value={category} onChange={(e) => setCategory(e.target.value as CostCategory)}>
@@ -178,8 +178,6 @@ function CostForm({ dealId, open, onClose, onSaved }: { dealId: string; open: bo
             Date
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
           </label>
-        </div>
-        <div className="field-row">
           <label className="dlg-field">
             Amount
             <input className="num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />

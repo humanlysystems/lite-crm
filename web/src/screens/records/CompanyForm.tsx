@@ -41,15 +41,15 @@ export function CompanyForm({ open, company, onClose, onSaved }: CompanyFormProp
   return (
     <Sheet open={open} title={company ? "Edit company" : "New company"} onClose={onClose}>
       <form onSubmit={save}>
-        <label className="dlg-field">
-          Name
-          <input value={form.name} onChange={set("name")} maxLength={200} required autoFocus />
-        </label>
-        <label className="dlg-field">
-          Website domain
-          <input placeholder="acme.example" value={form.domain} onChange={set("domain")} maxLength={253} />
-        </label>
-        <div className="field-row">
+        <div className="field-row sheet-rows">
+          <label className="dlg-field">
+            Name
+            <input value={form.name} onChange={set("name")} maxLength={200} required autoFocus />
+          </label>
+          <label className="dlg-field">
+            Website domain
+            <input placeholder="acme.example" value={form.domain} onChange={set("domain")} maxLength={253} />
+          </label>
           <label className="dlg-field">
             Industry
             <input value={form.industry} onChange={set("industry")} maxLength={120} />
@@ -58,11 +58,11 @@ export function CompanyForm({ open, company, onClose, onSaved }: CompanyFormProp
             Size
             <input placeholder="e.g. 50–200" value={form.size} onChange={set("size")} maxLength={40} />
           </label>
+          <label className="dlg-field">
+            Country
+            <input value={form.country} onChange={set("country")} maxLength={80} />
+          </label>
         </div>
-        <label className="dlg-field">
-          Country
-          <input value={form.country} onChange={set("country")} maxLength={80} />
-        </label>
         {error && (
           <p className="err" role="alert">
             {error}

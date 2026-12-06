@@ -213,28 +213,30 @@ function TemplateSheet({
     <Sheet open={editing !== null} title={editing?.id ? "Edit template" : "New template"} sub="A sent invoice keeps the look it was sent with." onClose={onClose}>
       {draft && (
         <form onSubmit={submit}>
-          <label className="dlg-field">
-            Name
-            <input value={draft.name} required maxLength={80} onChange={(e) => set({ name: e.target.value })} />
-          </label>
-          <label className="dlg-field">
-            Title printed at the top
-            <input value={draft.title} required maxLength={60} onChange={(e) => set({ title: e.target.value })} />
-          </label>
-          <div className="dlg-field">
-            <label htmlFor="template-layout">Layout</label>
-            <select id="template-layout" value={draft.layout} onChange={(e) => set({ layout: e.target.value as Draft["layout"] })}>
-              {TEMPLATE_LAYOUTS.map((l) => (
-                <option key={l.layout} value={l.layout}>
-                  {l.label}
-                </option>
-              ))}
-            </select>
+          <div className="field-row sheet-rows">
+            <label className="dlg-field">
+              Name
+              <input value={draft.name} required maxLength={80} onChange={(e) => set({ name: e.target.value })} />
+            </label>
+            <label className="dlg-field">
+              Title printed at the top
+              <input value={draft.title} required maxLength={60} onChange={(e) => set({ title: e.target.value })} />
+            </label>
+            <div className="dlg-field">
+              <label htmlFor="template-layout">Layout</label>
+              <select id="template-layout" value={draft.layout} onChange={(e) => set({ layout: e.target.value as Draft["layout"] })}>
+                {TEMPLATE_LAYOUTS.map((l) => (
+                  <option key={l.layout} value={l.layout}>
+                    {l.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <label className="dlg-field">
+              Accent colour
+              <input type="color" value={draft.options.accent} onChange={(e) => setOption({ accent: e.target.value })} style={{ width: 64, padding: 2 }} />
+            </label>
           </div>
-          <label className="dlg-field">
-            Accent colour
-            <input type="color" value={draft.options.accent} onChange={(e) => setOption({ accent: e.target.value })} style={{ width: 64, padding: 2 }} />
-          </label>
           {SWITCHES.map((s) => (
             <label key={s.key} className="check-row">
               <input type="checkbox" checked={draft.options[s.key]} onChange={(e) => setOption({ [s.key]: e.target.checked })} />

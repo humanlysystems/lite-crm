@@ -307,14 +307,16 @@ function SiteSheet({
   return (
     <Sheet open={site !== null} title={site === "new" ? "Add website" : "Edit website"} onClose={onClose}>
       <form onSubmit={submit}>
-        <label className="dlg-field">
-          Name
-          <input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} placeholder="acme.example" autoFocus />
-        </label>
-        <label className="dlg-field">
-          Addresses forms are sent from
-          <textarea rows={3} value={origins} onChange={(e) => setOrigins(e.target.value)} placeholder={"https://acme.example\nhttps://www.acme.example"} />
-        </label>
+        <div className="field-row sheet-rows">
+          <label className="dlg-field">
+            Name
+            <input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} placeholder="acme.example" autoFocus />
+          </label>
+          <label className="dlg-field">
+            Addresses forms are sent from
+            <textarea rows={3} value={origins} onChange={(e) => setOrigins(e.target.value)} placeholder={"https://acme.example\nhttps://www.acme.example"} />
+          </label>
+        </div>
         <label className="dlg-field" style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <input type="checkbox" className="switch" checked={turnstile} onChange={(e) => setTurnstile(e.target.checked)} />
           Bot check (Cloudflare Turnstile)

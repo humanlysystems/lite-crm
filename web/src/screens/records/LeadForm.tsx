@@ -50,7 +50,7 @@ export function LeadForm({ open, lead, onClose, onSaved }: LeadFormProps) {
   return (
     <Sheet open={open} title={lead ? "Edit lead" : "New lead"} onClose={onClose}>
       <form onSubmit={save}>
-        <div className="field-row">
+        <div className="field-row sheet-rows">
           <label className="dlg-field">
             Name
             <input value={form.name} onChange={set("name")} maxLength={200} autoFocus />
@@ -59,8 +59,6 @@ export function LeadForm({ open, lead, onClose, onSaved }: LeadFormProps) {
             Email
             <input type="email" value={form.email} onChange={set("email")} maxLength={254} />
           </label>
-        </div>
-        <div className="field-row">
           <label className="dlg-field">
             Company
             <input value={form.companyName} onChange={set("companyName")} maxLength={200} />
@@ -69,15 +67,15 @@ export function LeadForm({ open, lead, onClose, onSaved }: LeadFormProps) {
             Job title
             <input value={form.title} onChange={set("title")} maxLength={120} />
           </label>
+          <label className="dlg-field">
+            Phone
+            <input type="tel" value={form.phone} onChange={set("phone")} maxLength={40} />
+          </label>
+          <label className="dlg-field">
+            Message
+            <textarea value={form.message} onChange={set("message")} maxLength={5000} />
+          </label>
         </div>
-        <label className="dlg-field">
-          Phone
-          <input type="tel" value={form.phone} onChange={set("phone")} maxLength={40} />
-        </label>
-        <label className="dlg-field">
-          Message
-          <textarea value={form.message} onChange={set("message")} maxLength={5000} />
-        </label>
         {error && (
           <p className="err" role="alert">
             {error}

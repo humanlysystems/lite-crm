@@ -126,11 +126,11 @@ export function ConvertSheet({ open, lead, matchedContact, suggestedCompany, onC
         </label>
         {withDeal && (
           <>
-            <label className="dlg-field">
-              Deal name
-              <input value={dealName} onChange={(e) => setDealName(e.target.value)} maxLength={200} />
-            </label>
-            <div className="field-row">
+            <div className="field-row sheet-rows">
+              <label className="dlg-field">
+                Deal name
+                <input value={dealName} onChange={(e) => setDealName(e.target.value)} maxLength={200} />
+              </label>
               <label className="dlg-field">
                 Amount
                 <input className="num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" />
@@ -145,17 +145,17 @@ export function ConvertSheet({ open, lead, matchedContact, suggestedCompany, onC
                   ))}
                 </select>
               </label>
+              <label className="dlg-field">
+                Stage
+                <select value={stageId} onChange={(e) => setStageId(e.target.value)}>
+                  {stages.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
-            <label className="dlg-field">
-              Stage
-              <select value={stageId} onChange={(e) => setStageId(e.target.value)}>
-                {stages.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </label>
           </>
         )}
         {error && (

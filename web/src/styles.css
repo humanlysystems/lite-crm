@@ -719,6 +719,13 @@ dialog.sheet.wide { width: min(900px, calc(100% - 32px)); }
 /* The mock's .field-row inside a sheet (M:405-408, 1905-1909): label left, field right. */
 .field-row.sheet-rows { grid-template-columns: 180px 1fr; gap: 10px 16px; align-items: center; margin: 14px 0; }
 .field-row.sheet-rows label { color: var(--ink-2); }
+/* A form written as stacked labels (<label class="dlg-field">Text<input></label>) takes the same rows: the label
+   steps aside, so its text sits in the left column and its field in the right, still one clickable label. */
+.field-row.sheet-rows > .dlg-field { display: contents; }
+/* A picker row (Company, Primary contact) is a div, not a label: its text takes the label colour too. */
+.field-row.sheet-rows > div.dlg-field { color: var(--ink-2); }
+.field-row.sheet-rows > div.dlg-field > * { color: var(--ink); }
+.field-row.sheet-rows textarea { min-height: 64px; min-width: 0; border: 1px solid var(--line-strong); border-radius: 6px; padding: 6px 10px; background: var(--surface); font: inherit; resize: vertical; }
 /* The select takes the same control style as the inputs and stretches across its column, as the mock's grid select (A:1905-1909). */
 .field-row.sheet-rows input, .field-row.sheet-rows select { height: 32px; min-width: 0; border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 10px; background: var(--surface); }
 /* Label-and-field rows inside a list (settings-regroup mock: General › Regional). */

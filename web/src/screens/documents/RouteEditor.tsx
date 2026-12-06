@@ -191,39 +191,41 @@ function PersonSheet({ initial, people, onClose, onSave, onRemove }: PersonSheet
           if (ready) onSave({ ...row, email: row.email.trim(), name: row.name.trim() });
         }}
       >
-        <label className="dlg-field">
-          Role
-          <select value={row.role} onChange={(e) => setRow({ ...row, role: e.target.value as RouteRole, ...(e.target.value === "approve" ? { userId: null, email: "", name: "" } : {}) })}>
-            {(Object.keys(ROUTE_ROLE_WORD) as RouteRole[]).map((role) => (
-              <option key={role} value={role}>
-                {ROUTE_ROLE_WORD[role]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="dlg-field">
-          Person
-          <select value={row.userId ?? ""} onChange={(e) => pick(e.target.value)}>
-            <option value="">{row.role === "approve" ? "Any approver" : "Someone outside"}</option>
-            {choices.map((p) => (
-              <option key={p.id} value={p.id}>
-                {personLabel(p)}
-              </option>
-            ))}
-          </select>
-        </label>
-        {outside && (
-          <>
-            <label className="dlg-field">
-              Name
-              <input value={row.name} maxLength={120} autoComplete="off" onChange={(e) => setRow({ ...row, name: e.target.value })} />
-            </label>
-            <label className="dlg-field">
-              Email
-              <input type="email" value={row.email} maxLength={254} autoComplete="off" onChange={(e) => setRow({ ...row, email: e.target.value })} />
-            </label>
-          </>
-        )}
+        <div className="field-row sheet-rows">
+          <label className="dlg-field">
+            Role
+            <select value={row.role} onChange={(e) => setRow({ ...row, role: e.target.value as RouteRole, ...(e.target.value === "approve" ? { userId: null, email: "", name: "" } : {}) })}>
+              {(Object.keys(ROUTE_ROLE_WORD) as RouteRole[]).map((role) => (
+                <option key={role} value={role}>
+                  {ROUTE_ROLE_WORD[role]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="dlg-field">
+            Person
+            <select value={row.userId ?? ""} onChange={(e) => pick(e.target.value)}>
+              <option value="">{row.role === "approve" ? "Any approver" : "Someone outside"}</option>
+              {choices.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {personLabel(p)}
+                </option>
+              ))}
+            </select>
+          </label>
+          {outside && (
+            <>
+              <label className="dlg-field">
+                Name
+                <input value={row.name} maxLength={120} autoComplete="off" onChange={(e) => setRow({ ...row, name: e.target.value })} />
+              </label>
+              <label className="dlg-field">
+                Email
+                <input type="email" value={row.email} maxLength={254} autoComplete="off" onChange={(e) => setRow({ ...row, email: e.target.value })} />
+              </label>
+            </>
+          )}
+        </div>
         <div className="dlg-actions">
           {onRemove && (
             <button className="btn quiet" type="button" style={{ marginRight: "auto", color: "var(--bad)" }} onClick={onRemove}>
