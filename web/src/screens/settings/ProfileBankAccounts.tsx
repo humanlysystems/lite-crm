@@ -30,10 +30,10 @@ function splitAccountNumber(number: string): { iban: string; accountNumber: stri
   return IBAN.test(compact) ? { iban: number.trim(), accountNumber: "" } : { iban: "", accountNumber: number.trim() };
 }
 
-/** "Emirates NBD, operating": the bank, then our own name for the account (mock frame 2b). */
+/** "First Example Bank, operating": the bank, then our own name for the account (mock frame 2b). */
 const accountTitle = (b: BankAccount) => (b.bankName && b.bankName !== b.label ? `${b.bankName}, ${b.label}` : b.label);
 
-/** "AE07 0331 2345 6789 0123 456, EBILAEAD", as the mock's second line. */
+/** "000123456789, FEXBUS33": the account number or IBAN, then SWIFT. */
 function accountLine(b: BankAccount): string {
   const line = [b.iban || b.accountNumber, b.swift].filter(Boolean).join(", ") || "No account details yet";
   return b.enabled ? line : `${line}. Off: not offered on invoices`;

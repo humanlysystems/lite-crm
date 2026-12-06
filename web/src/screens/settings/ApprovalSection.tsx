@@ -13,7 +13,7 @@ export interface Approver {
   role: string;
 }
 
-/** "Nadia Saleh (Accounts)", as the mock (M:1894). Admins read as their name alone, like its "Sriram". */
+/** "Jordan Lee (Accounts)", as the mock (M:1894). Admins read as their name alone, like its "Sriram". */
 const withRole = (a: Approver) => (a.role && a.role !== "Admin" ? `${a.name} (${a.role})` : a.name);
 
 const MODE_OPTIONS: { mode: ApprovalRule["mode"]; label: string }[] = [
@@ -28,13 +28,13 @@ const SEAL_OPTIONS: { mode: SealMode; label: string }[] = [
 ];
 const MAX_STEPS = 5;
 
-/** "AED 50,000, USD 15,000", or what an empty list means. */
+/** "USD 50,000", or what an empty list means. */
 function thresholdSummary(thresholds: Record<string, number>): string {
   const entries = Object.entries(thresholds);
   return entries.length ? entries.map(([code, minor]) => formatMoney(minor, code)).join(", ") : "None set: no invoice needs approval yet";
 }
 
-/** "Nadia Saleh (Accounts), Sriram. Any one of them can approve." or the steps in order. */
+/** "Jordan Lee (Accounts), Sam Rivera. Any one of them can approve." or the steps in order. */
 function approverSummary(rule: ApprovalRule, approvers: Approver[]): string {
   const name = (id: string) => {
     const approver = approvers.find((a) => a.id === id);
@@ -68,7 +68,7 @@ export function ApprovalSection({
 }) {
   const [sheet, setSheet] = useState<"amount" | "approvers" | null>(null);
   const saveRule = (patch: Partial<ApprovalRule>) => run(() => api("PUT", "/api/billing/approval", { ...rule, ...patch }));
-  // The paper prints the approver's role after the name (render.ts approvalBlock): "Approved by Nadia Saleh, Accounts".
+  // The paper prints the approver's role after the name (render.ts approvalBlock): "Approved by Jordan Lee, Accounts".
   const printSample = approvers[0] ? `"Approved by ${[approvers[0].name, approvers[0].role].filter(Boolean).join(", ")}"` : "Approved by, with the approver's name";
 
   return (

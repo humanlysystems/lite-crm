@@ -182,7 +182,7 @@ function RateSheet({
               maxLength={60}
               required
               autoFocus
-              placeholder="VAT, or GST 18%"
+              placeholder="Sales tax 8%"
               onChange={(e) => setForm({ ...form, name: e.target.value })}
             />
           </label>

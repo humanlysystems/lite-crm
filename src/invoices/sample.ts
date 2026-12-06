@@ -32,9 +32,9 @@ function sampleSealDataUrl(accent: string, sellerName: string): string {
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
-const VAT = (amountMinor: number) => [{ name: "VAT", rateBp: 500, amountMinor }];
+const SALES_TAX = (amountMinor: number) => [{ name: "Sales tax", rateBp: 800, amountMinor }];
 
-/** The mock's sample: the default profile bills Meridian Insurance three lines with 5% VAT, sent and approved. */
+/** The mock's sample: the default profile bills Meridian Insurance three lines with 8% sales tax, sent and approved. */
 export function sampleInvoiceView(template: Pick<TemplateRecord, "layout" | "title" | "options">, issuer: SampleIssuer): InvoiceView {
   return {
     kind: "invoice",
@@ -46,18 +46,18 @@ export function sampleInvoiceView(template: Pick<TemplateRecord, "layout" | "tit
     seller: issuer.seller,
     billTo: {
       name: "Meridian Insurance",
-      contactName: "Layla Haddad",
+      contactName: "Sam Rivera",
       address: "Level 9, 200 Harbour Street",
       taxIds: [{ label: "Tax ID", value: "98 765 432 100" }],
     },
     lines: [
-      { description: "Compliance automation, milestone 1\nDesign and set-up", quantityMilli: 1000, unitPriceMinor: 2_000_000, taxes: VAT(100_000), subtotalMinor: 2_000_000, taxLabel: "VAT 5%" },
-      { description: "Platform licence\n12 months, 50 seats", quantityMilli: 1000, unitPriceMinor: 480_000, taxes: VAT(24_000), subtotalMinor: 480_000, taxLabel: "VAT 5%" },
-      { description: "Onboarding workshop\n2 days on site", quantityMilli: 2000, unitPriceMinor: 60_000, taxes: VAT(6_000), subtotalMinor: 120_000, taxLabel: "VAT 5%" },
+      { description: "Compliance automation, milestone 1\nDesign and set-up", quantityMilli: 1000, unitPriceMinor: 2_000_000, taxes: SALES_TAX(160_000), subtotalMinor: 2_000_000, taxLabel: "Sales tax 8%" },
+      { description: "Platform licence\n12 months, 50 seats", quantityMilli: 1000, unitPriceMinor: 480_000, taxes: SALES_TAX(38_400), subtotalMinor: 480_000, taxLabel: "Sales tax 8%" },
+      { description: "Onboarding workshop\n2 days on site", quantityMilli: 2000, unitPriceMinor: 60_000, taxes: SALES_TAX(9_600), subtotalMinor: 120_000, taxLabel: "Sales tax 8%" },
     ],
     subtotalMinor: 2_600_000,
-    taxes: VAT(130_000),
-    totalMinor: 2_730_000,
+    taxes: SALES_TAX(208_000),
+    totalMinor: 2_808_000,
     notes: "",
     paymentMethods: {
       bankAccounts: issuer.bankAccounts,
@@ -66,7 +66,7 @@ export function sampleInvoiceView(template: Pick<TemplateRecord, "layout" | "tit
     template: { layout: template.layout, title: template.title, options: template.options },
     creditsNumber: null,
     paidAt: null,
-    approvedBy: { name: "Nadia Saleh", at: "2026-12-05", role: "Accounts" },
+    approvedBy: { name: "Jordan Lee", at: "2026-12-05", role: "Accounts" },
     seal: sampleSealDataUrl(template.options.accent, issuer.seller.name),
     sealPending: false,
     approvalNeeded: false,

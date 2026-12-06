@@ -531,7 +531,7 @@ export const billingRoutes = new Hono<AppEnv>()
       email: string;
       role: Role;
     }>();
-    // The main role, as the paper prints it beside "Approved by" and the mock's "Nadia Saleh (Accounts)".
+    // The main role, as the paper prints it beside "Approved by" and the mock's "Jordan Lee (Accounts)".
     return c.json({ approvers: results.map((u) => ({ id: u.id, name: u.name || u.email, role: ROLE_LABEL[u.role] })) });
   })
   .get("/seal", async (c) => {

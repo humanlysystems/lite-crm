@@ -75,7 +75,7 @@ async function namesOfWaitingUsers(db: D1Database, rows: readonly OpenStepRow[])
   return new Map(results.map((u) => [u.id, u.name || u.email]));
 }
 
-/** Names of the people a step waits for: "Nadia Saleh", or "any approver" for an open row. */
+/** Names of the people a step waits for: "Jordan Lee", or "any approver" for an open row. */
 function waitingForNames(rows: readonly OpenStepRow[], names: ReadonlyMap<string, string>): string {
   if (rows.some((r) => r.user_id === null && !r.name)) return "any approver";
   const ids = [...new Set(rows.map((r) => r.user_id).filter((id): id is string => id !== null))];
@@ -85,7 +85,7 @@ function waitingForNames(rows: readonly OpenStepRow[], names: ReadonlyMap<string
 
 /**
  * The Step column: for me, "Accounts approval, step 1 of 2" (my role names the step, as in the mock's "Accounts
- * approval"); for the team, "Waiting for Nadia Saleh".
+ * approval"); for the team, "Waiting for Jordan Lee".
  */
 function stepLabel(approver: Approver, open: readonly OpenStepRow[], lastStep: number, mine: boolean, names: ReadonlyMap<string, string>): string {
   if (!mine) return `Waiting for ${waitingForNames(open, names)}`;

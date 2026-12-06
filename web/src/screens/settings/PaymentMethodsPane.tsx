@@ -170,7 +170,7 @@ function OnlineMethodSheet({
             </option>
           </select>
           <label htmlFor="om-name">Name on invoice</label>
-          <input id="om-name" value={name} maxLength={80} required autoFocus placeholder="Razorpay payment link" onChange={(e) => setName(e.target.value)} />
+          <input id="om-name" value={name} maxLength={80} required autoFocus placeholder="Stripe payment link" onChange={(e) => setName(e.target.value)} />
           <label htmlFor="om-url">Link</label>
           <input id="om-url" type="url" value={url} maxLength={500} required placeholder="https://" onChange={(e) => setUrl(e.target.value)} />
         </div>

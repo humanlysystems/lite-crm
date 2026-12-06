@@ -14,7 +14,7 @@ export function minorDigits(currency: string): number {
 }
 
 /**
- * "AED 780,000" / "USD 1,250.50". The code goes first, as in the mock, because a symbol alone ($) is ambiguous
+ * "USD 780,000" / "USD 1,250.50". The code goes first, as in the mock, because a symbol alone ($) is ambiguous
  * across the currencies a team may enable. Whole amounts drop the decimals to keep the board quiet.
  */
 export function formatMoney(minor: number, currency: string): string {
@@ -44,7 +44,7 @@ export function parseMoney(text: string, currency: string): number | null {
   return Number(whole) * 10 ** digits + Number(fraction.padEnd(digits, "0") || "0");
 }
 
-/** Adds amounts per currency: { USD: 1250000, AED: 780000 }. */
+/** Adds amounts per currency: { USD: 1250000, EUR: 780000 }. */
 export function totalsByCurrency(items: { amount: number; currency: string }[]): Record<string, number> {
   const totals: Record<string, number> = {};
   for (const item of items) totals[item.currency] = (totals[item.currency] ?? 0) + item.amount;
