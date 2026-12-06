@@ -28,7 +28,10 @@
     "SECURITY_EMAIL": "security@example.com",
     // Public Turnstile site key. This default is Cloudflare's invisible always-pass test key, for local use.
     // Production: set your own invisible widget's site key here (it is public) and its secret with `wrangler secret put TURNSTILE_SECRET`.
-    "TURNSTILE_SITE_KEY": "1x00000000000000000000BB"
+    "TURNSTILE_SITE_KEY": "1x00000000000000000000BB",
+    // Deploy to Cloudflare button only: who the first Admin is. The button's form fills it in; the deploy adds that
+    // Admin and leaves this var out of the deployed Worker. The terminal deploy asks instead and ignores it.
+    "FIRST_ADMIN_EMAIL": ""
   },
   "d1_databases": [
     {
