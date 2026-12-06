@@ -221,7 +221,7 @@ export const settingsRoutes = new Hono<AppEnv>()
       throw new AppError(409, "currency_in_use", `Open deals still use ${stranded.join(", ")}. Change their currency or close them first.`);
     }
     const actor = c.get("user");
-    const value = { enabled: body.enabled, default: body.default };
+    const value = { enabled: [...new Set(body.enabled)].sort(), default: body.default };
     await c.env.DB.batch([
       putSettingStatement(c.env.DB, CURRENCIES_KEY, JSON.stringify(value), actor.id),
       auditStatement(c.env.DB, { actorId: actor.id, action: "settings.updated", objectType: "setting", objectId: CURRENCIES_KEY, detail: value }),

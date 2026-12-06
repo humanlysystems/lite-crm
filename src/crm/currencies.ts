@@ -15,7 +15,9 @@ export async function getCurrencies(db: D1Database): Promise<CurrencySettings> {
   const raw = await getSetting(db, CURRENCIES_KEY);
   if (!raw) return FIRST_RUN;
   const parsed = JSON.parse(raw) as CurrencySettings;
-  return parsed.enabled?.length ? parsed : FIRST_RUN;
+  // A to Z by code wherever a list of currencies shows (settings, deal forms, view pickers); older rows were stored
+  // in the order they were turned on.
+  return parsed.enabled?.length ? { ...parsed, enabled: [...parsed.enabled].sort() } : FIRST_RUN;
 }
 
 export async function assertEnabledCurrency(db: D1Database, code: string): Promise<void> {

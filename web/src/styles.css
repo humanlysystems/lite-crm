@@ -397,8 +397,6 @@ dl.cycle dd { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 .defpick { display: flex; gap: 6px; align-items: center; cursor: pointer; }
 .defpick input { margin: 0; accent-color: var(--accent); }
 .code { width: 36px; font-weight: 600; font-variant-numeric: tabular-nums; }
-/* The mock's later signer .code rule (M:448) also lands on its currency codes: they keep its 14px below. */
-.list .code { margin-bottom: 14px; }
 .switch { appearance: none; width: 38px; height: 22px; border-radius: 22px; background: var(--line-strong); position: relative; transition: background 200ms; flex: none; margin: 0; }
 .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25); transition: transform 260ms var(--spring); }
 .switch:checked { background: var(--ok); }
@@ -737,7 +735,8 @@ dialog.sheet.wide { width: min(900px, calc(100% - 32px)); }
 @media (max-width: 760px) {
   /* Stacked, each label and field keep the desktop's 10px row gap (A:356, 511 only narrow the columns). */
   .pane .field-row, .field-row.sheet-rows { grid-template-columns: 1fr; }
-  /* .pane .list .field keeps its 200px label column on a phone: the mock's later .field rule (R:574-577) is not narrowed. */
+  /* A 200px label column leaves the field too little room on a phone: the label stacks above it, as every other field row. */
+  .pane .list .field { grid-template-columns: 1fr; gap: 6px; }
   .pane .hide-m { display: none; }
   .logo-box { width: 140px; }
 }

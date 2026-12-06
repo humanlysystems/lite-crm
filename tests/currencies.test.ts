@@ -26,6 +26,15 @@ describe("currency settings", () => {
     expect((await json(env, cookie, "GET", "/api/me")).body).toMatchObject({ viewCurrency: "AED", ownViewCurrency: null });
   });
 
+  it("lists enabled currencies A to Z by code, including ones saved in another order", async () => {
+    const { env, cookie } = await sessionAs("admin");
+    const saved = await json<{ enabled: string[] }>(env, cookie, "PUT", "/api/settings/currencies", { enabled: ["USD", "SAR", "AED", "EUR"], default: "USD" });
+    expect(saved.body.enabled).toEqual(["AED", "EUR", "SAR", "USD"]);
+    // A row stored before sorting came in keeps its order on disk; reads still come back sorted.
+    await env.DB.prepare("UPDATE settings SET value = ? WHERE key = 'currencies'").bind(JSON.stringify({ enabled: ["USD", "INR", "AED"], default: "USD" })).run();
+    expect((await json<{ enabled: string[] }>(env, cookie, "GET", "/api/settings/currencies")).body.enabled).toEqual(["AED", "INR", "USD"]);
+  });
+
   it("refuses an unknown code, a default that's off, and non-Admins", async () => {
     const { env, cookie } = await sessionAs("admin");
     expect((await json(env, cookie, "PUT", "/api/settings/currencies", { enabled: ["ZZZ"], default: "ZZZ" })).status).toBe(400);
