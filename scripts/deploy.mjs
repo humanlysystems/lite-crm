@@ -20,6 +20,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ask, askSecret, askUntil, canAsk, choose, closeQuestions, confirm } from "./deploy/ask.mjs";
+import { accountChoice } from "./deploy/account-choice.mjs";
 import { listZones, turnstileWidget, whoami, workersSubdomain } from "./deploy/cloudflare.mjs";
 import { hardenDomains } from "./deploy/harden.mjs";
 import { r2DevUrlIsEnabled } from "./deploy/hardening-rules.mjs";
@@ -121,13 +122,10 @@ function signIn() {
 }
 
 /** The account to deploy into. Exported to every later wrangler call so none of them asks again. */
-async function pickAccount(identity) {
-  let accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
-  if (!accountId) {
-    if (identity.accounts.length === 0) throw new Error("This Cloudflare login has no accounts.");
-    if (identity.accounts.length === 1 || !canAsk()) accountId = identity.accounts[0].id;
-    else accountId = identity.accounts[await choose("Which Cloudflare account?", identity.accounts.map((a) => a.name))].id;
-  }
+async function pickAccount(identity, unattended) {
+  // --yes means nobody confirms, so nobody picks either: an ambiguous account stops the deploy.
+  const choice = accountChoice(identity.accounts, process.env.CLOUDFLARE_ACCOUNT_ID, canAsk() && !unattended);
+  const accountId = "id" in choice ? choice.id : identity.accounts[await choose("Which Cloudflare account?", identity.accounts.map((a) => a.name))].id;
   process.env.CLOUDFLARE_ACCOUNT_ID = accountId;
   const name = identity.accounts.find((a) => a.id === accountId)?.name;
   ok(`Account: ${name ?? accountId}.`);
@@ -604,7 +602,7 @@ async function main() {
   }
   if (options.target === "production") committedOnly();
 
-  const accountId = await pickAccount(signIn());
+  const accountId = await pickAccount(signIn(), options.yes);
   const { settings, turnstileSecret, adminEmail } = await settingsFor(options.target, accountId, options.reconfigure);
   const names = resourceNames(options.target);
 
