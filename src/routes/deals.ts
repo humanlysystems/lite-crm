@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { dealAttention, usualStageDays } from "../crm/deal-attention";
 import { z } from "zod";
 import { auditStatement } from "../audit";
 import { requireUser } from "../auth/require-user";
@@ -342,8 +343,12 @@ export const dealRoutes = new Hono<AppEnv>()
           ORDER BY d.stage_entered_at LIMIT 1000`,
       ).bind(...(mine ? [c.get("user").id, c.get("user").id] : []), ...scope.binds),
     ]);
-    const related = await relatedScope(c);
-    return c.json({ stages: stages!.results, deals: (deals!.results as unknown as DealRow[]).map((row) => dealJson(row, related)) });
+    const [related, usual] = await Promise.all([relatedScope(c), usualStageDays(c.env.DB)]);
+    const now = Date.now();
+    return c.json({
+      stages: stages!.results,
+      deals: (deals!.results as unknown as DealRow[]).map((row) => ({ ...dealJson(row, related), attention: dealAttention(row, usual, now) })),
+    });
   })
 
   // For the sidebar badge: open deals the person can see.
