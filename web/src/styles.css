@@ -433,6 +433,13 @@ dl.cycle dd { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 .cost .remove, .people .remove { height: 22px; padding: 0 6px; font-size: .75rem; opacity: 0; }
 .cost:hover .remove, .people li:hover .remove, .cost .remove:focus-visible, .people .remove:focus-visible { opacity: 1; }
 @media (hover: none) { .cost .remove, .people .remove { opacity: 1; } }
+/* Deal team: Remove sits at the row's end, where People has its role select. */
+.people.team .remove { margin-left: auto; }
+/* Owner and team as overlapping avatars (pipeline cards); past three, "+N". */
+.avatars { display: inline-flex; align-items: center; }
+.avatars .avatar { box-shadow: 0 0 0 2px var(--surface); }
+.avatars .avatar + .avatar { margin-left: -6px; }
+.avatars .more-n { margin-left: 4px; font-size: .72rem; color: var(--ink-2); }
 .cost .amount-and-remove { display: flex; flex-direction: row; align-items: center; gap: 6px; }
 /* A writer changes the role with a select drawn as the mock's role pill. */
 .people select.role { appearance: none; -webkit-appearance: none; background: transparent; height: auto; line-height: inherit; cursor: pointer; }

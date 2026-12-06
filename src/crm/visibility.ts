@@ -40,6 +40,54 @@ export function scopeFilter(scope: string | null, column: string): { sql: string
   return scope ? { sql: ` AND ${column} = ?`, binds: [scope] } : { sql: "", binds: [] };
 }
 
+/**
+ * SQL that is true when the person bound to its `?` placeholders may see a row of each record table (by table
+ * alias). Deals add their team (deal_team) to the owner; a company or contact is also seen by whoever works a deal
+ * it's on (its owner or team), so the people on a deal can open its company and contacts. Leads have owners only.
+ * VISIBLE_BIND_COUNT says how many times each needs the person bound.
+ */
+const WORKS_DEAL = (deal: string) => `(${deal}.owner_id = ? OR EXISTS (SELECT 1 FROM deal_team vt WHERE vt.deal_id = ${deal}.id AND vt.user_id = ?))`;
+const VISIBLE_SQL: Record<RecordTable, (alias: string) => string> = {
+  leads: (a) => `${a}.owner_id = ?`,
+  deals: (a) => WORKS_DEAL(a),
+  companies: (a) => `(${a}.owner_id = ? OR EXISTS (SELECT 1 FROM deals vd WHERE vd.company_id = ${a}.id AND ${WORKS_DEAL("vd")}))`,
+  contacts: (a) =>
+    `(${a}.owner_id = ? OR EXISTS (SELECT 1 FROM deal_contacts vc JOIN deals vd ON vd.id = vc.deal_id WHERE vc.contact_id = ${a}.id AND ${WORKS_DEAL("vd")})` +
+    ` OR EXISTS (SELECT 1 FROM deals vd WHERE vd.primary_contact_id = ${a}.id AND ${WORKS_DEAL("vd")}))`,
+};
+const VISIBLE_BIND_COUNT: Record<RecordTable, number> = { leads: 1, deals: 2, companies: 3, contacts: 5 };
+
+/** " AND <the row is visible>" for one record table and alias, plus its binds; nothing when `scope` is null. */
+export function visibleFilter(scope: string | null, table: RecordTable, alias: string): { sql: string; binds: string[] } {
+  if (!scope) return { sql: "", binds: [] };
+  return { sql: ` AND ${VISIBLE_SQL[table](alias)}`, binds: Array<string>(VISIBLE_BIND_COUNT[table]).fill(scope) };
+}
+
+/**
+ * The same visibility test with every placeholder written as `param` (such as "?2"), for queries that number
+ * their binds. Bind the person once, at that number.
+ */
+export function visibleSqlWithParam(table: RecordTable, alias: string, param: `?${number}`): string {
+  return VISIBLE_SQL[table](alias).replaceAll("?", param);
+}
+
+/** A SELECT expression that is 1 when `scope` may see the row (always 1 with no scope), plus its binds. */
+export function visibleColumn(scope: string | null, table: RecordTable, alias: string): { sql: string; binds: string[] } {
+  if (!scope) return { sql: "1", binds: [] };
+  return { sql: `COALESCE(${VISIBLE_SQL[table](alias)}, 0)`, binds: Array<string>(VISIBLE_BIND_COUNT[table]).fill(scope) };
+}
+
+/** Whether `scope` may see the row with this id. A missing row answers true: the caller decides what that means. */
+export async function canSeeRecord(db: D1Database, scope: string | null, table: RecordTable, id: string): Promise<boolean> {
+  if (!scope) return true;
+  const row = await db
+    .prepare(`SELECT ${VISIBLE_SQL[table]("x")} AS visible FROM ${table} x WHERE x.id = ?`)
+    .bind(...Array<string>(VISIBLE_BIND_COUNT[table]).fill(scope), id)
+    .first<{ visible: number | null }>();
+  // A NULL owner compares as NULL, never 1: an unassigned record stays hidden from a limited rep, as before.
+  return !row || row.visible === 1;
+}
+
 /** True when the scope allows a record with this owner. */
 export const canSee = (scope: string | null, ownerId: string | null) => scope === null || ownerId === scope;
 
@@ -51,10 +99,7 @@ export const canSee = (scope: string | null, ownerId: string | null) => scope ==
 export function guardRecord(table: RecordTable): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     const scope = await ownerScope(c);
-    if (scope) {
-      const row = await c.env.DB.prepare(`SELECT owner_id FROM ${table} WHERE id = ?`).bind(c.req.param("id")).first<{ owner_id: string | null }>();
-      if (row && !canSee(scope, row.owner_id)) throw notFound();
-    }
+    if (scope && !(await canSeeRecord(c.env.DB, scope, table, c.req.param("id")!))) throw notFound();
     await next();
   };
 }
@@ -63,9 +108,7 @@ export function guardRecord(table: RecordTable): MiddlewareHandler<AppEnv> {
 export async function assertVisible(c: Context<AppEnv>, table: RecordTable, id: string | null | undefined): Promise<void> {
   if (!id) return;
   const scope = await ownerScope(c);
-  if (!scope) return;
-  const row = await c.env.DB.prepare(`SELECT owner_id FROM ${table} WHERE id = ?`).bind(id).first<{ owner_id: string | null }>();
-  if (row && !canSee(scope, row.owner_id)) throw notFound();
+  if (scope && !(await canSeeRecord(c.env.DB, scope, table, id))) throw notFound();
 }
 
 /**

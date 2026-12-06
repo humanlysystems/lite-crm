@@ -1,7 +1,7 @@
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { requireUser } from "../auth/require-user";
-import { canSee, ownerScope } from "../crm/visibility";
+import { ownerScope, visibleSqlWithParam } from "../crm/visibility";
 import { actionableApprovalIn } from "../documents/flow";
 import { type DocRouteSummaryRow, type DocumentRow, documentJson, loadDocRouteSummaries } from "../documents/repo";
 import { ROLE_LABEL, type RouteRow, actionableRowIn, loadRoutes } from "../invoices/approvals";
@@ -113,7 +113,7 @@ async function splitMineAndOthers<Row, Item>(db: D1Database, approver: Approver,
   return { mine, others };
 }
 
-type WaitingInvoiceRow = InvoiceRow & { deal_name: string | null; deal_owner_id: string | null; submitter_name: string | null; submitter_email: string | null };
+type WaitingInvoiceRow = InvoiceRow & { deal_name: string | null; deal_visible: number | null; submitter_name: string | null; submitter_email: string | null };
 
 /** Invoices waiting for approval, split into the ones I may act on now and the rest. */
 async function waitingInvoices(db: D1Database, approver: Approver) {
@@ -121,13 +121,13 @@ async function waitingInvoices(db: D1Database, approver: Approver) {
   // invoice with no deal has no owner, so a limited person never sees it, as on the Invoices list.
   const scoped = approver.scope
     ? {
-        sql: ` AND (d.owner_id = ?2 OR (COALESCE(i.submitted_by, '') != ?1 AND ${waitingApproveRowFor("invoice", "i.id")}))`,
+        sql: ` AND (${visibleSqlWithParam("deals", "d", "?2")} OR (COALESCE(i.submitted_by, '') != ?1 AND ${waitingApproveRowFor("invoice", "i.id")}))`,
         binds: [approver.id, approver.scope],
       }
     : { sql: "", binds: [] };
   const { results } = await db
     .prepare(
-      `SELECT i.*, d.name AS deal_name, d.owner_id AS deal_owner_id, u.name AS submitter_name, u.email AS submitter_email
+      `SELECT i.*, d.name AS deal_name, ${approver.scope ? visibleSqlWithParam("deals", "d", "?2") : "1"} AS deal_visible, u.name AS submitter_name, u.email AS submitter_email
          FROM invoices i LEFT JOIN deals d ON d.id = i.deal_id LEFT JOIN users u ON u.id = i.submitted_by
         WHERE i.status = 'awaiting_approval'${scoped.sql} ORDER BY i.updated_at LIMIT ${LIST_LIMIT}`,
     )
@@ -139,7 +139,7 @@ async function waitingInvoices(db: D1Database, approver: Approver) {
     const fullRoute = routes.get(row.id) ?? [];
     const isMine = actionableRowIn(row, fullRoute, approver.id, approver.canApproveInvoices) !== null;
     // The SQL let through my current-step rows; code adds the checks it leaves out (not my own submission).
-    if (!isMine && !canSee(approver.scope, row.deal_owner_id)) continue;
+    if (!isMine && row.deal_visible !== 1) continue;
     const route = fullRoute.filter((r: RouteRow) => r.status !== "cancelled");
     const latestRound = route.reduce((max, r) => (r.created_at > max ? r.created_at : max), "");
     const round = route.filter((r) => r.created_at === latestRound);
@@ -153,20 +153,20 @@ async function waitingInvoices(db: D1Database, approver: Approver) {
   }));
 }
 
-type WaitingDocumentRow = DocumentRow & { sender_name: string | null; sender_email: string | null; subject_name: string | null; subject_owner_id: string | null };
+type WaitingDocumentRow = DocumentRow & { sender_name: string | null; sender_email: string | null; subject_name: string | null; subject_visible: number | null };
 
 /** Documents whose open step has an approve row. Mine: the ones I may act on now (never my own sends). */
 async function waitingDocuments(db: D1Database, approver: Approver) {
   // As for invoices: the scope is applied before LIMIT, keeping anything I may be asked to approve.
   const scoped = approver.scope
     ? {
-        sql: ` AND ((${SUBJECT_OWNER_SQL}) = ?2 OR (COALESCE(d.sender_id, '') != ?1 AND ${waitingApproveRowFor("document", "d.id")}))`,
+        sql: ` AND (${subjectVisibleSql("?2")} OR (COALESCE(d.sender_id, '') != ?1 AND ${waitingApproveRowFor("document", "d.id")}))`,
         binds: [approver.id, approver.scope],
       }
     : { sql: "", binds: [] };
   const { results } = await db
     .prepare(
-      `SELECT d.*, u.name AS sender_name, u.email AS sender_email, ${SUBJECT_NAME_SQL} AS subject_name, ${SUBJECT_OWNER_SQL} AS subject_owner_id
+      `SELECT d.*, u.name AS sender_name, u.email AS sender_email, ${SUBJECT_NAME_SQL} AS subject_name, ${approver.scope ? subjectVisibleSql("?2") : "1"} AS subject_visible
          FROM documents d LEFT JOIN users u ON u.id = d.sender_id
         WHERE d.status IN ('sent', 'partially_signed') AND ${approvalIsOpen("document", "d.id")}${scoped.sql}
         ORDER BY d.sent_at LIMIT ${LIST_LIMIT}`,
@@ -181,7 +181,7 @@ async function waitingDocuments(db: D1Database, approver: Approver) {
     // The SQL already kept only documents whose open step is an approval; this guards a route changed in between.
     if (!open.some((r) => r.role === "approve")) continue;
     const isMine = actionableApprovalIn(row, route, approver.id, approver.canApproveDocuments) !== null;
-    if (!isMine && !canSee(approver.scope, row.subject_owner_id)) continue;
+    if (!isMine && row.subject_visible !== 1) continue;
     const acting = route.filter((r: DocRouteSummaryRow) => r.role !== "copy");
     pending.push({ row, isMine, open: open.filter((r) => r.role === "approve"), lastStep: Math.max(1, ...acting.map((r) => r.step)) });
   }
@@ -225,10 +225,15 @@ function currentStepSql(subjectType: "invoice" | "document", idColumn: string): 
 }
 
 /** The owner of the record a document is about (documents.subject_type: lead, contact or deal). */
-const SUBJECT_OWNER_SQL = `CASE d.subject_type
-    WHEN 'deal' THEN (SELECT owner_id FROM deals WHERE id = d.subject_id)
-    WHEN 'contact' THEN (SELECT owner_id FROM contacts WHERE id = d.subject_id)
-    WHEN 'lead' THEN (SELECT owner_id FROM leads WHERE id = d.subject_id)
+/**
+ * SQL: 1 when the person bound at `param` may see the document's record (a deal's team counts, as on the record
+ * page), 0 otherwise. Missing records and unassigned ones stay hidden from a limited rep.
+ */
+const subjectVisibleSql = (param: `?${number}`) => `CASE d.subject_type
+    WHEN 'deal' THEN EXISTS (SELECT 1 FROM deals sx WHERE sx.id = d.subject_id AND ${visibleSqlWithParam("deals", "sx", param)})
+    WHEN 'contact' THEN EXISTS (SELECT 1 FROM contacts sx WHERE sx.id = d.subject_id AND ${visibleSqlWithParam("contacts", "sx", param)})
+    WHEN 'lead' THEN EXISTS (SELECT 1 FROM leads sx WHERE sx.id = d.subject_id AND ${visibleSqlWithParam("leads", "sx", param)})
+    ELSE 0
   END`;
 
 /** The customer a document is about, for the mock's sub line ("Document: PoC SOW" / "Northwind Bank PJSC"). */
@@ -273,7 +278,7 @@ async function doneInvoices(db: D1Database, since: string, scope: string | null)
               i.id, i.kind, i.bill_to, i.total_minor, i.currency, d.name AS deal_name, sender.name AS sender_name, sender.email AS sender_email
          FROM route_recipients r JOIN invoices i ON i.id = r.subject_id
          LEFT JOIN deals d ON d.id = i.deal_id LEFT JOIN users actor ON actor.id = r.acted_by LEFT JOIN users sender ON sender.id = i.submitted_by
-        WHERE r.subject_type = 'invoice' AND r.role = 'approve' AND r.status IN ('approved', 'returned') AND r.acted_at >= ?${scope ? " AND d.owner_id = ?" : ""}
+        WHERE r.subject_type = 'invoice' AND r.role = 'approve' AND r.status IN ('approved', 'returned') AND r.acted_at >= ?1${scope ? ` AND ${visibleSqlWithParam("deals", "d", "?2")}` : ""}
         ORDER BY r.acted_at DESC LIMIT ${LIST_LIMIT}`,
     )
     .bind(since, ...(scope ? [scope] : []))
@@ -312,7 +317,7 @@ async function doneDocuments(db: D1Database, since: string, scope: string | null
               d.id, d.title, ${SUBJECT_NAME_SQL} AS subject_name, sender.name AS sender_name, sender.email AS sender_email
          FROM route_recipients r JOIN documents d ON d.id = r.subject_id
          LEFT JOIN users actor ON actor.id = r.acted_by LEFT JOIN users sender ON sender.id = d.sender_id
-        WHERE r.subject_type = 'document' AND r.role = 'approve' AND r.status IN ('approved', 'returned') AND r.acted_at >= ?${scope ? ` AND (${SUBJECT_OWNER_SQL}) = ?` : ""}
+        WHERE r.subject_type = 'document' AND r.role = 'approve' AND r.status IN ('approved', 'returned') AND r.acted_at >= ?1${scope ? ` AND ${subjectVisibleSql("?2")}` : ""}
         ORDER BY r.acted_at DESC LIMIT ${LIST_LIMIT}`,
     )
     .bind(since, ...(scope ? [scope] : []))

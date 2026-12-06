@@ -5,7 +5,7 @@ import { auditStatement, auditStatementAfterChange } from "../audit";
 import { requireRole, requireUser } from "../auth/require-user";
 import { assertEnabledCurrency } from "../crm/currencies";
 import { assertLiveProfile } from "../crm/deals";
-import { canSee, ownerScope } from "../crm/visibility";
+import { canSeeRecord, ownerScope, visibleFilter } from "../crm/visibility";
 import { documentOffersInvoice } from "../documents/repo";
 import { emitSafely } from "../events";
 import { DEFAULT_PROFILE_ID_SQL, getBusinessProfile, getInvoiceApproval, needsApproval } from "../invoices/billing-settings";
@@ -96,8 +96,9 @@ const PAGE = 50;
 async function assertInvoiceVisible(c: Context<AppEnv>, invoice: InvoiceRow): Promise<void> {
   const scope = await ownerScope(c);
   if (!scope) return;
-  const deal = invoice.deal_id ? await c.env.DB.prepare("SELECT owner_id FROM deals WHERE id = ?").bind(invoice.deal_id).first<{ owner_id: string | null }>() : null;
-  if (!deal || !canSee(scope, deal.owner_id)) throw notFound();
+  // An invoice with no deal (or a deal since gone) has no owner a limited rep could match, so it stays hidden.
+  const deal = invoice.deal_id ? await c.env.DB.prepare("SELECT id FROM deals WHERE id = ?").bind(invoice.deal_id).first<{ id: string }>() : null;
+  if (!deal || !(await canSeeRecord(c.env.DB, scope, "deals", deal.id))) throw notFound();
 }
 
 async function visibleInvoice(c: Context<AppEnv>): Promise<InvoiceRow> {
@@ -203,13 +204,19 @@ async function historyJson(db: D1Database, invoiceId: string) {
 /** The invoice as the app shows it: lines, related numbers, the approval route with who may act now, and its history. */
 async function fullJson(c: Context<AppEnv>, invoice: InvoiceRow) {
   const db = c.env.DB;
-  const [lines, deal, credits, creditedBy, approval, canApprove, submitter, plannedApprovers, history] = await Promise.all([
+  const [lines, deal, team, credits, creditedBy, approval, canApprove, submitter, plannedApprovers, history] = await Promise.all([
     loadLines(db, invoice.id),
     invoice.deal_id
       ? db
           .prepare("SELECT d.name, d.owner_id, u.name AS owner_name, u.email AS owner_email FROM deals d LEFT JOIN users u ON u.id = d.owner_id WHERE d.id = ?")
           .bind(invoice.deal_id)
           .first<{ name: string; owner_id: string | null; owner_name: string | null; owner_email: string | null }>()
+      : null,
+    invoice.deal_id
+      ? db
+          .prepare("SELECT u.id, u.name, u.email FROM deal_team t JOIN users u ON u.id = t.user_id WHERE t.deal_id = ? AND u.active = 1 ORDER BY t.added_at")
+          .bind(invoice.deal_id)
+          .all<{ id: string; name: string; email: string }>()
       : null,
     invoice.credits_invoice_id ? db.prepare("SELECT number FROM invoices WHERE id = ?").bind(invoice.credits_invoice_id).first<{ number: string | null }>() : null,
     db.prepare("SELECT id, number FROM invoices WHERE credits_invoice_id = ? ORDER BY created_at DESC LIMIT 1").bind(invoice.id).first<{ id: string; number: string | null }>(),
@@ -223,6 +230,8 @@ async function fullJson(c: Context<AppEnv>, invoice: InvoiceRow) {
     ...invoiceJson(invoice, lines, { dealName: deal?.name ?? null, creditsNumber: credits?.number ?? null, creditedBy }),
     /** The deal owner gets a copy of the sent invoice (the side panel's "Copies" box). */
     dealOwner: deal?.owner_id ? { id: deal.owner_id, name: deal.owner_name || deal.owner_email || "" } : null,
+    /** The deal's team, who also get a copy. */
+    dealTeam: (team?.results ?? []).map((person) => ({ id: person.id, name: person.name || person.email })),
     submittedBy: submitter ? { id: submitter.id, name: submitter.name || submitter.email } : null,
     approval,
     plannedApprovers,
@@ -256,8 +265,7 @@ async function draftFromDeal(c: Context<AppEnv>, dealId: string) {
       primary_contact_id: string | null;
       business_id: string | null;
     }>();
-  const scope = await ownerScope(c);
-  if (!deal || !canSee(scope, deal.owner_id)) throw notFound();
+  if (!deal || !(await canSeeRecord(db, await ownerScope(c), "deals", deal.id))) throw notFound();
   // Plan 10: a completed document whose template offers it (a signed SOW, an order form) also allows an invoice.
   if (deal.outcome !== "won" && !(await documentOffersInvoice(db, deal.id))) {
     throw new AppError(409, "deal_not_won", "Invoices are created from won deals. Mark the deal won first.");
@@ -363,8 +371,9 @@ export const invoiceRoutes = new Hono<AppEnv>()
       binds.push(dealId);
     }
     if (scope) {
-      where.push("d.owner_id = ?");
-      binds.push(scope);
+      const visible = visibleFilter(scope, "deals", "d");
+      where.push(visible.sql.replace(/^ AND /, ""));
+      binds.push(...visible.binds);
     }
     const { results } = await c.env.DB.prepare(
       `SELECT i.*, d.name AS deal_name FROM invoices i LEFT JOIN deals d ON d.id = i.deal_id
@@ -382,15 +391,15 @@ export const invoiceRoutes = new Hono<AppEnv>()
   // Issued invoices and credit notes for the books (design §7): Admin, Manager and Accounts, plus Sales within
   // their own deals when own-records is on. Drafts are left out: they have no number and aren't records yet.
   .get("/export.csv", requireRole("admin", "manager", "sales", "accounts"), async (c) => {
-    const scope = await ownerScope(c);
+    const visible = visibleFilter(await ownerScope(c), "deals", "d");
     const { results } = await c.env.DB.prepare(
       `SELECT i.*, d.name AS deal_name, cr.number AS credits_number FROM invoices i
          LEFT JOIN deals d ON d.id = i.deal_id
          LEFT JOIN invoices cr ON cr.id = i.credits_invoice_id
-        WHERE i.number IS NOT NULL ${scope ? "AND d.owner_id = ?" : ""}
+        WHERE i.number IS NOT NULL${visible.sql}
         ORDER BY i.kind, i.number LIMIT ${MAX_EXPORT_ROWS}`,
     )
-      .bind(...(scope ? [scope] : []))
+      .bind(...visible.binds)
       .all<InvoiceRow & { deal_name: string | null; credits_number: string | null }>();
     const header = ["Number", "Kind", "Status", "Issue date", "Due date", "Customer", "Customer email", "Deal", "Currency", "Subtotal", "Tax", "Total", "Paid on", "Credits"];
     const rows = results.map((r) => {

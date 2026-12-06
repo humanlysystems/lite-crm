@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
 import { requireUser } from "../auth/require-user";
+import { worksDealsSql } from "../auth/roles";
 import { archiveRoutes } from "../crm/archive";
 import { PAGE_SIZE, VersionBody, notFound, pageOf, parseQuery, requireWriter, text } from "../crm/common";
 import {
@@ -15,6 +16,7 @@ import {
   assertEnabledCurrency,
   assertLiveProfile,
   assertLiveRecord,
+  dealTeam,
   daysBetween,
   daysPerStage,
   dealJson,
@@ -27,8 +29,8 @@ import {
 import { newDealCurrency } from "../crm/currencies";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
-import { assertVisible, canSee, guardRecord, ownerScope, relatedScope, scopeFilter } from "../crm/visibility";
-import { type ColumnValues, type Guard, changeDetail, changedFields, ifWritten, versionedUpdate } from "../crm/versioned-write";
+import { assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleFilter } from "../crm/visibility";
+import { type ColumnValues, type Guard, changeDetail, changedFields, guardedAuditStatement, ifWritten, versionedUpdate } from "../crm/versioned-write";
 import { dealEventData, emitSafely } from "../events";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
@@ -98,7 +100,8 @@ const CostBody = z.object({
   note: text(500).default(""),
 });
 
-const OWNER_ME_SQL = " AND d.owner_id = ?";
+/** "Mine" on the deals list and board: deals the reader owns or is on the team of (bind the reader twice). */
+const OWNER_ME_SQL = " AND (d.owner_id = ? OR EXISTS (SELECT 1 FROM deal_team mt WHERE mt.deal_id = d.id AND mt.user_id = ?))";
 
 const VIEW_SQL = { open: "d.outcome = 'open'", won: "d.outcome = 'won'", lost: "d.outcome = 'lost'", all: "1 = 1" } as const;
 
@@ -148,6 +151,12 @@ function pocCloseStatement(
  */
 async function dealDetail(db: D1Database, row: DealRow, access: { scope: string | null; related: string | null } = { scope: null, related: null }) {
   const id = row.id;
+  const team = dealTeam(row);
+  // The owner and the team work the deal together: each sees everyone's notes and tasks on it, and all of its
+  // people (the rule in visibility.ts lets them open those contacts).
+  const worksDeal = access.scope !== null && (row.owner_id === access.scope || team.some((member) => member.id === access.scope));
+  const contactsRelated = worksDeal ? null : access.related;
+  const workers = worksDeal ? [row.owner_id, ...team.map((member) => member.id)].filter((v): v is string => v !== null) : [];
   const [contacts, history, closures, costs, poc, lead] = await Promise.all([
     db
       .prepare(
@@ -155,7 +164,7 @@ async function dealDetail(db: D1Database, row: DealRow, access: { scope: string 
            FROM deal_contacts dc JOIN contacts p ON p.id = dc.contact_id
           WHERE dc.deal_id = ?1 AND (?2 IS NULL OR p.owner_id = ?2) ORDER BY dc.created_at`,
       )
-      .bind(id, access.related)
+      .bind(id, contactsRelated)
       .all<{ id: string; first_name: string; last_name: string; email: string | null; title: string; owner_id: string | null; role: string }>(),
     db
       .prepare(
@@ -222,7 +231,7 @@ async function dealDetail(db: D1Database, row: DealRow, access: { scope: string 
       title: p.title,
       role: p.role,
       primary: p.id === row.primary_contact_id,
-      canOpen: canSee(access.scope, p.owner_id),
+      canOpen: worksDeal || canSee(access.scope, p.owner_id),
     })),
     stageHistory: history.results.map((h) => ({
       id: h.write_id,
@@ -274,8 +283,28 @@ async function dealDetail(db: D1Database, row: DealRow, access: { scope: string 
       daysOpen: daysBetween(row.created_at, row.closed_at ?? now),
       daysInStage: stageDays,
     },
-    timeline: await loadTimeline(db, "deal", id, access.related),
+    timeline: await loadTimeline(db, "deal", id, access.related, workers),
   };
+}
+
+/**
+ * Team rows that follow an owner change: the new owner leaves the team and the previous owner joins it, if they
+ * are still active and in a deal role. Guarded by the deal's write, so a refused change touches neither.
+ */
+function ownerChangeTeamStatements(db: D1Database, dealId: string, previousOwner: string | null, nextOwner: string | null, actorId: string, at: string, guard: Guard): D1PreparedStatement[] {
+  const statements: D1PreparedStatement[] = [];
+  if (nextOwner) statements.push(db.prepare(`DELETE FROM deal_team WHERE deal_id = ? AND user_id = ? AND ${guard.sql}`).bind(dealId, nextOwner, ...guard.binds));
+  if (previousOwner) {
+    statements.push(
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO deal_team (deal_id, user_id, added_by, added_at)
+           SELECT ?, ?, ?, ? WHERE ${guard.sql} AND EXISTS (SELECT 1 FROM users u WHERE u.id = ? AND u.active = 1 AND ${worksDealsSql("u")})`,
+        )
+        .bind(dealId, previousOwner, actorId, at, ...guard.binds, previousOwner),
+    );
+  }
+  return statements;
 }
 
 export const dealRoutes = new Hono<AppEnv>()
@@ -286,12 +315,12 @@ export const dealRoutes = new Hono<AppEnv>()
   .get("/", async (c) => {
     const params = parseQuery(ListParams, c.req.query());
     const mine = params.owner === "me";
-    const scope = scopeFilter(await ownerScope(c), "d.owner_id");
+    const scope = visibleFilter(await ownerScope(c), "deals", "d");
     const { results } = await c.env.DB.prepare(
       `${DEAL_SELECT} WHERE d.archived_at IS NULL AND ${VIEW_SQL[params.view]}${mine ? OWNER_ME_SQL : ""}${scope.sql} AND (? IS NULL OR d.id < ?)
         ORDER BY d.id DESC LIMIT ${PAGE_SIZE + 1}`,
     )
-      .bind(...(mine ? [c.get("user").id] : []), ...scope.binds, params.cursor ?? null, params.cursor ?? null)
+      .bind(...(mine ? [c.get("user").id, c.get("user").id] : []), ...scope.binds, params.cursor ?? null, params.cursor ?? null)
       .all<DealRow>();
     const page = pageOf(results);
     const related = await relatedScope(c);
@@ -305,13 +334,13 @@ export const dealRoutes = new Hono<AppEnv>()
   .get("/board", async (c) => {
     const params = parseQuery(BoardParams, c.req.query());
     const mine = params.owner === "me";
-    const scope = scopeFilter(await ownerScope(c), "d.owner_id");
+    const scope = visibleFilter(await ownerScope(c), "deals", "d");
     const [stages, deals] = await c.env.DB.batch([
       c.env.DB.prepare("SELECT id, name, probability FROM stages WHERE archived_at IS NULL ORDER BY position"),
       c.env.DB.prepare(
         `${BOARD_SELECT} WHERE d.archived_at IS NULL AND d.outcome = 'open'${mine ? OWNER_ME_SQL : ""}${scope.sql}
           ORDER BY d.stage_entered_at LIMIT 1000`,
-      ).bind(...(mine ? [c.get("user").id] : []), ...scope.binds),
+      ).bind(...(mine ? [c.get("user").id, c.get("user").id] : []), ...scope.binds),
     ]);
     const related = await relatedScope(c);
     return c.json({ stages: stages!.results, deals: (deals!.results as unknown as DealRow[]).map((row) => dealJson(row, related)) });
@@ -319,8 +348,8 @@ export const dealRoutes = new Hono<AppEnv>()
 
   // For the sidebar badge: open deals the person can see.
   .get("/counts", async (c) => {
-    const scope = scopeFilter(await ownerScope(c), "owner_id");
-    const row = await c.env.DB.prepare(`SELECT COUNT(*) AS open FROM deals WHERE archived_at IS NULL AND outcome = 'open'${scope.sql}`)
+    const scope = visibleFilter(await ownerScope(c), "deals", "d");
+    const row = await c.env.DB.prepare(`SELECT COUNT(*) AS open FROM deals d WHERE d.archived_at IS NULL AND d.outcome = 'open'${scope.sql}`)
       .bind(...scope.binds)
       .first<{ open: number }>();
     return c.json({ open: row?.open ?? 0 });
@@ -427,15 +456,20 @@ export const dealRoutes = new Hono<AppEnv>()
       actorId: actor.id,
       audit: { action: "deal.updated", objectType: "deal", detail: changeDetail(current.owner_id, changed) },
       extraWhere: "outcome = 'open' AND archived_at IS NULL",
-      // The primary contact is always one of the deal's people.
+      // The primary contact is always one of the deal's people. A new owner leaves the team (the owner is never a
+      // team row) and the previous owner joins it, so no one loses a deal they were working.
       followUps: (writeId, at) => {
-        if (!newPrimary) return [];
         const guard = ifWritten("deals", id, writeId);
-        return [
-          db
-            .prepare(`INSERT OR IGNORE INTO deal_contacts (deal_id, contact_id, role, created_at) SELECT ?, ?, 'other', ? WHERE ${guard.sql}`)
-            .bind(id, newPrimary, at, ...guard.binds),
-        ];
+        const statements: D1PreparedStatement[] = [];
+        if (newPrimary) {
+          statements.push(
+            db
+              .prepare(`INSERT OR IGNORE INTO deal_contacts (deal_id, contact_id, role, created_at) SELECT ?, ?, 'other', ? WHERE ${guard.sql}`)
+              .bind(id, newPrimary, at, ...guard.binds),
+          );
+        }
+        if ("owner_id" in changed) statements.push(...ownerChangeTeamStatements(db, id, current.owner_id, body.ownerId ?? null, actor.id, at, guard));
+        return statements;
       },
     });
     return c.json({ deal: dealJson(await loadDeal(db, id), await relatedScope(c)) });
@@ -529,6 +563,65 @@ export const dealRoutes = new Hono<AppEnv>()
         ];
       },
     });
+    return c.json({ deal: dealJson(await loadDeal(db, id), await relatedScope(c)) });
+  })
+
+  // ---------- the team: people who work the deal with its owner ----------
+
+  .put("/:id/team/:userId", requireWriter, async (c) => {
+    const db = c.env.DB;
+    const id = c.req.param("id");
+    const userId = c.req.param("userId");
+    const actorId = c.get("user").id;
+    const deal = await loadDeal(db, id);
+    if (deal.archived_at) throw new AppError(409, "archived", "Restore this deal before changing it.");
+    if (deal.owner_id === userId) throw new AppError(400, "already_owner", "They own this deal already.");
+    const person = await db.prepare(`SELECT u.id FROM users u WHERE u.id = ? AND u.active = 1 AND ${worksDealsSql("u")}`).bind(userId).first();
+    if (!person) throw new AppError(400, "invalid_team_member", "Pick an active Admin, Manager or Sales person.");
+    const at = nowIso();
+    // The insert re-checks everything the checks above read, so a deal archived, a person made owner, a person turned
+    // off or moved out of a deal role, or a limited rep taken off the deal in the meantime doesn't end up on the team.
+    // The audit row is written only when this request's own row went in, and once: its detail carries the row's
+    // added_at, so a same-millisecond repeat by the same person finds the first one's entry.
+    const callerSees = visibleFilter(await ownerScope(c), "deals", "dx");
+    const added: Guard = {
+      sql: `EXISTS (SELECT 1 FROM deal_team WHERE deal_id = ? AND user_id = ? AND added_at = ? AND added_by = ?)
+        AND NOT EXISTS (SELECT 1 FROM audit_log WHERE object_type = 'deal' AND object_id = ? AND action = 'deal.team_added'
+                          AND json_extract(detail, '$.member') = ? AND json_extract(detail, '$.addedAt') = ?)`,
+      binds: [id, userId, at, actorId, id, userId, at],
+    };
+    await db.batch([
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO deal_team (deal_id, user_id, added_by, added_at)
+           SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM deals dx WHERE dx.id = ? AND dx.archived_at IS NULL AND dx.owner_id IS NOT ?${callerSees.sql})
+             AND EXISTS (SELECT 1 FROM users u WHERE u.id = ? AND u.active = 1 AND ${worksDealsSql("u")})`,
+        )
+        .bind(id, userId, actorId, at, id, userId, ...callerSees.binds, userId),
+      guardedAuditStatement(db, added, { actorId, action: "deal.team_added", objectType: "deal", objectId: id, detail: { member: userId, addedAt: at } }),
+    ]);
+    return c.json({ deal: dealJson(await loadDeal(db, id), await relatedScope(c)) });
+  })
+
+  .delete("/:id/team/:userId", requireWriter, async (c) => {
+    const db = c.env.DB;
+    const id = c.req.param("id");
+    const userId = c.req.param("userId");
+    const actorId = c.get("user").id;
+    const deal = await loadDeal(db, id);
+    if (deal.archived_at) throw new AppError(409, "archived", "Restore this deal before changing it.");
+    // Both statements re-check that the deal is still live and the caller can still see it, in case either changed
+    // after the checks above.
+    const callerSees = visibleFilter(await ownerScope(c), "deals", "dx");
+    const live = `EXISTS (SELECT 1 FROM deals dx WHERE dx.id = ? AND dx.archived_at IS NULL${callerSees.sql})`;
+    const liveBinds = [id, ...callerSees.binds];
+    const onTeam: Guard = { sql: `EXISTS (SELECT 1 FROM deal_team WHERE deal_id = ? AND user_id = ?) AND ${live}`, binds: [id, userId, ...liveBinds] };
+    await db.batch([
+      guardedAuditStatement(db, onTeam, { actorId, action: "deal.team_removed", objectType: "deal", objectId: id, detail: { member: userId } }),
+      db.prepare(`DELETE FROM deal_team WHERE deal_id = ? AND user_id = ? AND ${live}`).bind(id, userId, ...liveBinds),
+    ]);
+    // Taking yourself off a deal you can only see through the team leaves nothing to show you.
+    if (!(await canSeeRecord(db, await ownerScope(c), "deals", id))) return c.json({ deal: null });
     return c.json({ deal: dealJson(await loadDeal(db, id), await relatedScope(c)) });
   })
 

@@ -39,3 +39,12 @@ export function limitedSalespersonSql(alias: string): string {
   const extra = (role: string) => `EXISTS (SELECT 1 FROM json_each(${alias}.extra_roles) WHERE value = '${role}')`;
   return `((${alias}.role = 'sales' OR ${extra("sales")}) AND ${alias}.role NOT IN ('admin', 'manager') AND NOT ${extra("manager")})`;
 }
+
+/** Roles that work deals: own them, or join a deal's team. Accounts and Viewer read deals but don't work them. */
+const DEAL_ROLES: readonly Role[] = ["admin", "manager", "sales"];
+export const worksDeals = (roles: readonly Role[]): boolean => roles.some((r) => DEAL_ROLES.includes(r));
+
+/** worksDeals as SQL over a `users` row alias. */
+export function worksDealsSql(alias: string): string {
+  return `(${alias}.role IN ('admin', 'manager', 'sales') OR EXISTS (SELECT 1 FROM json_each(${alias}.extra_roles) WHERE value IN ('manager', 'sales')))`;
+}

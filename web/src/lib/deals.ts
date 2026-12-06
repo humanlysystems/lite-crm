@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import type { Owner, TimelineEntry } from "./crm";
+import type { Role } from "./types";
 
 export interface Stage {
   id: string;
@@ -12,6 +13,13 @@ export interface Stage {
 
 export type Outcome = "open" | "won" | "lost";
 
+export interface TeamMember {
+  id: string;
+  name: string;
+  email: string;
+  role: Role;
+}
+
 export interface Deal {
   id: string;
   name: string;
@@ -21,6 +29,10 @@ export interface Deal {
   primaryContact: { id: string; name: string } | null;
   primaryContactHidden: boolean;
   owner: Owner | null;
+  /** The owner's main role ("sales"), for the Team box. */
+  ownerRole: Role | null;
+  /** People who work the deal with its owner, oldest first. */
+  team: TeamMember[];
   stage: { id: string; name: string; probability: number };
   stageEnteredAt: string;
   amount: number;

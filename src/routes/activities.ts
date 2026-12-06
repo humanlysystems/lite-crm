@@ -73,6 +73,13 @@ interface ActivityRow {
   deal_id: string | null;
 }
 
+/** Whether both people are the deal's owner or on its team. */
+async function bothWorkDeal(db: D1Database, dealId: string, first: string, second: string): Promise<boolean> {
+  const works = "(d.owner_id = ? OR EXISTS (SELECT 1 FROM deal_team t WHERE t.deal_id = d.id AND t.user_id = ?))";
+  const row = await db.prepare(`SELECT 1 AS yes FROM deals d WHERE d.id = ? AND ${works} AND ${works}`).bind(dealId, first, first, second, second).first();
+  return row !== null;
+}
+
 export const activityRoutes = new Hono<AppEnv>()
   .use("*", requireUser, requireWriter)
 
@@ -133,7 +140,8 @@ export const activityRoutes = new Hono<AppEnv>()
       const other = await c.env.DB.prepare(`SELECT ${limitedSalespersonSql("o")} AS limited FROM users o WHERE o.id = ?`)
         .bind(belongsTo)
         .first<{ limited: number }>();
-      if (other?.limited) throw notFound();
+      // v3 differs: on a deal, the owner and its team work together, so one may tick or edit the other's entries there.
+      if (other?.limited && !(row.deal_id && (await bothWorkDeal(c.env.DB, row.deal_id, scope, belongsTo)))) throw notFound();
     }
     if (body.done !== undefined && row.type !== "task") throw new AppError(400, "invalid_input", "Only tasks can be marked done.");
     // Anyone who can write may tick a task off; only the author or an Admin may reword what someone wrote.

@@ -2,6 +2,7 @@
 import { api } from "./api";
 import { type BusinessProfileSummary, loadProfiles } from "./business-profiles";
 import { loadCurrencies } from "./deals";
+import { joinNames } from "./format";
 import { minorDigits } from "./money";
 
 export type InvoiceStatus = "draft" | "awaiting_approval" | "sent" | "paid" | "void";
@@ -71,6 +72,8 @@ export interface Invoice {
   plannedApprovers?: PlannedApprover[];
   /** The deal owner, who gets a copy of the sent invoice. Single-invoice route only. */
   dealOwner?: { id: string; name: string } | null;
+  /** The deal's team, who also get a copy of the sent invoice. */
+  dealTeam?: { id: string; name: string }[];
   /** Who sent it for approval: the only person who may withdraw it. Single-invoice route only. */
   submittedBy?: { id: string; name: string } | null;
   /** What happened to it, newest first. Single-invoice route only. */
@@ -366,12 +369,6 @@ export function paperDate(isoDay: string): string {
   const [y, m, d] = isoDay.slice(0, 10).split("-").map(Number);
   const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][(m ?? 1) - 1];
   return `${d} ${month} ${y}`;
-}
-
-/** "Jordan Lee", "Jordan Lee and Sam Rivera", "A, B and C". */
-function joinNames(names: string[]): string {
-  if (names.length <= 1) return names[0] ?? "";
-  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
 /**

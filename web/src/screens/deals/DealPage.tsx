@@ -9,16 +9,24 @@ import { profileName, useProfiles } from "../../lib/business-profiles";
 import { type Deal, type DealDetail, type Stage, calendarDate, days, loadStages, useCurrencies } from "../../lib/deals";
 import { personLabel } from "../../lib/directory";
 import { errorMessage } from "../../lib/errors";
+import { joinNames } from "../../lib/format";
 import { formatMoney } from "../../lib/money";
-import { Link } from "../../lib/router";
+import { Link, navigate } from "../../lib/router";
 import { canWriteCrm, canWriteInvoices, type Me } from "../../lib/types";
 import { useLoad } from "../../lib/use-load";
 import { CloseDialog } from "./CloseDialog";
 import { ClosedBanner } from "./ClosedBanner";
-import { CostsBox, NextStepBox, PeopleBox } from "./DealBoxes";
+import { CostsBox, NextStepBox, PeopleBox, TeamBox } from "./DealBoxes";
 import { DealForm } from "./DealForm";
 import { PaperworkBox } from "./PaperworkBox";
 import { PocCard } from "./PocCard";
+
+/** "Owned by Sriram, with Jordan Lee and Maya Chen." (mock deal-teams, frame 1). */
+function ownershipLine(deal: Deal): string {
+  const team = deal.team.map(personLabel);
+  if (!deal.owner) return team.length ? `No owner yet. Worked by ${joinNames(team)}.` : "No owner yet.";
+  return team.length ? `Owned by ${personLabel(deal.owner)}, with ${joinNames(team)}.` : `Owned by ${personLabel(deal.owner)}.`;
+}
 
 export function DealPage({ me, id }: { me: Me; id: string }) {
   const detail = useLoad(() => api<DealDetail>("GET", `/api/deals/${id}`), [id]);
@@ -138,7 +146,7 @@ export function DealPage({ me, id }: { me: Me; id: string }) {
             </div>
             <div className="muted">
               {deal.expectedClose ? `Expected to close ${calendarDate(deal.expectedClose)}. ` : ""}
-              {deal.owner ? `Owned by ${personLabel(deal.owner)}.` : "No owner yet."}
+              {ownershipLine(deal)}
             </div>
             <dl className="cycle" aria-label="Time so far">
               {cycle.leadToDealDays !== null && (
@@ -187,7 +195,7 @@ export function DealPage({ me, id }: { me: Me; id: string }) {
           </div>
 
           <div>
-            {/* Mock order: Next step, Costs, Documents and invoices, People, Details; then the app-only sections. */}
+            {/* Mock order: Next step, Costs, Documents and invoices, Team, People, Details; then the app-only sections. */}
             <NextStepBox timeline={detail.data.timeline} nextStep={deal.nextStep} canWrite={canWrite} onChanged={reload} />
             <CostsBox dealId={deal.id} costs={costs} canWrite={canWrite && !deal.archivedAt} onChanged={reload} />
             <PaperworkBox
@@ -197,6 +205,8 @@ export function DealPage({ me, id }: { me: Me; id: string }) {
               offerCreateInvoice={invoiceOffered && deal.outcome !== "won" && canWriteInvoices(me.user) && !deal.archivedAt}
               onDocumentsLoaded={(docs) => setInvoiceOffered(docs.some((d) => d.status === "completed" && d.options.onComplete.offerInvoice === true))}
             />
+            {/* Our side first, then theirs (mock deal-teams, frame 1). */}
+            <TeamBox deal={deal} canWrite={canWrite && !deal.archivedAt} onChanged={reload} onLeft={() => navigate("/pipeline", { replace: true })} />
             <PeopleBox dealId={deal.id} people={detail.data.contacts} canWrite={canWrite && !deal.archivedAt} onChanged={reload} />
             <p className="section-title">Details</p>
             <dl className="props">
