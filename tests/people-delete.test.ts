@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { call, json, seedUser, sessionAs, signIn } from "./helpers";
 import { wonDeal } from "./invoice-fixtures";
+import { signerForToken } from "../src/documents/signer";
+import { sha256Hex } from "../src/lib/crypto";
+import { markDeletedStatement } from "../src/people/delete-person";
 
 /**
  * Deleting a person (Settings › People › Delete, migration 0023). Someone who signed in keeps their row for
@@ -139,5 +142,66 @@ describe("deleting a person", () => {
     expect((await remove(admin, rep.id, null)).status).toBe(200);
     expect((await remove(admin, rep.id, null)).status).toBe(404);
     expect((await json(admin.env, admin.cookie, "PATCH", `/api/users/${rep.id}`, { active: true })).status).toBe(404);
+  });
+
+  it("a task on a colleague's record goes to that colleague, not the recipient", async () => {
+    const { env, admin, rep, heir } = await repWithWork();
+    const colleague = await seedUser(env, { role: "sales", name: "Jordan Lee" });
+    const theirs = await wonDeal(env, colleague.id);
+    await env.DB.prepare("UPDATE deals SET outcome = 'open', closed_at = NULL WHERE id = ?").bind(theirs.dealId).run();
+    const at = new Date().toISOString();
+    const taskId = `task-${crypto.randomUUID().slice(0, 8)}`;
+    await env.DB.prepare("INSERT INTO activities (id, type, subject, owner_id, deal_id, created_at, updated_at) VALUES (?, 'task', 'Follow up', ?, ?, ?, ?)")
+      .bind(taskId, rep.id, theirs.dealId, at, at)
+      .run();
+    const counted = await json<{ holdings: Holdings }>(env, admin.cookie, "GET", `/api/users/${rep.id}/holdings`);
+    expect(counted.body.holdings.tasks).toBe(1);
+    expect((await remove(admin, rep.id, heir.id)).status).toBe(200);
+    const task = await env.DB.prepare("SELECT owner_id FROM activities WHERE id = ?").bind(taskId).first<{ owner_id: string }>();
+    expect(task?.owner_id).toBe(colleague.id);
+  });
+
+  it("takes them out of approval steps and hands approvals waiting on them to any approver", async () => {
+    const admin = await sessionAs("admin");
+    const { env } = admin;
+    const approver = await seedUser(env, { role: "accounts" });
+    await signIn(env, admin.sent, approver.email);
+    const other = await seedUser(env, { role: "accounts" });
+    await env.DB.prepare("UPDATE users SET can_approve_invoices = 1 WHERE id IN (?, ?)").bind(approver.id, other.id).run();
+    const steps = [[approver.id], [approver.id, other.id]];
+    expect((await json(env, admin.cookie, "PUT", "/api/billing/approval", { mode: "all", thresholds: {}, steps })).status).toBe(200);
+    const rowId = `rr-${crypto.randomUUID().slice(0, 8)}`;
+    await env.DB.prepare("INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, status, created_at) VALUES (?, 'invoice', 'inv-x', 1, 'approve', ?, 'waiting', ?)")
+      .bind(rowId, approver.id, new Date().toISOString())
+      .run();
+
+    expect((await remove(admin, approver.id, null)).status).toBe(200);
+    const rule = JSON.parse((await env.DB.prepare("SELECT value FROM settings WHERE key = 'invoice_approval'").first<{ value: string }>())!.value) as { steps: string[][] };
+    expect(rule.steps).toEqual([[other.id]]);
+    const waiting = await env.DB.prepare("SELECT user_id FROM route_recipients WHERE id = ?").bind(rowId).first<{ user_id: string | null }>();
+    expect(waiting?.user_id).toBeNull();
+  });
+
+  it("refuses when the person was given something after the sheet counted, or the Admin is no longer one", async () => {
+    const { env, admin, rep, heir } = await repWithWork();
+    const stamp = { userId: rep.id, actorId: admin.user.id, at: new Date().toISOString() };
+    // No recipient, but the rep owns live records: nothing may be stranded on a deleted person.
+    expect((await markDeletedStatement(env.DB, stamp, null).run()).meta.changes).toBe(0);
+    await env.DB.prepare("UPDATE users SET active = 0 WHERE id = ?").bind(admin.user.id).run();
+    expect((await markDeletedStatement(env.DB, stamp, heir.id).run()).meta.changes).toBe(0);
+  });
+
+  it("a deleted colleague's signing link stops working", async () => {
+    const admin = await sessionAs("admin");
+    const signer = await seedUser(admin.env, { role: "manager" });
+    await signIn(admin.env, admin.sent, signer.email);
+    const token = `tok-${crypto.randomUUID()}`;
+    await admin.env.DB.prepare(
+      "INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, email, status, token_hash, created_at) VALUES (?, 'document', 'doc-x', 1, 'sign', ?, ?, 'waiting', ?, ?)",
+    )
+      .bind(`rr-${crypto.randomUUID().slice(0, 8)}`, signer.id, signer.email, await sha256Hex(token), new Date().toISOString())
+      .run();
+    expect((await remove(admin, signer.id, null)).status).toBe(200);
+    expect(await signerForToken(admin.env, token)).toBeNull();
   });
 });

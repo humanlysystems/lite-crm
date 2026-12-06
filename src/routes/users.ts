@@ -14,8 +14,11 @@ import { parseJson } from "../lib/validate";
 import type { AppEnv, Role } from "../types";
 import { EXTRA_ROLES, type ExtraRole, effectiveRoles, normalizeExtraRoles, worksDeals } from "../auth/roles";
 import { holdingsSentence, sendRecordsTransferredEmail } from "../email/records-transferred-email";
+import { INVOICE_APPROVAL_KEY } from "../invoices/billing-settings";
+import { getSetting } from "../settings-repo";
 import {
   type DeleteStamp,
+  approvalStepsStatement,
   cutAccessStatements,
   eraseStatements,
   holdingsOf,
@@ -83,7 +86,7 @@ function updateUserStatement(
     .prepare(
       `UPDATE users SET role = ?1, active = ?2, updated_at = ?3, updated_by = ?4,
               can_approve_invoices = ?6, can_approve_documents = ?7, can_apply_seal = ?8, extra_roles = ?9
-        WHERE id = ?5${guard}`,
+        WHERE id = ?5 AND deleted_at IS NULL${guard}`,
     )
     .bind(change.role, change.active, at, actorId, id, p.canApproveInvoices, p.canApproveDocuments, p.canApplySeal, JSON.stringify(change.extraRoles));
 }
@@ -122,6 +125,16 @@ async function deleteRecipient(db: D1Database, recipientId: string | null, delet
     .first<{ id: string; email: string; role: Role; extra_roles: string }>();
   if (!row || !worksDeals(effectiveRoles(row.role, row.extra_roles))) throw new AppError(400, "invalid_recipient", "Pick an active Admin, Manager or Sales person.");
   return { id: row.id, email: row.email };
+}
+
+/** The invoice approval steps without the deleted person, as a statement for the delete batch (none if unnamed). */
+async function approvalStepsWithout(db: D1Database, stamp: DeleteStamp): Promise<D1PreparedStatement[]> {
+  const raw = await getSetting(db, INVOICE_APPROVAL_KEY);
+  if (!raw) return [];
+  const rule = JSON.parse(raw) as { steps?: string[][] };
+  if (!rule.steps?.some((step) => step.includes(stamp.userId))) return [];
+  const steps = rule.steps.map((step) => step.filter((id) => id !== stamp.userId)).filter((step) => step.length > 0);
+  return [approvalStepsStatement(db, stamp, INVOICE_APPROVAL_KEY, raw, JSON.stringify({ ...rule, steps }))];
 }
 
 /**
@@ -176,10 +189,12 @@ export const userRoutes = new Hono<AppEnv>()
       : c.env.DB.prepare(
           "INSERT INTO users (id, email, name, role, extra_roles, active, created_at, updated_at, created_by, updated_by) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
         ).bind(id, email, body.name.trim(), body.role, JSON.stringify(extraRoles), now, now, actor.id, actor.id);
-    await c.env.DB.batch([
+    const [written] = await c.env.DB.batch([
       write,
-      auditStatement(c.env.DB, { actorId: actor.id, action: "user.invited", objectType: "user", objectId: id, detail: { role: body.role, extraRoles } }),
+      auditStatementAfterChange(c.env.DB, { actorId: actor.id, action: "user.invited", objectType: "user", objectId: id, detail: { role: body.role, extraRoles } }),
     ]);
+    // Another Admin brought the same row back a moment ago: theirs stands, and no second invite goes out.
+    if (written!.meta.changes === 0) throw new AppError(409, "email_taken", "Someone with this email is already on the list.");
     const rawToken = await issueInviteToken(c.env.DB, id);
     // If sending fails the user still exists; the Admin can re-send from the people list (Plan 7). Surface it as 500 for now.
     await sendSignInEmail(c.env, { to: email, rawToken, purpose: "invite" });
@@ -237,9 +252,11 @@ export const userRoutes = new Hono<AppEnv>()
       markDeletedStatement(c.env.DB, stamp, recipient?.id ?? null),
       auditStatementAfterChange(c.env.DB, { actorId: actor.id, action: "user.deleted", objectType: "user", objectId: id, detail: { recipient: recipient?.id ?? null, holdings } }),
       ...cutAccessStatements(c.env.DB, stamp),
-      ...(recipient ? transferStatements(c.env.DB, stamp, recipient.id) : []),
+      ...transferStatements(c.env.DB, stamp, recipient?.id ?? null),
+      ...(await approvalStepsWithout(c.env.DB, stamp)),
     ]);
-    // The guard refused: they were deleted a moment ago, or the recipient stopped being able to own records.
+    // The guard refused: they were deleted a moment ago, something new was given to them, the recipient can no
+    // longer own records, or the acting Admin was removed meanwhile.
     if (marked!.meta.changes === 0) throw new AppError(409, "delete_conflict", "Something changed while you were deleting. Reload and try again.");
 
     if (target.first_signed_in_at === null) await eraseIfUnreferenced(c.env.DB, id);
