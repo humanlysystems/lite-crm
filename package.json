@@ -47,11 +47,32 @@
   },
   "cloudflare": {
     "bindings": {
+      "APP_NAME": {
+        "description": "The name shown in the app and its emails. Leave it as `Lite CRM` or use your company's."
+      },
+      "APP_ORIGIN": {
+        "description": "Leave it as it is to run on workers.dev; the deploy finds the address. For your own domain, put it here, such as `https://crm.acme.example`."
+      },
+      "RP_ID": {
+        "description": "Leave it as it is. The deploy sets it from `APP_ORIGIN`."
+      },
+      "MAIL_FROM": {
+        "description": "Sign-in links come from this address. Its domain must be on this Cloudflare account with [Email Sending](https://developers.cloudflare.com/email-service/) turned on, such as `crm@acme.example`."
+      },
+      "SECURITY_EMAIL": {
+        "description": "Where security reports go, shown on your `/security` page. Left as it is, reports go to the first Admin."
+      },
+      "TURNSTILE_SITE_KEY": {
+        "description": "Site key of an **invisible** [Turnstile](https://dash.cloudflare.com/?to=/:account/turnstile) widget for your CRM's address. The default is a test key, and the deploy refuses it."
+      },
+      "FIRST_ADMIN_EMAIL": {
+        "description": "The first Admin's email. They sign in first and invite everyone else. It is saved in your repository's `wrangler.jsonc`, so tick **Create private Git repository** above."
+      },
       "AUTH_SECRET": {
-        "description": "Signs sign-in sessions and seals webhook secrets. Generate one with `openssl rand -hex 32` and keep it private."
+        "description": "Signs sign-in sessions and seals webhook secrets. Any long random value: generate one with `openssl rand -hex 32` and keep it private."
       },
       "TURNSTILE_SECRET": {
-        "description": "Secret of an **invisible** [Turnstile](https://developers.cloudflare.com/turnstile/) widget for your CRM hostname. Put the widget's site key in `TURNSTILE_SITE_KEY` afterwards."
+        "description": "Secret key of the same Turnstile widget as `TURNSTILE_SITE_KEY`."
       }
     }
   },

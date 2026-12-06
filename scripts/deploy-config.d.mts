@@ -36,3 +36,12 @@ export function isHostLabel(label: string): boolean;
 export function placementOrigin(placement: Placement): { origin: string; route: string | null };
 export function updateEnvFile(text: string, values: Record<string, string | undefined>): string;
 export function firstSignInEmail(input: { appName: string; origin: string; link: string; hours: number }): { subject: string; text: string };
+
+export const LOCAL_APP_ORIGIN: string;
+export function isPlaceholderAddress(address: string): boolean;
+export function isButtonBuild(env: Record<string, string | undefined>, args: string[]): boolean;
+export function buttonSettings(vars: Record<string, string | undefined>, workersDevOrigin: string | null, isAdminEmail: (address: string) => boolean): { settings: DeploySettings; adminEmail: string };
+export function buttonConfig(baseConfigText: string, settings: DeploySettings): string;
+export function configVars(baseConfigText: string): Record<string, string>;
+export function configNames(baseConfigText: string): { worker: string; bucket: string | null };
+export function turnstileProbeVerdict(status: number, body: unknown): "refuses-dummy" | "test-secret" | "missing-secret" | "unknown";

@@ -18,6 +18,26 @@ Free and open source under MIT or Apache-2.0, at your choice. Developed by [Huma
 
 ## Install
 
+Two ways, both into your own Cloudflare account: from your browser with the Deploy to Cloudflare button, or from a terminal. The guide with costs is at [litecrm.org/deploy](https://litecrm.org/deploy).
+
+### From your browser
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/humanlysystems/lite-crm)
+
+Have these ready:
+
+- A Cloudflare account with R2 turned on, and a domain on it with [Email Sending](https://developers.cloudflare.com/email-service/) turned on. Sign-in links are emailed from it.
+- A GitHub or GitLab account. Cloudflare puts your copy of Lite CRM there and deploys again whenever it changes.
+- An invisible [Turnstile](https://dash.cloudflare.com/?to=/:account/turnstile) widget for the address Lite CRM will run on, and its two keys.
+
+Cloudflare copies Lite CRM into your Git account, creates the database, file storage and queues, and deploys. Its form asks for `FIRST_ADMIN_EMAIL`, `MAIL_FROM`, `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET` and `AUTH_SECRET`, each with a note. Leave `APP_ORIGIN` as it is to run on workers.dev. Tick **Create private Git repository**: the first Admin's email is saved in your copy's `wrangler.jsonc`. When the deploy finishes, open the address and sign in with the first Admin's email.
+
+If connecting GitHub leaves you on a "Select a repository" page, open the button link again. Give Cloudflare access to all repositories, so it can create your copy.
+
+Your copy doesn't follow new releases by itself: pull them in from this repository, and Cloudflare deploys again. The button doesn't make the Turnstile widget or check the domain settings in step 7 below; the terminal deploy does both.
+
+### From a terminal
+
 You need a Cloudflare account with a domain on it (sign-in links are sent by email from that domain), and Node 24 or later.
 
 macOS and Linux:
@@ -144,7 +164,7 @@ Migrations only move forward and are applied before the new code goes live.
 
 ```bash
 npm ci --ignore-scripts && npm rebuild workerd esbuild
-cp .dev.vars.example .dev.vars          # then set AUTH_SECRET (openssl rand -hex 32)
+cp .dev.vars.example .dev.vars          # then set AUTH_SECRET and TURNSTILE_SECRET (see the file)
 npm run db:migrate:local
 ADMIN_EMAIL=you@company.example npm run seed:admin
 npm run dev                              # builds the web app, then http://localhost:8787

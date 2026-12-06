@@ -1,15 +1,23 @@
 import { describe, expect, it } from "vitest";
 import {
+  buttonConfig,
+  buttonSettings,
+  configNames,
+  configVars,
   deploySettings,
   firstSignInEmail,
   generateConfig,
+  isButtonBuild,
   isHostLabel,
+  isPlaceholderAddress,
   parseEnvFile,
   placementOrigin,
   resourceNames,
   stripJsonComments,
+  turnstileProbeVerdict,
   updateEnvFile,
 } from "../scripts/deploy-config.mjs";
+import { isAdminEmail } from "../scripts/deploy/admin-email.mjs";
 
 const BASE = `{
   "$schema": "./node_modules/wrangler/config-schema.json",
@@ -36,6 +44,7 @@ const BASE = `{
 }`;
 
 const DB_ID = "3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f";
+const DB_PLACEHOLDER = "00000000-0000-0000-0000-000000000000";
 const settings = { APP_ORIGIN: "https://crm.acme.example", MAIL_FROM: "crm@acme.example", TURNSTILE_SITE_KEY: "0x4AAAAAAAexample", SECURITY_EMAIL: "Security@Acme.example" };
 
 describe("deploy config", () => {
@@ -178,5 +187,92 @@ describe("deploy config", () => {
     expect(email.text).toContain("https://crm.acme.example/auth/link#token=abc");
     expect(email.text).toContain("72 hours");
     expect(email.text).toContain("https://crm.acme.example");
+  });
+});
+
+// What the button's form leaves in the copy's wrangler.jsonc: the copy's own names and the ids Cloudflare provisioned.
+const BUTTON_BASE = BASE.replace('"name": "lite-crm"', '"name": "acme-crm"')
+  .replace(DB_PLACEHOLDER, DB_ID)
+  .replace('"APP_NAME": "Lite CRM"', '"APP_NAME": "Lite CRM", "SECURITY_EMAIL": "security@example.com", "FIRST_ADMIN_EMAIL": "Owner@Acme.test"')
+  .replace('"MAIL_FROM": "crm@example.com"', '"MAIL_FROM": "crm@acme.test"')
+  .replace('"TURNSTILE_SITE_KEY": "x"', '"TURNSTILE_SITE_KEY": "0x4AAAAAAAexample"');
+const WORKERS_DEV = "https://acme-crm.acme.workers.dev";
+
+describe("deploy to Cloudflare button", () => {
+  it("runs the button path only in Workers Builds with no arguments", () => {
+    expect(isButtonBuild({ WORKERS_CI: "1" }, [])).toBe(true);
+    expect(isButtonBuild({ WORKERS_CI: "1" }, ["production", "--yes"])).toBe(false);
+    expect(isButtonBuild({}, [])).toBe(false);
+  });
+
+  it("knows the shipped placeholder addresses", () => {
+    expect(isPlaceholderAddress("crm@example.com")).toBe(true);
+    expect(isPlaceholderAddress("crm@mail.example.org")).toBe(true);
+    expect(isPlaceholderAddress("crm@acme.example")).toBe(true);
+    expect(isPlaceholderAddress("crm@acme.test")).toBe(false);
+    expect(isPlaceholderAddress("crm@notexample.com")).toBe(false);
+  });
+
+  it("runs on workers.dev while APP_ORIGIN is the local default; security reports go to the first Admin", () => {
+    const { settings, adminEmail } = buttonSettings(configVars(BUTTON_BASE), WORKERS_DEV, isAdminEmail);
+    expect(adminEmail).toBe("owner@acme.test");
+    expect(settings).toMatchObject({ origin: WORKERS_DEV, rpId: "acme-crm.acme.workers.dev", mailFrom: "crm@acme.test", securityEmail: "owner@acme.test", route: null });
+  });
+
+  it("puts a custom APP_ORIGIN on its own domain", () => {
+    const vars = { ...configVars(BUTTON_BASE), APP_ORIGIN: "https://crm.acme.test", SECURITY_EMAIL: "security@acme.test" };
+    expect(buttonSettings(vars, null, isAdminEmail).settings).toMatchObject({ origin: "https://crm.acme.test", rpId: "crm.acme.test", route: "crm.acme.test", securityEmail: "security@acme.test" });
+  });
+
+  it("refuses the shipped defaults and the Turnstile test key, naming every var to change", () => {
+    const shipped = { APP_ORIGIN: "http://localhost:8787", MAIL_FROM: "crm@example.com", TURNSTILE_SITE_KEY: "1x00000000000000000000BB", FIRST_ADMIN_EMAIL: "" };
+    const error = (() => {
+      try {
+        buttonSettings(shipped, null, isAdminEmail);
+      } catch (e) {
+        return String(e);
+      }
+      return "";
+    })();
+    for (const key of ["APP_ORIGIN", "FIRST_ADMIN_EMAIL", "MAIL_FROM", "TURNSTILE_SITE_KEY"]) expect(error).toContain(`${key}:`);
+    expect(error).toContain("wrangler.jsonc");
+  });
+
+  it("takes only first Admin emails the app's sign-in form accepts and that are safe in SQL", () => {
+    expect(isAdminEmail("owner@acme.test")).toBe(true);
+    for (const bad of ["admin@acme..com", "a'b@acme.test", "a b@acme.test", "a\\b@acme.test", "nobody"]) expect(isAdminEmail(bad)).toBe(false);
+    expect(() => buttonSettings({ ...configVars(BUTTON_BASE), FIRST_ADMIN_EMAIL: "admin@acme..com" }, WORKERS_DEV, isAdminEmail)).toThrow(/FIRST_ADMIN_EMAIL/);
+  });
+
+  it("reads the Turnstile check: refused means a real secret, accepted a test one, a server error none", () => {
+    expect(turnstileProbeVerdict(400, { error: { code: "bot_check" } })).toBe("refuses-dummy");
+    expect(turnstileProbeVerdict(200, { passkey: false })).toBe("test-secret");
+    expect(turnstileProbeVerdict(500, null)).toBe("missing-secret");
+    expect(turnstileProbeVerdict(404, null)).toBe("unknown");
+    expect(turnstileProbeVerdict(400, { error: { code: "invalid_input" } })).toBe("unknown");
+  });
+
+  it("refuses a first Admin email that could break out of the SQL string", () => {
+    expect(() => buttonSettings({ ...configVars(BUTTON_BASE), FIRST_ADMIN_EMAIL: "a'b@acme.test" }, WORKERS_DEV, isAdminEmail)).toThrow(/FIRST_ADMIN_EMAIL/);
+  });
+
+  it("deploys the copy's own names and ids, locks email to MAIL_FROM and keeps FIRST_ADMIN_EMAIL out of the Worker", () => {
+    const { settings } = buttonSettings(configVars(BUTTON_BASE), WORKERS_DEV, isAdminEmail);
+    const config = JSON.parse(stripJsonComments(buttonConfig(BUTTON_BASE, settings)));
+    expect(configNames(BUTTON_BASE)).toEqual({ worker: "acme-crm", bucket: "lite-crm-files" });
+    expect(config.name).toBe("acme-crm");
+    expect(config.d1_databases[0].database_id).toBe(DB_ID);
+    expect(config.queues.producers[0].queue).toBe("lite-crm-jobs");
+    expect(config.vars.FIRST_ADMIN_EMAIL).toBeUndefined();
+    expect(config.vars).toMatchObject({ APP_ORIGIN: WORKERS_DEV, RP_ID: "acme-crm.acme.workers.dev", SECURITY_EMAIL: "owner@acme.test" });
+    expect(config.send_email).toEqual([{ name: "EMAIL", allowed_sender_addresses: ["crm@acme.test"] }]);
+    expect(config.workers_dev).toBe(true);
+    expect(config.observability.enabled).toBe(true);
+  });
+
+  it("keeps FIRST_ADMIN_EMAIL out of terminal deploys too", () => {
+    const withAdmin = BASE.replace('"APP_NAME": "Lite CRM"', '"APP_NAME": "Lite CRM", "FIRST_ADMIN_EMAIL": ""');
+    const config = JSON.parse(stripJsonComments(generateConfig(withAdmin, "production", DB_ID, deploySettings("production", settings))));
+    expect(config.vars.FIRST_ADMIN_EMAIL).toBeUndefined();
   });
 });
