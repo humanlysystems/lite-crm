@@ -45,7 +45,7 @@ export function ContactsView({ me, selectedId }: { me: SessionUser; selectedId: 
         )}
       </div>
       <div className="content">
-        {list.error && <p className="err" style={{ padding: "0 20px" }}>{list.error}</p>}
+        {list.error && <p className="err" role="alert" style={{ padding: "0 20px" }}>{list.error}</p>}
         {list.rows && (
           <RecordList
             label="Contacts"

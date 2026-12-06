@@ -69,7 +69,7 @@ export function EmailIntakePane() {
             Address
             <input type="email" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="leads@acme.example" required autoFocus />
           </label>
-          {error && <p className="err">{error}</p>}
+          {error && <p className="err" role="alert">{error}</p>}
           <SheetActions submitLabel="Add address" onCancel={() => setAdding(false)} />
         </form>
       </Sheet>

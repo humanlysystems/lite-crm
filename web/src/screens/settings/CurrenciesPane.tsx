@@ -117,7 +117,7 @@ function AddCurrencySheet({ open, onClose, onAdd }: { open: boolean; onClose: ()
           Currency code
           <input value={code} maxLength={3} required autoFocus onChange={(e) => setCode(e.target.value)} />
         </label>
-        {problem && <p className="err">{problem}</p>}
+        {problem && <p className="err" role="alert">{problem}</p>}
         <SheetActions submitLabel="Add currency" onCancel={onClose} />
       </form>
     </Sheet>

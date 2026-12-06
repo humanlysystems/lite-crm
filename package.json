@@ -8,7 +8,7 @@
     "build:web": "node scripts/copy-fonts.mjs && vite build --config web/vite.config.ts",
     "web:watch": "node scripts/copy-fonts.mjs && vite build --watch --config web/vite.config.ts",
     "types": "wrangler types",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p web && tsc --noEmit -p e2e",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p web && tsc --noEmit -p e2e && node scripts/check-error-lines.mjs",
     "test": "vitest run",
     "e2e": "playwright test",
     "check": "npm run build:web && npm run typecheck && npm test",

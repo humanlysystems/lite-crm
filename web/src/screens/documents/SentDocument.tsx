@@ -280,7 +280,7 @@ export function SentDocument({ me, detail, onChange }: { me: Me; detail: Documen
       </div>
 
       <Sheet open={dialog === "void"} title="Void this document?" sub="Every signing link stops working. Signatures so far are kept in the record." onClose={() => setDialog(null)}>
-        {error && <p className="err">{error}</p>}
+        {error && <p className="err" role="alert">{error}</p>}
         <div className="dlg-actions">
           <button className="btn" type="button" onClick={() => setDialog(null)}>
             Cancel
@@ -298,7 +298,7 @@ export function SentDocument({ me, detail, onChange }: { me: Me; detail: Documen
           </span>
           <input value={note} maxLength={1000} onChange={(e) => setNote(e.target.value)} />
         </label>
-        {error && <p className="err">{error}</p>}
+        {error && <p className="err" role="alert">{error}</p>}
         <div className="dlg-actions">
           <button className="btn" type="button" onClick={() => setDialog(null)}>
             Cancel
@@ -313,7 +313,7 @@ export function SentDocument({ me, detail, onChange }: { me: Me; detail: Documen
           What needs changing?
           <textarea rows={3} value={note} maxLength={1000} onChange={(e) => setNote(e.target.value)} />
         </label>
-        {error && <p className="err">{error}</p>}
+        {error && <p className="err" role="alert">{error}</p>}
         <div className="dlg-actions">
           <button className="btn" type="button" onClick={() => setDialog(null)}>
             Cancel

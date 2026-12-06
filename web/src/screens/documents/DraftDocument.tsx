@@ -368,7 +368,7 @@ export function DraftDocument({ me, detail, onChange, saveState }: DraftDocument
         <p style={{ margin: "0 0 14px", fontSize: ".8125rem" }}>
           It goes first to <b>{firstStepNames(fields.route)}</b>. The text is locked once sent; changing it later starts the route again.
         </p>
-        {error && <p className="err">{error}</p>}
+        {error && <p className="err" role="alert">{error}</p>}
         <div className="dlg-actions">
           <button className="btn" type="button" onClick={() => setDialog(null)}>
             Cancel
@@ -379,7 +379,7 @@ export function DraftDocument({ me, detail, onChange, saveState }: DraftDocument
         </div>
       </Sheet>
       <Sheet open={dialog === "delete"} title="Delete this draft?" onClose={() => setDialog(null)}>
-        {error && <p className="err">{error}</p>}
+        {error && <p className="err" role="alert">{error}</p>}
         <div className="dlg-actions">
           <button className="btn" type="button" onClick={() => setDialog(null)}>
             Cancel
