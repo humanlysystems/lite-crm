@@ -40,3 +40,9 @@ export function Link({ to, onClick, ...rest }: LinkProps) {
     />
   );
 }
+
+/** A filter read from the address on first load, such as "?view=overdue" from a Reports link; anything else gives `fallback`. */
+export function queryChoice<T extends string>(name: string, allowed: readonly T[], fallback: T): T {
+  const value = new URLSearchParams(location.search).get(name);
+  return allowed.find((a) => a === value) ?? fallback;
+}

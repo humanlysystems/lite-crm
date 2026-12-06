@@ -4,7 +4,7 @@ import { OwnerAvatar } from "../../components/OwnerAvatar";
 import { type Column, RecordList } from "../../components/RecordList";
 import { LEAD_STATUS_LABEL, type Lead, announceLeadsChanged } from "../../lib/crm";
 import { shortWhen } from "../../lib/format";
-import { Link, navigate } from "../../lib/router";
+import { Link, navigate, queryChoice } from "../../lib/router";
 import { canWriteCrm, type SessionUser } from "../../lib/types";
 import { usePaged } from "../../lib/use-paged";
 import { LeadForm } from "./LeadForm";
@@ -44,7 +44,7 @@ const COLUMNS: Column<Lead>[] = [
 ];
 
 export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: string | null }) {
-  const [view, setView] = useState<View>("open");
+  const [view, setView] = useState<View>(() => queryChoice("view", VIEWS.map((v) => v.view), "open"));
   const [creating, setCreating] = useState(false);
   const [flash, setFlash] = useState("");
   const list = usePaged<Lead>(`/api/leads?view=${view}`, "leads");

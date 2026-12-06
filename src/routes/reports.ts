@@ -2,16 +2,29 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { requireUser } from "../auth/require-user";
 import { parseQuery } from "../crm/common";
+import { AppError } from "../lib/errors";
 import { getCurrencies } from "../crm/currencies";
 import { daysBetween } from "../crm/deals";
+import { median } from "../reports/stats";
 import { ownerScope, scopeFilter } from "../crm/visibility";
-import { DAY } from "../lib/time";
+import { billingReport } from "../reports/billing";
+import { type ReportContext, reportContext } from "../reports/context";
+import { documentsReport } from "../reports/documents";
+import { leadFlowReport } from "../reports/lead-flow";
+import { overviewReport } from "../reports/overview";
+import { pipelineReport } from "../reports/pipeline";
+import { groupBy } from "../reports/stats";
+import { teamCalendar, teamReport, validCalendarRange } from "../reports/team";
+import { ReportQuery, reportWindow } from "../reports/window";
 import type { AppEnv } from "../types";
 
-const ReportQuery = z.object({
-  period: z.enum(["30", "90", "365", "all"]).default("90"),
-  currency: z.string().regex(/^[A-Z]{3}$/).optional(),
-});
+export { median } from "../reports/stats";
+
+/** The fields every tab's answer starts with, so the toolbar can show the period and currency it was built for. */
+const header = (ctx: ReportContext) => ({ period: ctx.period, currency: ctx.currency, currencies: ctx.currencies });
+
+const DocumentsQuery = z.object({ days: z.enum(["14", "30"]).default("14") });
+const CalendarQuery = z.object({ from: z.iso.datetime(), to: z.iso.datetime() });
 
 /** A deal closed in the period, with the costs logged on it in the report currency. */
 interface ClosedDeal {
@@ -25,13 +38,6 @@ interface ClosedDeal {
   owner_email: string | null;
   channel: string | null;
   costs: number;
-}
-
-export function median(values: number[]): number | null {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[mid]! : Math.round((sorted[mid - 1]! + sorted[mid]!) / 2);
 }
 
 /**
@@ -56,12 +62,6 @@ function figures(deals: ClosedDeal[], currency: string) {
   };
 }
 
-function groupBy<T>(items: T[], keyOf: (item: T) => string): Map<string, T[]> {
-  const groups = new Map<string, T[]>();
-  for (const item of items) groups.set(keyOf(item), [...(groups.get(keyOf(item)) ?? []), item]);
-  return groups;
-}
-
 /** Reports (design §3): how deals end, how long they take, and what they cost. Sales see their own under the switch. */
 export const reportRoutes = new Hono<AppEnv>()
   .use("*", requireUser)
@@ -70,7 +70,8 @@ export const reportRoutes = new Hono<AppEnv>()
     const db = c.env.DB;
     const currencies = await getCurrencies(db);
     const currency = params.currency && currencies.enabled.includes(params.currency) ? params.currency : currencies.default;
-    const since = params.period === "all" ? "" : new Date(Date.now() - Number(params.period) * DAY).toISOString();
+    // The same window as the other tabs, so one period gives one set of numbers.
+    const since = reportWindow(params.period).since;
     const scope = scopeFilter(await ownerScope(c), "d.owner_id");
 
     const [closed, pipeline] = await db.batch([
@@ -111,4 +112,33 @@ export const reportRoutes = new Hono<AppEnv>()
         amount: s.amount,
       })),
     });
+  })
+  .get("/overview", async (c) => {
+    const ctx = await reportContext(c);
+    return c.json({ ...header(ctx), ...(await overviewReport(ctx)) });
+  })
+  .get("/pipeline", async (c) => {
+    const ctx = await reportContext(c);
+    return c.json({ ...header(ctx), ...(await pipelineReport(ctx)) });
+  })
+  .get("/leads", async (c) => {
+    const ctx = await reportContext(c);
+    return c.json({ ...header(ctx), ...(await leadFlowReport(ctx)) });
+  })
+  .get("/team", async (c) => {
+    const ctx = await reportContext(c);
+    return c.json({ ...header(ctx), ...(await teamReport(ctx)) });
+  })
+  .get("/team/calendar", async (c) => {
+    const { from, to } = parseQuery(CalendarQuery, c.req.query());
+    if (!validCalendarRange(from, to)) throw new AppError(400, "invalid_input", "Pick a range of up to six weeks.");
+    return c.json(await teamCalendar(c.env.DB, await ownerScope(c), from, to));
+  })
+  .get("/billing", async (c) => {
+    const ctx = await reportContext(c);
+    return c.json({ ...header(ctx), ...(await billingReport(ctx)) });
+  })
+  .get("/documents", async (c) => {
+    const { days } = parseQuery(DocumentsQuery, c.req.query());
+    return c.json({ days: Number(days), ...(await documentsReport(c.env.DB, await ownerScope(c), Number(days))) });
   });

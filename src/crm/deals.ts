@@ -72,12 +72,15 @@ const DEAL_FROM = `FROM deals d
 
 export const DEAL_SELECT = `SELECT ${DEAL_COLUMNS} ${DEAL_FROM}`;
 
-/** The board card shows the deal's next open task, so the board query carries it along. */
-export const BOARD_SELECT = `SELECT ${DEAL_COLUMNS},
-  (SELECT a.subject FROM activities a WHERE a.deal_id = d.id AND a.type = 'task' AND a.done_at IS NULL AND a.archived_at IS NULL
+/** The deal's (alias d) next open task: soonest due first, undated last. Reports read it as the board does. */
+export const NEXT_TASK_COLUMNS = `(SELECT a.subject FROM activities a WHERE a.deal_id = d.id AND a.type = 'task' AND a.done_at IS NULL AND a.archived_at IS NULL
     ORDER BY a.due_at IS NULL, a.due_at, a.created_at LIMIT 1) AS next_task_subject,
   (SELECT a.due_at FROM activities a WHERE a.deal_id = d.id AND a.type = 'task' AND a.done_at IS NULL AND a.archived_at IS NULL
-    ORDER BY a.due_at IS NULL, a.due_at, a.created_at LIMIT 1) AS next_task_due
+    ORDER BY a.due_at IS NULL, a.due_at, a.created_at LIMIT 1) AS next_task_due`;
+
+/** The board card shows the deal's next open task, so the board query carries it along. */
+export const BOARD_SELECT = `SELECT ${DEAL_COLUMNS},
+  ${NEXT_TASK_COLUMNS}
   ${DEAL_FROM}`;
 
 export const dealTeam = (row: Pick<DealRow, "team_json">): TeamMember[] => JSON.parse(row.team_json || "[]") as TeamMember[];

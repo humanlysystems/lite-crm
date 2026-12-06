@@ -54,7 +54,11 @@ export interface Deal {
   archivedAt: string | null;
   /** Board only. */
   nextTask?: { subject: string; dueAt: string | null } | null;
+  /** Board only: why the deal needs attention, by the rule Reports › Pipeline counts. */
+  attention?: DealAttention | null;
 }
+
+export type DealAttention = "task_overdue" | "stalled" | "close_passed";
 
 export type PocOutcome = "running" | "passed" | "failed" | "extended";
 

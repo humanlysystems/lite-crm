@@ -3,7 +3,7 @@ import { api } from "../../lib/api";
 import { dueDay } from "../../lib/format";
 import { errorMessage } from "../../lib/errors";
 import { type Invoice, invoiceMoney, invoiceTitle, statusClass, statusLabel } from "../../lib/invoices";
-import { navigate } from "../../lib/router";
+import { navigate, queryChoice } from "../../lib/router";
 
 // App-only: the mock has no invoice list. It follows the mock's list pattern (Leads, Approvals): a seg filter in
 // the toolbar and a table.grid with Number, Customer (deal under it), Status, Amount and Due.
@@ -21,7 +21,7 @@ const FILTERS: { filter: Filter; label: string; phone: boolean }[] = [
 
 /** Every invoice and credit note, drafts first, newest next. Invoices start from a won deal, so there's no New button here. */
 export function InvoicesView({ canExport }: { canExport: boolean }) {
-  const [filter, setFilter] = useState<Filter>("all");
+  const [filter, setFilter] = useState<Filter>(() => queryChoice("status", FILTERS.map((f) => f.filter), "all"));
   const [invoices, setInvoices] = useState<Invoice[] | null>(null);
   const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [error, setError] = useState("");

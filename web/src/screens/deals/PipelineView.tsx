@@ -1,10 +1,10 @@
-import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "../../components/Icon";
 import { api } from "../../lib/api";
 import { avatarStyle } from "../../lib/avatar";
 import { newDealCurrency, useProfiles } from "../../lib/business-profiles";
-import { type Deal, type Stage, useCurrencies } from "../../lib/deals";
+import { type Deal, type DealAttention, type Stage, useCurrencies } from "../../lib/deals";
 import { personLabel } from "../../lib/directory";
 import { errorMessage } from "../../lib/errors";
 import { shortWhen } from "../../lib/format";
@@ -376,9 +376,13 @@ export function PipelineView({ me }: { me: Me }) {
   );
 }
 
+/** The card's left edge: red for an overdue task, amber for no next step or a long stay. A passed close date has none. */
+const EDGE_COLOR: Partial<Record<DealAttention, string>> = { task_overdue: "var(--bad)", stalled: "var(--warn)" };
+
 function DealCard({ deal, canWrite, onMenu }: { deal: Deal; canWrite: boolean; onMenu: (deal: Deal, trigger: HTMLElement) => void }) {
+  const edge = deal.attention ? EDGE_COLOR[deal.attention] : undefined;
   return (
-    <article className="card" data-id={deal.id} tabIndex={0} aria-label={deal.name}>
+    <article className={edge ? "card edge" : "card"} style={edge ? ({ "--c": edge } as CSSProperties) : undefined} data-id={deal.id} tabIndex={0} aria-label={deal.name}>
       {canWrite && (
         <button className="more" type="button" aria-label={`Move ${deal.name}`} aria-haspopup="menu" onClick={(e) => onMenu(deal, e.currentTarget)}>
           <Icon name="dots" />

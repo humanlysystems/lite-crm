@@ -70,18 +70,19 @@ test("an Admin checks a Pipedrive file, imports it, exports leads and finds both
   await expect(entries).toContainText("Export downloaded");
 });
 
-test("Reports shows the summary and switches period", async ({ page, isMobile }) => {
+test("Reports opens on Overview, then shows the Sales summary and switches period", async ({ page }) => {
   const manager = seedUser("manager", "Max Manager");
   await signIn(page, manager.id);
   await page.goto("/reports");
   await expect(page.getByRole("heading", { name: "Reports" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Overview" })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Sales" }).click();
+  await expect(page).toHaveURL(/\/reports\/sales$/);
   const summary = page.getByLabel("Summary");
   await expect(summary).toContainText("Win rate");
   await expect(summary).toContainText("Cost per won deal");
-  // Phones show the two middle periods only, as the mock's phone toolbars drop secondary filters.
-  const period = isMobile ? "12 months" : "All time";
-  await page.getByRole("button", { name: period }).click();
-  await expect(page.getByRole("button", { name: period })).toHaveAttribute("aria-pressed", "true");
+  await page.getByLabel("Period").selectOption("all");
+  await expect(page.getByLabel("Period")).toHaveValue("all");
   await expect(page.getByLabel("Open pipeline")).toBeVisible();
 });
 

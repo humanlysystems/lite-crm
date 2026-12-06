@@ -6,7 +6,7 @@ import { avatarStyle } from "../lib/avatar";
 import { initials } from "../lib/initials";
 import { type Me, type MeChange, canWriteInvoices, rolesLabel } from "../lib/types";
 import { CompanyNameDialog } from "./CompanyNameDialog";
-import { ReportsView } from "./ReportsView";
+import { ReportsView } from "./reports/ReportsView";
 import { ApprovalsView } from "./invoices/ApprovalsView";
 import { DocumentPage } from "./documents/DocumentPage";
 import { InvoicePage } from "./invoices/InvoicePage";
@@ -106,7 +106,7 @@ export function Shell({ me, onCompanySaved, onMeChanged }: { me: Me; onCompanySa
   let view;
   if (current(path, "/settings")) view = <Settings me={me} path={path} onCompanySaved={onCompanySaved} onMeChanged={onMeChanged} />;
   else if (current(path, "/tasks")) view = <TasksView me={user} />;
-  else if (current(path, "/reports")) view = <ReportsView />;
+  else if (current(path, "/reports")) view = <ReportsView me={me} />;
   else if (under(path, "/documents") && recordId(path)) view = <DocumentPage key={recordId(path)} me={me} id={recordId(path)!} />;
   else if (under(path, "/invoices") && recordId(path)) view = <InvoicePage key={recordId(path)} me={me} id={recordId(path)!} />;
   else if (current(path, "/approvals") && approver) view = <ApprovalsView />;
