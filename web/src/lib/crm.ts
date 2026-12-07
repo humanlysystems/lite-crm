@@ -1,4 +1,5 @@
 // Shapes the Worker's CRM routes return (src/crm/*, src/routes/*). Kept by hand: small and stable.
+import type { Role } from "./types";
 
 export interface Owner {
   id: string;
@@ -38,6 +39,14 @@ export interface LeadSource {
   landingPage: string;
 }
 
+/** Someone on a deal's or lead's team, with their main role for the Team box's second line. */
+export interface TeamMember {
+  id: string;
+  name: string;
+  email: string;
+  role: Role;
+}
+
 export interface Lead {
   id: string;
   name: string;
@@ -48,6 +57,10 @@ export interface Lead {
   message: string;
   status: LeadStatus;
   owner: Owner | null;
+  /** The owner's main role ("sales"), for the Team box. */
+  ownerRole: Role | null;
+  /** People who work the lead with its owner, oldest first. */
+  team: TeamMember[];
   source: LeadSource;
   consent: string;
   /** Submitted fields no lead column took (forms, API, hooks). */
@@ -127,7 +140,7 @@ export interface EventEntry {
     from?: string;
     poc?: { from: string; to: string };
     dealId?: string | null;
-    /** deal.team_added / deal.team_removed: who joined or left, and their name as the timeline read it. */
+    /** deal.team_added, lead.team_added and their team_removed: who joined or left, and their name as the timeline read it. */
     member?: string;
     memberName?: string;
   };

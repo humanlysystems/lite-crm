@@ -1,14 +1,12 @@
 import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "../../components/Icon";
+import { PeopleAvatars } from "../../components/PeopleAvatars";
 import { api } from "../../lib/api";
-import { avatarStyle } from "../../lib/avatar";
 import { newDealCurrency, useProfiles } from "../../lib/business-profiles";
 import { type Deal, type DealAttention, type Stage, useCurrencies } from "../../lib/deals";
-import { personLabel } from "../../lib/directory";
 import { errorMessage } from "../../lib/errors";
 import { shortWhen } from "../../lib/format";
-import { initials } from "../../lib/initials";
 import { formatMoney, totalsByCurrency } from "../../lib/money";
 import { navigate } from "../../lib/router";
 import { canWriteCrm, type Me } from "../../lib/types";
@@ -395,29 +393,9 @@ function DealCard({ deal, canWrite, onMenu }: { deal: Deal; canWrite: boolean; o
       <div className="row2">
         <span className="money num">{formatMoney(deal.amount, deal.currency)}</span>
         <span style={{ flex: 1 }} />
-        <CardPeople deal={deal} />
+        <PeopleAvatars owner={deal.owner} team={deal.team} />
       </div>
     </article>
-  );
-}
-
-const CARD_AVATARS = 3;
-
-/** Owner first, then the team, overlapping; past three, "+N" (mock deal-teams, frame 3). */
-function CardPeople({ deal }: { deal: Deal }) {
-  const people = [...(deal.owner ? [deal.owner] : []), ...deal.team];
-  if (people.length === 0) return <span className="faint">Unassigned</span>;
-  const title = people.map((person, i) => (i === 0 && deal.owner ? `${personLabel(person)} (owner)` : personLabel(person))).join(", ");
-  const hidden = people.length - CARD_AVATARS;
-  return (
-    <span className="avatars" title={title}>
-      {people.slice(0, CARD_AVATARS).map((person) => (
-        <span key={person.id} className="avatar" style={avatarStyle(person.id)}>
-          {initials(person.name, person.email)}
-        </span>
-      ))}
-      {hidden > 0 && <span className="more-n">+{hidden}</span>}
-    </span>
   );
 }
 

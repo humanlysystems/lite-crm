@@ -3,6 +3,8 @@ import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { DAY } from "../lib/time";
 import { type OwnerColumns, notFound, ownerJson } from "./common";
+import { type TeamMember, parseTeam, teamJsonColumn } from "./teams";
+export type { TeamMember } from "./teams";
 import { canSee } from "./visibility";
 import { assertEnabledCurrency } from "./currencies";
 import { DEFAULT_PROFILE_ID_SQL } from "../invoices/billing-settings";
@@ -48,20 +50,12 @@ export interface DealRow extends OwnerColumns {
   owner_role: string | null;
 }
 
-export interface TeamMember {
-  id: string;
-  name: string;
-  email: string;
-  /** The person's main role, for the Team box's second line. */
-  role: string;
-}
 
 const DEAL_COLUMNS = `d.*, o.name AS owner_name, o.email AS owner_email, o.role AS owner_role,
   co.name AS company_name, co.owner_id AS company_owner_id,
   p.first_name AS primary_first, p.last_name AS primary_last, p.owner_id AS primary_owner_id,
   s.name AS stage_name, s.probability AS stage_probability, r.label AS close_reason_label,
-  (SELECT json_group_array(json_object('id', m.id, 'name', m.name, 'email', m.email, 'role', m.role))
-     FROM (SELECT u.id, u.name, u.email, u.role FROM deal_team t JOIN users u ON u.id = t.user_id WHERE t.deal_id = d.id ORDER BY t.added_at, u.id) m) AS team_json`;
+  ${teamJsonColumn("deals", "d")}`;
 
 const DEAL_FROM = `FROM deals d
   LEFT JOIN users o ON o.id = d.owner_id
@@ -83,7 +77,7 @@ export const BOARD_SELECT = `SELECT ${DEAL_COLUMNS},
   ${NEXT_TASK_COLUMNS}
   ${DEAL_FROM}`;
 
-export const dealTeam = (row: Pick<DealRow, "team_json">): TeamMember[] => JSON.parse(row.team_json || "[]") as TeamMember[];
+export const dealTeam = (row: Pick<DealRow, "team_json">): TeamMember[] => parseTeam(row);
 
 /**
  * `related` is relatedScope() of the reader (null: no limit, as for webhooks); when set it is the reader's own id.

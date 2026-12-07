@@ -1,5 +1,5 @@
 import { notFound } from "../crm/common";
-import { scopeFilter } from "../crm/visibility";
+import { scopeFilter, visibleFilter } from "../crm/visibility";
 import { type BusinessProfile, getBusinessProfile, getBusinessProfileForDeal } from "../invoices/billing-settings";
 import { formatAmount } from "../invoices/render";
 import { getTimeZone } from "../settings-repo";
@@ -326,10 +326,11 @@ export async function signerJobTitles(db: D1Database, emails: readonly string[],
   if (wanted.length === 0) return titles;
   const marks = wanted.map(() => "?").join(", ");
   const scope = scopeFilter(viewerOwnerScope, "owner_id");
+  const leadScope = visibleFilter(viewerOwnerScope, "leads", "l");
   const [leads, contacts] = await Promise.all([
     db
-      .prepare(`SELECT email, title FROM leads WHERE email IN (${marks}) AND title != ''${scope.sql} ORDER BY created_at`)
-      .bind(...wanted, ...scope.binds)
+      .prepare(`SELECT l.email, l.title FROM leads l WHERE l.email IN (${marks}) AND l.title != ''${leadScope.sql} ORDER BY l.created_at`)
+      .bind(...wanted, ...leadScope.binds)
       .all<{ email: string; title: string }>(),
     db
       .prepare(`SELECT email, title FROM contacts WHERE email IN (${marks}) AND title != ''${scope.sql}`)

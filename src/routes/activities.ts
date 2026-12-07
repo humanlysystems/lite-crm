@@ -1,5 +1,6 @@
 import { limitedSalespersonSql } from "../auth/roles";
 import { Hono } from "hono";
+import type { TeamKind } from "../crm/teams";
 import { z } from "zod";
 import { auditStatement } from "../audit";
 import { requireUser } from "../auth/require-user";
@@ -73,11 +74,18 @@ interface ActivityRow {
   deal_id: string | null;
 }
 
-/** Whether both people are the deal's owner or on its team. */
-async function bothWorkDeal(db: D1Database, dealId: string, first: string, second: string): Promise<boolean> {
-  const works = "(d.owner_id = ? OR EXISTS (SELECT 1 FROM deal_team t WHERE t.deal_id = d.id AND t.user_id = ?))";
-  const row = await db.prepare(`SELECT 1 AS yes FROM deals d WHERE d.id = ? AND ${works} AND ${works}`).bind(dealId, first, first, second, second).first();
+/** Whether both people are the deal's (or lead's) owner or on its team. */
+async function bothWork(db: D1Database, kind: TeamKind, id: string, first: string, second: string): Promise<boolean> {
+  const [team, key] = kind === "deals" ? ["deal_team", "deal_id"] : ["lead_team", "lead_id"];
+  const works = `(r.owner_id = ? OR EXISTS (SELECT 1 FROM ${team} t WHERE t.${key} = r.id AND t.user_id = ?))`;
+  const row = await db.prepare(`SELECT 1 AS yes FROM ${kind} r WHERE r.id = ? AND ${works} AND ${works}`).bind(id, first, first, second, second).first();
   return row !== null;
+}
+
+/** On a deal or lead, the owner and its team work together, so one may tick or edit the other's entries there. */
+async function worksWith(db: D1Database, row: ActivityRow, first: string, second: string): Promise<boolean> {
+  if (row.deal_id && (await bothWork(db, "deals", row.deal_id, first, second))) return true;
+  return row.lead_id !== null && (await bothWork(db, "leads", row.lead_id, first, second));
 }
 
 export const activityRoutes = new Hono<AppEnv>()
@@ -140,8 +148,8 @@ export const activityRoutes = new Hono<AppEnv>()
       const other = await c.env.DB.prepare(`SELECT ${limitedSalespersonSql("o")} AS limited FROM users o WHERE o.id = ?`)
         .bind(belongsTo)
         .first<{ limited: number }>();
-      // v3 differs: on a deal, the owner and its team work together, so one may tick or edit the other's entries there.
-      if (other?.limited && !(row.deal_id && (await bothWorkDeal(c.env.DB, row.deal_id, scope, belongsTo)))) throw notFound();
+      // v3 differs: on a deal or lead, the owner and its team work together, so one may tick or edit the other's entries there.
+      if (other?.limited && !(await worksWith(c.env.DB, row, scope, belongsTo))) throw notFound();
     }
     if (body.done !== undefined && row.type !== "task") throw new AppError(400, "invalid_input", "Only tasks can be marked done.");
     // Anyone who can write may tick a task off; only the author or an Admin may reword what someone wrote.

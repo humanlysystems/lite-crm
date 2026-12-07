@@ -28,10 +28,11 @@ import {
   todayUtc,
 } from "../crm/deals";
 import { newDealCurrency } from "../crm/currencies";
+import { addMemberStatements, ownerChangeTeamStatements, removeMemberStatements } from "../crm/teams";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
-import { assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleFilter } from "../crm/visibility";
-import { type ColumnValues, type Guard, changeDetail, changedFields, guardedAuditStatement, ifWritten, versionedUpdate } from "../crm/versioned-write";
+import { assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleFilter, visibleSqlWithParam } from "../crm/visibility";
+import { type ColumnValues, type Guard, changeDetail, changedFields, ifWritten, versionedUpdate } from "../crm/versioned-write";
 import { dealEventData, emitSafely } from "../events";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
@@ -213,7 +214,10 @@ async function dealDetail(db: D1Database, row: DealRow, access: { scope: string 
       .all<{ id: string; date: string; category: string; amount: number; currency: string; note: string; created_by_name: string | null }>(),
     loadPoc(db, id),
     row.source_lead_id
-      ? db.prepare("SELECT created_at, name, email, owner_id FROM leads WHERE id = ?").bind(row.source_lead_id).first<{ created_at: string; name: string; email: string | null; owner_id: string | null }>()
+      ? db
+          .prepare(`SELECT created_at, name, email, COALESCE(${visibleSqlWithParam("leads", "leads", "?2")}, 0) AS can_open FROM leads WHERE id = ?1`)
+          .bind(row.source_lead_id, access.scope)
+          .first<{ created_at: string; name: string; email: string | null; can_open: number }>()
       : Promise.resolve(null),
   ]);
 
@@ -278,7 +282,7 @@ async function dealDetail(db: D1Database, row: DealRow, access: { scope: string 
     },
     // The timeline's first line reads "Created from lead <name>" (mock), so the page needs the lead's name; only
     // when the reader could open that lead themself (another rep's lead stays unnamed under own-records).
-    sourceLead: lead && canSee(access.scope, lead.owner_id) ? { name: lead.name || lead.email || "" } : null,
+    sourceLead: lead && (access.scope === null || lead.can_open === 1) ? { name: lead.name || lead.email || "" } : null,
     cycle: {
       leadToDealDays: lead ? daysBetween(lead.created_at, row.created_at) : null,
       daysOpen: daysBetween(row.created_at, row.closed_at ?? now),
@@ -286,26 +290,6 @@ async function dealDetail(db: D1Database, row: DealRow, access: { scope: string 
     },
     timeline: await loadTimeline(db, "deal", id, access.related, workers),
   };
-}
-
-/**
- * Team rows that follow an owner change: the new owner leaves the team and the previous owner joins it, if they
- * are still active and in a deal role. Guarded by the deal's write, so a refused change touches neither.
- */
-function ownerChangeTeamStatements(db: D1Database, dealId: string, previousOwner: string | null, nextOwner: string | null, actorId: string, at: string, guard: Guard): D1PreparedStatement[] {
-  const statements: D1PreparedStatement[] = [];
-  if (nextOwner) statements.push(db.prepare(`DELETE FROM deal_team WHERE deal_id = ? AND user_id = ? AND ${guard.sql}`).bind(dealId, nextOwner, ...guard.binds));
-  if (previousOwner) {
-    statements.push(
-      db
-        .prepare(
-          `INSERT OR IGNORE INTO deal_team (deal_id, user_id, added_by, added_at)
-           SELECT ?, ?, ?, ? WHERE ${guard.sql} AND EXISTS (SELECT 1 FROM users u WHERE u.id = ? AND u.active = 1 AND ${worksDealsSql("u")})`,
-        )
-        .bind(dealId, previousOwner, actorId, at, ...guard.binds, previousOwner),
-    );
-  }
-  return statements;
 }
 
 export const dealRoutes = new Hono<AppEnv>()
@@ -476,7 +460,7 @@ export const dealRoutes = new Hono<AppEnv>()
               .bind(id, newPrimary, at, ...guard.binds),
           );
         }
-        if ("owner_id" in changed) statements.push(...ownerChangeTeamStatements(db, id, current.owner_id, body.ownerId ?? null, actor.id, at, guard));
+        if ("owner_id" in changed) statements.push(...ownerChangeTeamStatements(db, "deals", id, { previousOwner: current.owner_id, nextOwner: body.ownerId ?? null }, actor.id, at, guard));
         return statements;
       },
     });
@@ -586,28 +570,7 @@ export const dealRoutes = new Hono<AppEnv>()
     if (deal.owner_id === userId) throw new AppError(400, "already_owner", "They own this deal already.");
     const person = await db.prepare(`SELECT u.id FROM users u WHERE u.id = ? AND u.active = 1 AND ${worksDealsSql("u")}`).bind(userId).first();
     if (!person) throw new AppError(400, "invalid_team_member", "Pick an active Admin, Manager or Sales person.");
-    const at = nowIso();
-    // The insert re-checks everything the checks above read, so a deal archived, a person made owner, a person turned
-    // off or moved out of a deal role, or a limited rep taken off the deal in the meantime doesn't end up on the team.
-    // The audit row is written only when this request's own row went in, and once: its detail carries the row's
-    // added_at, so a same-millisecond repeat by the same person finds the first one's entry.
-    const callerSees = visibleFilter(await ownerScope(c), "deals", "dx");
-    const added: Guard = {
-      sql: `EXISTS (SELECT 1 FROM deal_team WHERE deal_id = ? AND user_id = ? AND added_at = ? AND added_by = ?)
-        AND NOT EXISTS (SELECT 1 FROM audit_log WHERE object_type = 'deal' AND object_id = ? AND action = 'deal.team_added'
-                          AND json_extract(detail, '$.member') = ? AND json_extract(detail, '$.addedAt') = ?)`,
-      binds: [id, userId, at, actorId, id, userId, at],
-    };
-    await db.batch([
-      db
-        .prepare(
-          `INSERT OR IGNORE INTO deal_team (deal_id, user_id, added_by, added_at)
-           SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM deals dx WHERE dx.id = ? AND dx.archived_at IS NULL AND dx.owner_id IS NOT ?${callerSees.sql})
-             AND EXISTS (SELECT 1 FROM users u WHERE u.id = ? AND u.active = 1 AND ${worksDealsSql("u")})`,
-        )
-        .bind(id, userId, actorId, at, id, userId, ...callerSees.binds, userId),
-      guardedAuditStatement(db, added, { actorId, action: "deal.team_added", objectType: "deal", objectId: id, detail: { member: userId, addedAt: at } }),
-    ]);
+    await db.batch(addMemberStatements(db, "deals", id, userId, actorId, nowIso(), await ownerScope(c)));
     return c.json({ deal: dealJson(await loadDeal(db, id), await relatedScope(c)) });
   })
 
@@ -618,16 +581,7 @@ export const dealRoutes = new Hono<AppEnv>()
     const actorId = c.get("user").id;
     const deal = await loadDeal(db, id);
     if (deal.archived_at) throw new AppError(409, "archived", "Restore this deal before changing it.");
-    // Both statements re-check that the deal is still live and the caller can still see it, in case either changed
-    // after the checks above.
-    const callerSees = visibleFilter(await ownerScope(c), "deals", "dx");
-    const live = `EXISTS (SELECT 1 FROM deals dx WHERE dx.id = ? AND dx.archived_at IS NULL${callerSees.sql})`;
-    const liveBinds = [id, ...callerSees.binds];
-    const onTeam: Guard = { sql: `EXISTS (SELECT 1 FROM deal_team WHERE deal_id = ? AND user_id = ?) AND ${live}`, binds: [id, userId, ...liveBinds] };
-    await db.batch([
-      guardedAuditStatement(db, onTeam, { actorId, action: "deal.team_removed", objectType: "deal", objectId: id, detail: { member: userId } }),
-      db.prepare(`DELETE FROM deal_team WHERE deal_id = ? AND user_id = ? AND ${live}`).bind(id, userId, ...liveBinds),
-    ]);
+    await db.batch(removeMemberStatements(db, "deals", id, userId, actorId, await ownerScope(c)));
     // Taking yourself off a deal you can only see through the team leaves nothing to show you.
     if (!(await canSeeRecord(db, await ownerScope(c), "deals", id))) return c.json({ deal: null });
     return c.json({ deal: dealJson(await loadDeal(db, id), await relatedScope(c)) });

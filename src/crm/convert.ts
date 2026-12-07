@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { worksDealsSql } from "../auth/roles";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { notFound, text } from "./common";
@@ -172,7 +173,7 @@ export async function convertLead(
       const statements: D1PreparedStatement[] = [];
       if (newCompany && companyId) statements.push(...newCompanyStatements(db, guard, companyId, newCompany, ownerId, actorId, at));
       if (createContact) statements.push(...newContactStatements(db, guard, contactId, lead, companyId, ownerId, source, actorId, at));
-      if (deal) statements.push(...newDealStatements(db, deal, actorId, at, guard));
+      if (deal) statements.push(...newDealStatements(db, deal, actorId, at, guard), carryTeamStatement(db, guard, lead.id, deal.id, ownerId, actorId, at));
       // Set after the contact exists: leads.matched_contact_id is a foreign key, checked per statement.
       statements.push(db.prepare("UPDATE leads SET matched_contact_id = ? WHERE id = ? AND last_write_id = ?").bind(contactId, lead.id, writeId));
       // The lead's notes and tasks follow it onto the contact (and the deal), and stay on the lead too.
@@ -185,6 +186,20 @@ export async function convertLead(
     },
   });
   return result;
+}
+
+/**
+ * The lead's team becomes the deal's team (mock lead-teams, frame 3), less the deal's owner, who is never a team row,
+ * and anyone who no longer works records. The lead keeps its own team rows as history.
+ */
+function carryTeamStatement(db: D1Database, guard: Guard, leadId: string, dealId: string, dealOwnerId: string, actorId: string, at: string): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT OR IGNORE INTO deal_team (deal_id, user_id, added_by, added_at)
+       SELECT ?, t.user_id, ?, ? FROM lead_team t JOIN users u ON u.id = t.user_id
+        WHERE t.lead_id = ? AND t.user_id != ? AND u.active = 1 AND ${worksDealsSql("u")} AND ${guard.sql}`,
+    )
+    .bind(dealId, actorId, at, leadId, dealOwnerId, ...guard.binds);
 }
 
 function newCompanyStatements(

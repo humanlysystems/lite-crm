@@ -4,7 +4,7 @@ import { auditStatement } from "../audit";
 import { requireUser } from "../auth/require-user";
 import { archiveRoutes } from "../crm/archive";
 import { ListQuery, type OwnerColumns, PAGE_SIZE, VersionBody, notFound, ownerJson, pageOf, parseQuery, requireWriter, text } from "../crm/common";
-import { assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleColumn, visibleFilter } from "../crm/visibility";
+import { assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleColumn, visibleFilter, visibleSqlWithParam } from "../crm/visibility";
 import { LinkedInUrlSchema } from "../crm/linkedin-url";
 import { normaliseEmail } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
@@ -152,15 +152,15 @@ export const contactRoutes = new Hono<AppEnv>()
     const [scope, related] = [await ownerScope(c), await relatedScope(c)];
     // Leads whose email matched this contact (design §3 dedupe rule 1): shown so nobody works the same person twice.
     const { results: leads } = await c.env.DB.prepare(
-      `SELECT id, name, status, created_at, owner_id FROM leads
-        WHERE matched_contact_id = ?1 AND archived_at IS NULL AND (?2 IS NULL OR owner_id = ?2) ORDER BY id DESC LIMIT 50`,
+      `SELECT id, name, status, created_at, COALESCE(${visibleSqlWithParam("leads", "leads", "?3")}, 0) AS can_open FROM leads
+        WHERE matched_contact_id = ?1 AND archived_at IS NULL AND (?2 IS NULL OR ${visibleSqlWithParam("leads", "leads", "?2")}) ORDER BY id DESC LIMIT 50`,
     )
-      .bind(id, related)
-      .all<{ id: string; name: string; status: string; created_at: string; owner_id: string | null }>();
+      .bind(id, related, scope)
+      .all<{ id: string; name: string; status: string; created_at: string; can_open: number }>();
     const companyVisible = row.company_id !== null && related !== null && (await canSeeRecord(c.env.DB, related, "companies", row.company_id));
     return c.json({
       contact: contactJson(row, related, companyVisible),
-      leads: leads.map((l) => ({ id: l.id, name: l.name, status: l.status, createdAt: l.created_at, canOpen: canSee(scope, l.owner_id) })),
+      leads: leads.map((l) => ({ id: l.id, name: l.name, status: l.status, createdAt: l.created_at, canOpen: scope === null || l.can_open === 1 })),
       timeline: await loadTimeline(c.env.DB, "contact", id, related),
     });
   })

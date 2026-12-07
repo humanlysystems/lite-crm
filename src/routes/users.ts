@@ -111,9 +111,9 @@ function revokeSessionsIfApplied(db: D1Database, id: string, at: string, actorId
     .bind(at, id, id, at, actorId);
 }
 
-/** Someone who no longer works deals (deactivated, or moved to Accounts or Viewer) leaves every deal team. */
-function leaveDealTeamsIfApplied(db: D1Database, id: string, at: string, actorId: string) {
-  return db.prepare(`DELETE FROM deal_team WHERE user_id = ? AND ${APPLIED}`).bind(id, id, at, actorId);
+/** Someone who no longer works records (deactivated, or moved to Accounts or Viewer) leaves every deal and lead team. */
+function leaveTeamsIfApplied(db: D1Database, id: string, at: string, actorId: string) {
+  return ["deal_team", "lead_team"].map((team) => db.prepare(`DELETE FROM ${team} WHERE user_id = ? AND ${APPLIED}`).bind(id, id, at, actorId));
 }
 
 /** The person who takes over a deleted person's records: active, not the one being deleted, and able to own deals. */
@@ -311,7 +311,7 @@ export const userRoutes = new Hono<AppEnv>()
       }),
     ];
     if (active === 0) statements.push(revokeSessionsIfApplied(c.env.DB, id, at, actor.id));
-    if (active === 0 || !worksDeals([role, ...extraRoles])) statements.push(leaveDealTeamsIfApplied(c.env.DB, id, at, actor.id));
+    if (active === 0 || !worksDeals([role, ...extraRoles])) statements.push(...leaveTeamsIfApplied(c.env.DB, id, at, actor.id));
     const [update] = await c.env.DB.batch(statements);
     if (update!.meta.changes === 0) throw removesAdmin ? lastAdminError() : new AppError(404, "not_found", "Not found.");
     return c.json({

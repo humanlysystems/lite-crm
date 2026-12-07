@@ -93,7 +93,7 @@ export function markDeletedStatement(db: D1Database, s: DeleteStamp, recipientId
 const appliedSql = (first: number) => `EXISTS (SELECT 1 FROM users WHERE id = ?${first} AND deleted_at = ?${first + 1} AND updated_by = ?${first + 2})`;
 
 /**
- * Signs them out, removes their passkeys and unused sign-in links, and takes them off every deal team. Approvals
+ * Signs them out, removes their passkeys and unused sign-in links, and takes them off every deal and lead team. Approvals
  * waiting on them by name go to any approver instead, so an invoice or document isn't stuck on someone gone.
  */
 export function cutAccessStatements(db: D1Database, s: DeleteStamp): D1PreparedStatement[] {
@@ -103,6 +103,7 @@ export function cutAccessStatements(db: D1Database, s: DeleteStamp): D1PreparedS
     guarded("DELETE FROM passkeys WHERE user_id = ?1"),
     guarded("DELETE FROM login_tokens WHERE user_id = ?1 AND used_at IS NULL"),
     guarded("DELETE FROM deal_team WHERE user_id = ?1"),
+    guarded("DELETE FROM lead_team WHERE user_id = ?1"),
     guarded("UPDATE route_recipients SET user_id = NULL WHERE user_id = ?1 AND role = 'approve' AND status = 'waiting'"),
   ];
 }
@@ -136,10 +137,11 @@ export function transferStatements(db: D1Database, s: DeleteStamp, recipientId: 
       )
       .bind(s.userId, auditTimePart, s.at, s.actorId, s.userId, s.at, s.actorId, detail),
   );
-  // The recipient may already be on the team of a deal they now own; an owner is never a team row.
-  const leaveOwnTeams = db
-    .prepare(`DELETE FROM deal_team WHERE user_id = ?2 AND deal_id IN (SELECT id FROM deals WHERE ${LIVE.deals.where}) AND ${appliedSql(3)}`)
-    .bind(s.userId, recipientId, s.userId, s.at, s.actorId);
+  // The recipient may already be on the team of a deal or lead they now own; an owner is never a team row.
+  const leaveOwnTeams = [
+    db.prepare(`DELETE FROM deal_team WHERE user_id = ?2 AND deal_id IN (SELECT id FROM deals WHERE ${LIVE.deals.where}) AND ${appliedSql(3)}`),
+    db.prepare(`DELETE FROM lead_team WHERE user_id = ?2 AND lead_id IN (SELECT id FROM leads WHERE ${LIVE.leads.where}) AND ${appliedSql(3)}`),
+  ].map((statement) => statement.bind(s.userId, recipientId, s.userId, s.at, s.actorId));
   const moves = AUDITED.map(({ kind }) =>
     db
       .prepare(`UPDATE ${LIVE[kind].table} SET owner_id = ?2, updated_at = ?3, updated_by = ?4, version = version + 1 WHERE ${LIVE[kind].where} AND ${guard}`)
@@ -162,7 +164,7 @@ export function transferStatements(db: D1Database, s: DeleteStamp, recipientId: 
   const intake = INTAKE_TABLES.map((t) =>
     db.prepare(`UPDATE ${t} SET default_owner_id = ?2 WHERE ${INTAKE_WHERE} AND ${appliedSql(3)}`).bind(s.userId, recipientId, s.userId, s.at, s.actorId),
   );
-  return [...audits, leaveOwnTeams, ...moves, joinHistoryDeals, tasks, ...intake];
+  return [...audits, ...leaveOwnTeams, ...moves, joinHistoryDeals, tasks, ...intake];
 }
 
 /**

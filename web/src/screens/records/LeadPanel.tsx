@@ -3,6 +3,7 @@ import { Composer } from "../../components/Composer";
 import { Icon } from "../../components/Icon";
 import { OwnerSelect } from "../../components/OwnerSelect";
 import { PanelHeader, RECORD_AVATAR_STYLE } from "../../components/RecordList";
+import { TeamBox } from "../../components/TeamBox";
 import { Timeline } from "../../components/Timeline";
 import { ApiError, api } from "../../lib/api";
 import { EDITABLE_STATUSES, LEAD_STATUS_LABEL, type Lead, type LeadStatus, type TimelineEntry, announceLeadsChanged, leadName } from "../../lib/crm";
@@ -28,6 +29,8 @@ interface LeadPanelProps {
   flash: string;
   onClose: () => void;
   onChanged: (lead: Lead) => void;
+  /** The reader took themself off a lead they could only see through its team. */
+  onLeft: () => void;
 }
 
 /** Where it came from, without empty rows. A lead typed in by hand has no source. */
@@ -75,7 +78,7 @@ function DuplicateNotice({ contact }: { contact: MatchedContact }) {
   );
 }
 
-export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps) {
+export function LeadPanel({ id, me, flash, onClose, onChanged, onLeft }: LeadPanelProps) {
   const detail = useLoad(() => api<LeadDetail>("GET", `/api/leads/${id}`), [id]);
   const [editing, setEditing] = useState(false);
   const [converting, setConverting] = useState(false);
@@ -205,6 +208,14 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
         </dl>
       </div>
 
+      <TeamBox
+        record={{ kind: "lead", id: lead.id, owner: lead.owner, ownerRole: lead.ownerRole, team: lead.team, label: `${leadName(lead)}'s lead` }}
+        canWrite={editable}
+        // The list's avatars show the team too, so the fresh lead goes back to the list.
+        onChanged={() => void afterWrite(() => api<{ lead: Lead }>("GET", `/api/leads/${lead.id}`))}
+        onLeft={onLeft}
+      />
+
       {Object.keys(lead.extra ?? {}).length > 0 && (
         <>
           <p className="section-title">Other answers</p>
@@ -248,6 +259,8 @@ export function LeadPanel({ id, me, flash, onClose, onChanged }: LeadPanelProps)
           // A contact the rep can't open can't be attached on conversion; they convert to a new contact instead.
           matchedContact={matchedContact?.canOpen ? matchedContact : null}
           suggestedCompany={suggestedCompany}
+          // The deal goes to the lead's owner, or to whoever converts an unowned lead (src/crm/convert.ts).
+          dealOwner={lead.owner ?? me}
           onClose={() => setConverting(false)}
         />
       )}

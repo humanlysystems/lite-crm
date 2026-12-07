@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import { Icon } from "../../components/Icon";
-import { OwnerAvatar } from "../../components/OwnerAvatar";
+import { PeopleAvatars } from "../../components/PeopleAvatars";
 import { type Column, RecordList } from "../../components/RecordList";
 import { LEAD_STATUS_LABEL, type Lead, announceLeadsChanged } from "../../lib/crm";
 import { shortWhen } from "../../lib/format";
@@ -39,7 +39,7 @@ const COLUMNS: Column<Lead>[] = [
     ),
   },
   { header: "Status", show: "mobile", cell: (l) => <span className={`status ${l.status}`}>{LEAD_STATUS_LABEL[l.status]}</span> },
-  { header: "Owner", show: "wide", cell: (l) => <OwnerAvatar owner={l.owner} /> },
+  { header: "Owner", show: "wide", cell: (l) => <PeopleAvatars owner={l.owner} team={l.team} /> },
   { header: "Received", show: "wide", align: "right", cell: (l) => <span className="num faint">{shortWhen(l.createdAt)}</span> },
 ];
 
@@ -113,6 +113,10 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
                     list.replace(lead);
                     // A status or owner change can move it out of this filter; refresh quietly.
                     if (view !== "all") void list.reload();
+                  }}
+                  onLeft={() => {
+                    void list.reload();
+                    close();
                   }}
                 />
               )

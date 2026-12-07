@@ -3,6 +3,7 @@ import { Composer } from "../../components/Composer";
 import { Icon } from "../../components/Icon";
 import { OwnerSelect } from "../../components/OwnerSelect";
 import { Sheet } from "../../components/Sheet";
+import { TeamBox } from "../../components/TeamBox";
 import { Timeline } from "../../components/Timeline";
 import { ApiError, api } from "../../lib/api";
 import { profileName, useProfiles } from "../../lib/business-profiles";
@@ -16,7 +17,7 @@ import { canWriteCrm, canWriteInvoices, type Me } from "../../lib/types";
 import { useLoad } from "../../lib/use-load";
 import { CloseDialog } from "./CloseDialog";
 import { ClosedBanner } from "./ClosedBanner";
-import { CostsBox, NextStepBox, PeopleBox, TeamBox } from "./DealBoxes";
+import { CostsBox, NextStepBox, PeopleBox } from "./DealBoxes";
 import { DealForm } from "./DealForm";
 import { PaperworkBox } from "./PaperworkBox";
 import { PocCard } from "./PocCard";
@@ -206,7 +207,7 @@ export function DealPage({ me, id }: { me: Me; id: string }) {
               onDocumentsLoaded={(docs) => setInvoiceOffered(docs.some((d) => d.status === "completed" && d.options.onComplete.offerInvoice === true))}
             />
             {/* Our side first, then theirs (mock deal-teams, frame 1). */}
-            <TeamBox deal={deal} canWrite={canWrite && !deal.archivedAt} onChanged={reload} onLeft={() => navigate("/pipeline", { replace: true })} />
+            <TeamBox record={{ kind: "deal", id: deal.id, owner: deal.owner, ownerRole: deal.ownerRole, team: deal.team, label: deal.name }} canWrite={canWrite && !deal.archivedAt} onChanged={reload} onLeft={() => navigate("/pipeline", { replace: true })} />
             <PeopleBox dealId={deal.id} people={detail.data.contacts} canWrite={canWrite && !deal.archivedAt} onChanged={reload} />
             <p className="section-title">Details</p>
             <dl className="props">

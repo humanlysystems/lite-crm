@@ -278,10 +278,12 @@ describe("notifications", () => {
     expect(mail).toMatchObject({ to: "rep@notify.example", subject: "New lead: Grace Hopper" });
     expect(mail.text).toContain(`/leads/${given.body.lead.id}`);
 
-    // Reassigning back to yourself queues nothing.
-    const before = jobs.length;
+    // Reassigning back to yourself queues no "New lead". The rep stays on the lead's team, so the team hears of it.
+    const assigned = () => jobs.filter((j) => j.type === "notify.lead_assigned").length;
+    const before = assigned();
     await json(env, cookie, "PATCH", `/api/leads/${given.body.lead.id}`, { version: given.body.lead.version, ownerId: user.id });
-    expect(jobs.length).toBe(before);
+    expect(assigned()).toBe(before);
+    expect(jobs.at(-1)).toEqual({ type: "notify.lead_team_owner_changed", leadId: given.body.lead.id, ownerId: user.id, actorId: user.id });
   });
 
   it("a person renames themselves in Your profile; blank names are refused", async () => {

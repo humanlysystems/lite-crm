@@ -3,7 +3,7 @@ import { z } from "zod";
 import { requireUser } from "../auth/require-user";
 import { parseQuery } from "../crm/common";
 import { containsPattern } from "../crm/like";
-import { ownerScope, visibleColumn, visibleFilter } from "../crm/visibility";
+import { ownerScope, visibleColumn, visibleFilter, visibleSqlWithParam } from "../crm/visibility";
 import type { AppEnv } from "../types";
 
 const SearchQuery = z.object({ q: z.string().trim().min(2).max(80) });
@@ -19,7 +19,7 @@ export const searchRoutes = new Hono<AppEnv>().use("*", requireUser).get("/", as
   const db = c.env.DB;
   // ?2 is the owner a Sales user is limited to; NULL means no limit.
   const scope = await ownerScope(c);
-  // Contacts and companies also count deal teams (src/crm/visibility.ts).
+  // Leads count their team, and contacts and companies count deal teams (src/crm/visibility.ts).
   const contactScope = visibleFilter(scope, "contacts", "p");
   const companyScope = visibleFilter(scope, "companies", "co");
   // A contact seen through a deal the rep works may sit at a company they can't see: its name is left out.
@@ -28,7 +28,7 @@ export const searchRoutes = new Hono<AppEnv>().use("*", requireUser).get("/", as
     db
       .prepare(
         `SELECT id, name, email, company_name, status FROM leads
-          WHERE archived_at IS NULL AND (?2 IS NULL OR owner_id = ?2)
+          WHERE archived_at IS NULL AND (?2 IS NULL OR ${visibleSqlWithParam("leads", "leads", "?2")})
             AND (name LIKE ?1 ESCAPE '\\' OR email LIKE ?1 ESCAPE '\\' OR company_name LIKE ?1 ESCAPE '\\')
           ORDER BY id DESC LIMIT ${PER_GROUP}`,
       )

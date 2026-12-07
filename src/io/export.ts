@@ -28,12 +28,19 @@ interface ExportSpec {
   row: (r: Record<string, unknown>) => unknown[];
 }
 
+/** A record's team as `team_emails`: the members' emails, oldest first, separated by "; ". */
+const teamEmailsColumn = (team: string, key: string, alias: string) =>
+  `(SELECT group_concat(m.email, '; ') FROM (SELECT u.email FROM ${team} t JOIN users u ON u.id = t.user_id
+      WHERE t.${key} = ${alias}.id ORDER BY t.added_at, u.id) m) AS team_emails`;
+
 const SPECS: Record<ExportKind, ExportSpec> = {
   leads: {
-    header: ["Name", "Email", "Phone", "Company", "Title", "Status", "Owner", "Channel", "Site", "Form", "UTM source", "UTM medium", "UTM campaign", "Message", "Created"],
-    sql: `SELECT l.*, o.email AS owner_email FROM leads l LEFT JOIN users o ON o.id = l.owner_id WHERE l.archived_at IS NULL`,
+    header: ["Name", "Email", "Phone", "Company", "Title", "Status", "Owner", "Team", "Channel", "Site", "Form", "UTM source", "UTM medium", "UTM campaign", "Message", "Created"],
+    // Team: as on deals, the team members' emails, oldest first, separated by "; " (import ignores the column).
+    sql: `SELECT l.*, o.email AS owner_email, ${teamEmailsColumn("lead_team", "lead_id", "l")}
+            FROM leads l LEFT JOIN users o ON o.id = l.owner_id WHERE l.archived_at IS NULL`,
     alias: "l",
-    row: (r) => [r.name, r.email, r.phone, r.company_name, r.title, r.status, r.owner_email, r.source_channel, r.source_site, r.source_form, r.utm_source, r.utm_medium, r.utm_campaign, r.message, r.created_at],
+    row: (r) => [r.name, r.email, r.phone, r.company_name, r.title, r.status, r.owner_email, r.team_emails ?? "", r.source_channel, r.source_site, r.source_form, r.utm_source, r.utm_medium, r.utm_campaign, r.message, r.created_at],
   },
   contacts: {
     header: ["First name", "Last name", "Email", "Phone", "Title", "Company", "LinkedIn", "Owner", "Created"],
@@ -54,8 +61,7 @@ const SPECS: Record<ExportKind, ExportSpec> = {
     header: ["Name", "Company", "Stage", "Amount", "Currency", "Outcome", "Expected close", "Closed", "Close reason", "Lost to", "Owner", "Team", "Created"],
     // Team: the team members' emails, oldest first, separated by "; " (import ignores the column).
     sql: `SELECT d.*, co.name AS company_name, s.name AS stage_name, r.label AS reason_label, o.email AS owner_email,
-                 (SELECT group_concat(m.email, '; ') FROM (SELECT u.email FROM deal_team t JOIN users u ON u.id = t.user_id
-                    WHERE t.deal_id = d.id ORDER BY t.added_at, u.id) m) AS team_emails
+                 ${teamEmailsColumn("deal_team", "deal_id", "d")}
             FROM deals d LEFT JOIN companies co ON co.id = d.company_id LEFT JOIN stages s ON s.id = d.stage_id
             LEFT JOIN close_reasons r ON r.id = d.close_reason_id LEFT JOIN users o ON o.id = d.owner_id
            WHERE d.archived_at IS NULL`,
