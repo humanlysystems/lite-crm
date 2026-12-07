@@ -223,7 +223,6 @@ table.grid { display: table; width: 100%; border-collapse: collapse; }
 .grid tr.row[aria-selected="true"] td { background: var(--selected); }
 .grid th:first-child, .grid td:first-child { padding-left: 20px; }
 .grid .right { text-align: right; padding-right: 20px; }
-.grid td.cell-right { text-align: right; }
 .who { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
 .who b { font-weight: 550; }
 .who span { font-size: .78rem; color: var(--ink-2); }
@@ -233,9 +232,14 @@ table.grid { display: table; width: 100%; border-collapse: collapse; }
 .inspector { border-left: 1px solid var(--line); overflow: auto; background: var(--surface-2); min-width: 0; }
 .inspector-inner { padding: 20px; width: 380px; }
 .inspector header { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
+/* Boxed in red so the way out of the panel is seen at once. */
+.inspector header .panel-close { width: 30px; padding: 0; justify-content: center; flex: none; align-self: flex-start; border-color: var(--bad); color: var(--bad); }
+.inspector header .panel-close:hover { background: color-mix(in srgb, var(--bad) 10%, var(--surface)); }
 /* font-weight 700: the mock's h3 is the browser's bold, which Tailwind's preflight resets to inherit. */
 .inspector h3 { margin: 0; font-size: 1.125rem; letter-spacing: -.015em; line-height: 1.2; overflow-wrap: anywhere; font-weight: 700; }
 .actions { display: flex; gap: 8px; margin: 0 0 20px; flex-wrap: wrap; }
+/* Selects sit beside 30px buttons in action rows; the default inline select is 28px. */
+.actions select.inline { height: 30px; }
 dl.props { display: grid; grid-template-columns: 112px 1fr; gap: 9px 12px; margin: 0 0 22px; font-size: .8125rem; }
 dl.props dt { color: var(--ink-2); }
 dl.props dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
