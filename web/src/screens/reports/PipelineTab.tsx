@@ -6,6 +6,7 @@ import { monthName, seriesColor, tint } from "./charts/common";
 import { Bubbles, Petals, StackedColumns } from "./charts/PipelineCharts";
 import type { Period } from "./ReportsView";
 import { ReportState } from "./ReportState";
+import { SideScroll } from "./charts/SideScroll";
 
 interface Pipeline {
   currency: string;
@@ -69,17 +70,19 @@ function BiggestDeals({ data, stageColor }: { data: Pipeline; stageColor: Map<st
       {deals.length === 0 ? (
         <p className="none">No open deals in {data.currency}.</p>
       ) : (
-        <Bubbles
-          deals={deals.map((d) => ({
-            id: d.id,
-            name: d.name,
-            amount: compactMoney(d.amount, data.currency),
-            amountMinor: d.amount,
-            stage: stageName.get(d.stageId) ?? "",
-            color: stageColor.get(d.stageId) ?? "var(--ink-3)",
-            progress: d.progress,
-          }))}
-        />
+        <SideScroll label="Biggest open deals" minWidth={520}>
+          <Bubbles
+            deals={deals.map((d) => ({
+              id: d.id,
+              name: d.name,
+              amount: compactMoney(d.amount, data.currency),
+              amountMinor: d.amount,
+              stage: stageName.get(d.stageId) ?? "",
+              color: stageColor.get(d.stageId) ?? "var(--ink-3)",
+              progress: d.progress,
+            }))}
+          />
+        </SideScroll>
       )}
       <div className="legend" style={{ justifyContent: "center", marginTop: 6 }}>
         <StageLegend stages={data.stages} stageColor={stageColor} />
@@ -136,18 +139,20 @@ function ExpectedCloses({ data, stageColor }: { data: Pipeline; stageColor: Map<
       <div className="legend" style={{ margin: "8px 0 4px" }}>
         <StageLegend stages={data.stages} stageColor={stageColor} />
       </div>
-      <StackedColumns
-        columns={data.closes.map((c) => ({
-          label: label(c.key, false),
-          longLabel: label(c.key, true),
-          faded: c.key === "past" || c.key === "none",
-          total: wholeMoney(
-            c.byStage.reduce((n, v) => n + v, 0),
-            data.currency,
-          ),
-          parts: data.stages.map((s, i) => ({ label: s.name, color: stageColor.get(s.id)!, value: c.byStage[i] ?? 0, text: wholeMoney(c.byStage[i] ?? 0, data.currency) })),
-        }))}
-      />
+      <SideScroll label="Expected closes" minWidth={520}>
+        <StackedColumns
+          columns={data.closes.map((c) => ({
+            label: label(c.key, false),
+            longLabel: label(c.key, true),
+            faded: c.key === "past" || c.key === "none",
+            total: wholeMoney(
+              c.byStage.reduce((n, v) => n + v, 0),
+              data.currency,
+            ),
+            parts: data.stages.map((s, i) => ({ label: s.name, color: stageColor.get(s.id)!, value: c.byStage[i] ?? 0, text: wholeMoney(c.byStage[i] ?? 0, data.currency) })),
+          }))}
+        />
+      </SideScroll>
     </div>
   );
 }

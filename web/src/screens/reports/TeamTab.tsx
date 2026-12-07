@@ -7,6 +7,7 @@ import { NEUTRAL, seriesColor, tint } from "./charts/common";
 import { Radar } from "./charts/Radar";
 import type { Period } from "./ReportsView";
 import { ReportState } from "./ReportState";
+import { SideScroll } from "./charts/SideScroll";
 
 interface Person {
   id: string;
@@ -93,39 +94,41 @@ function PeopleTable({ people, colorOf }: { people: Person[]; colorOf: Map<strin
         <h4>People</h4>
       </div>
       <div style={{ overflowX: "auto" }}>
-        <table className="report-table" style={{ margin: 0 }}>
-          <thead>
-            <tr>
-              <th>Person</th>
-              <th className="num">Calls</th>
-              <th className="num">Meetings</th>
-              <th className="num">Emails</th>
-              <th>Tasks on time</th>
-              <th className="num">Won</th>
-              <th className="num">Win rate</th>
-            </tr>
-          </thead>
-          <tbody>
-            {people.map((p) => (
-              <tr key={p.id}>
-                <td style={{ whiteSpace: "nowrap" }}>
-                  <span className="avatar" style={{ ...avatar(colorOf.get(p.id) ?? NEUTRAL), marginRight: 8 }}>
-                    {initials(p.name, "")}
-                  </span>
-                  {p.name}
-                </td>
-                <td className="num">{p.calls}</td>
-                <td className="num">{p.meetings}</td>
-                <td className="num">{p.emails}</td>
-                <td style={{ whiteSpace: "nowrap" }}>
-                  <OnTime share={p.tasksOnTime} />
-                </td>
-                <td className="num">{p.won}</td>
-                <td className="num">{p.won + p.lost ? `${Math.round((p.won / (p.won + p.lost)) * 100)}%` : "–"}</td>
+        <SideScroll label="People">
+          <table className="report-table" style={{ margin: 0 }}>
+            <thead>
+              <tr>
+                <th>Person</th>
+                <th className="num">Calls</th>
+                <th className="num">Meetings</th>
+                <th className="num">Emails</th>
+                <th>Tasks on time</th>
+                <th className="num">Won</th>
+                <th className="num">Win rate</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {people.map((p) => (
+                <tr key={p.id}>
+                  <td style={{ whiteSpace: "nowrap" }}>
+                    <span className="avatar" style={{ ...avatar(colorOf.get(p.id) ?? NEUTRAL), marginRight: 8 }}>
+                      {initials(p.name, "")}
+                    </span>
+                    {p.name}
+                  </td>
+                  <td className="num">{p.calls}</td>
+                  <td className="num">{p.meetings}</td>
+                  <td className="num">{p.emails}</td>
+                  <td style={{ whiteSpace: "nowrap" }}>
+                    <OnTime share={p.tasksOnTime} />
+                  </td>
+                  <td className="num">{p.won}</td>
+                  <td className="num">{p.won + p.lost ? `${Math.round((p.won / (p.won + p.lost)) * 100)}%` : "–"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </SideScroll>
       </div>
     </div>
   );
@@ -186,7 +189,11 @@ function Calendar({ colorOf }: { colorOf: Map<string, string> }) {
           {error}
         </p>
       )}
-      {data && !error && (view === "week" ? <WeekGrid dates={dates} onDay={onDay} colorOf={colorOf} today={today} /> : <MonthGrid dates={dates} onDay={onDay} colorOf={colorOf} today={today} />)}
+      {data && !error && (
+        <SideScroll label="Calendar" minWidth={640}>
+          {view === "week" ? <WeekGrid dates={dates} onDay={onDay} colorOf={colorOf} today={today} /> : <MonthGrid dates={dates} onDay={onDay} colorOf={colorOf} today={today} />}
+        </SideScroll>
+      )}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { navigate, usePath } from "../../lib/router";
 import type { Me } from "../../lib/types";
 import { BillingTab } from "./BillingTab";
@@ -40,12 +40,18 @@ export function ReportsView({ me }: { me: Me }) {
   const [period, setPeriod] = useState<Period>("30");
   const [documentDays, setDocumentDays] = useState<DocumentDays>("14");
   const [currency, setCurrency] = useState(me.viewCurrency);
+  const tabsRef = useRef<HTMLDivElement>(null);
+  // On a phone the tab row scrolls; keep the open tab in view (opened by a link, or the last ones in the row).
+  // A block body on purpose: newer browsers return a promise from scrollIntoView, and React would call it as a cleanup.
+  useEffect(() => {
+    tabsRef.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [tab.key]);
 
   return (
     <>
-      <div className="toolbar">
+      <div className="toolbar report-toolbar">
         <h2>Reports</h2>
-        <div className="seg report-tabs" role="group" aria-label="Report">
+        <div ref={tabsRef} className="seg report-tabs" role="group" aria-label="Report">
           {TABS.map((t) => (
             <button key={t.key} type="button" aria-pressed={t.key === tab.key} onClick={() => navigate(tabPath(t.key))}>
               {t.label}

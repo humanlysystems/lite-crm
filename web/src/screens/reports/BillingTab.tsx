@@ -5,6 +5,7 @@ import { useLoad } from "../../lib/use-load";
 import { type BalanceMarker, BalanceTimeline, PairedBars } from "./charts/BillingCharts";
 import { monthName, shortDay, tint } from "./charts/common";
 import { ReportState } from "./ReportState";
+import { SideScroll } from "./charts/SideScroll";
 
 interface Billing {
   currency: string;
@@ -43,7 +44,9 @@ export function BillingTab({ currency }: { currency: string }) {
             </span>
           </span>
         </h4>
-        <PairedBars months={data.monthly.map((m) => ({ label: monthName(m.month).charAt(0), longLabel: monthName(m.month, true), invoiced: m.invoiced, paid: m.paid }))} money={money} />
+        <SideScroll label="Invoiced and paid" minWidth={520}>
+          <PairedBars months={data.monthly.map((m) => ({ label: monthName(m.month).charAt(0), longLabel: monthName(m.month, true), invoiced: m.invoiced, paid: m.paid }))} money={money} />
+        </SideScroll>
       </div>
       <div className="tile s5">
         <h4>
@@ -115,18 +118,20 @@ function BalanceTile({ data, money }: { data: Billing; money: (minor: number) =>
         </span>
       </h4>
       <p className="sub">Money invoiced and not yet paid, each day.</p>
-      <BalanceTimeline
-        days={days}
-        unpaid={balance.unpaid.slice(shown.first, shown.first + shown.length)}
-        overdue={balance.overdue.slice(shown.first, shown.first + shown.length)}
-        todayIndex={balance.todayIndex - shown.first}
-        average={balance.average90}
-        averageText={`90-day average ${money(balance.average90)}`}
-        markers={markers}
-        labels={axisLabels(view, days)}
-        money={money}
-        dayLabel={shortDay}
-      />
+      <SideScroll label="Unpaid balance" minWidth={720}>
+        <BalanceTimeline
+          days={days}
+          unpaid={balance.unpaid.slice(shown.first, shown.first + shown.length)}
+          overdue={balance.overdue.slice(shown.first, shown.first + shown.length)}
+          todayIndex={balance.todayIndex - shown.first}
+          average={balance.average90}
+          averageText={`90-day average ${money(balance.average90)}`}
+          markers={markers}
+          labels={axisLabels(view, days)}
+          money={money}
+          dayLabel={shortDay}
+        />
+      </SideScroll>
       <div className="legend" style={{ marginTop: 8 }}>
         <span style={tint("var(--c1)")}>Unpaid</span>
         <span style={tint("var(--bad)")}>Includes overdue money</span>

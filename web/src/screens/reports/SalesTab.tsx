@@ -3,6 +3,7 @@ import { days } from "../../lib/deals";
 import { formatMoney } from "../../lib/money";
 import { useLoad } from "../../lib/use-load";
 import type { Period } from "./ReportsView";
+import { SideScroll } from "./charts/SideScroll";
 
 interface Figures {
   won: number;
@@ -65,24 +66,26 @@ export function SalesTab({ period, currency }: { period: Period; currency: strin
             />
 
             <p className="section-title">Open pipeline in {report!.currency}</p>
-            <table className="report-table" aria-label="Open pipeline">
-              <thead>
-                <tr>
-                  <th>Stage</th>
-                  <th className="num">Deals</th>
-                  <th className="num">Amount</th>
-                </tr>
-              </thead>
-              <tbody>
-                {report!.pipeline.map((p) => (
-                  <tr key={p.stage.id}>
-                    <td>{p.stage.name}</td>
-                    <td className="num">{p.count}</td>
-                    <td className="num">{formatMoney(p.amount, report!.currency)}</td>
+            <SideScroll label="Open pipeline">
+              <table className="report-table" aria-label="Open pipeline">
+                <thead>
+                  <tr>
+                    <th>Stage</th>
+                    <th className="num">Deals</th>
+                    <th className="num">Amount</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {report!.pipeline.map((p) => (
+                    <tr key={p.stage.id}>
+                      <td>{p.stage.name}</td>
+                      <td className="num">{p.count}</td>
+                      <td className="num">{formatMoney(p.amount, report!.currency)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </SideScroll>
           </>
         )}
       </div>
@@ -118,34 +121,36 @@ function Breakdown({
         <p className="muted">No deals closed in this period.</p>
       ) : (
         <div style={{ overflowX: "auto" }}>
-          <table className="report-table" aria-label={title}>
-            <thead>
-              <tr>
-                <th>{title.replace("By ", "").replace(/^./, (c) => c.toUpperCase())}</th>
-                <th className="num">Won</th>
-                <th className="num">Lost</th>
-                <th className="num">Win rate</th>
-                <th className="num hide-m">Days to win</th>
-                <th className="num hide-m">Days to lose</th>
-                {withCosts && <th className="num hide-m">Cost per won</th>}
-                {withCosts && <th className="num hide-m">Cost per lost</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.key}>
-                  <td>{r.name}</td>
-                  <td className="num">{r.figures.won}</td>
-                  <td className="num">{r.figures.lost}</td>
-                  <td className="num">{percent(r.figures.winRate)}</td>
-                  <td className="num hide-m">{dayCount(r.figures.medianDaysToWin)}</td>
-                  <td className="num hide-m">{dayCount(r.figures.medianDaysToLose)}</td>
-                  {withCosts && <td className="num hide-m">{money(r.figures.costPerWon)}</td>}
-                  {withCosts && <td className="num hide-m">{money(r.figures.costPerLost)}</td>}
+          <SideScroll label={title}>
+            <table className="report-table" aria-label={title}>
+              <thead>
+                <tr>
+                  <th>{title.replace("By ", "").replace(/^./, (c) => c.toUpperCase())}</th>
+                  <th className="num">Won</th>
+                  <th className="num">Lost</th>
+                  <th className="num">Win rate</th>
+                  <th className="num hide-m">Days to win</th>
+                  <th className="num hide-m">Days to lose</th>
+                  {withCosts && <th className="num hide-m">Cost per won</th>}
+                  {withCosts && <th className="num hide-m">Cost per lost</th>}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.key}>
+                    <td>{r.name}</td>
+                    <td className="num">{r.figures.won}</td>
+                    <td className="num">{r.figures.lost}</td>
+                    <td className="num">{percent(r.figures.winRate)}</td>
+                    <td className="num hide-m">{dayCount(r.figures.medianDaysToWin)}</td>
+                    <td className="num hide-m">{dayCount(r.figures.medianDaysToLose)}</td>
+                    {withCosts && <td className="num hide-m">{money(r.figures.costPerWon)}</td>}
+                    {withCosts && <td className="num hide-m">{money(r.figures.costPerLost)}</td>}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </SideScroll>
         </div>
       )}
     </>
