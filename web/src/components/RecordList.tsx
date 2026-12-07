@@ -8,8 +8,6 @@ export interface Column<T> {
   show?: "wide" | "mobile";
   /** The last column, as in the mock: header and cell right-aligned with the row's 20px end padding. */
   align?: "right";
-  /** Only the cell right-aligned, the header left (the mock's Leads Status column). */
-  cellAlign?: "right";
 }
 
 interface RecordListProps<T extends { id: string }> {
@@ -45,9 +43,8 @@ export function RecordList<T extends { id: string }>({ label, rows, columns, sel
     if (event.key === "ArrowUp") (row.previousElementSibling as HTMLElement | null)?.focus();
   }
 
-  const headerClass = (c: Column<T>) =>
+  const columnClass = (c: Column<T>) =>
     [c.show === "wide" ? "wide" : "", c.show === "mobile" ? "m-show" : "", c.align === "right" ? "right" : ""].join(" ").trim() || undefined;
-  const cellClass = (c: Column<T>) => [headerClass(c) ?? "", c.cellAlign === "right" ? "cell-right" : ""].join(" ").trim() || undefined;
 
   return (
     <div className={open ? "split open" : "split"}>
@@ -59,7 +56,7 @@ export function RecordList<T extends { id: string }>({ label, rows, columns, sel
             <thead>
               <tr>
                 {columns.map((c) => (
-                  <th key={c.header} className={headerClass(c)}>
+                  <th key={c.header} className={columnClass(c)}>
                     {c.header}
                   </th>
                 ))}
@@ -76,7 +73,7 @@ export function RecordList<T extends { id: string }>({ label, rows, columns, sel
                   onKeyDown={(e) => onKeyDown(e, row.id)}
                 >
                   {columns.map((c) => (
-                    <td key={c.header} className={cellClass(c)}>
+                    <td key={c.header} className={columnClass(c)}>
                       {c.cell(row)}
                     </td>
                   ))}
@@ -118,7 +115,7 @@ export function PanelHeader({ title, sub, avatar, onClose }: { title: string; su
           </div>
         )}
       </div>
-      <button className="btn quiet" type="button" aria-label="Close" onClick={onClose}>
+      <button className="btn panel-close" type="button" aria-label="Close" onClick={onClose}>
         <Icon name="close" />
       </button>
     </header>

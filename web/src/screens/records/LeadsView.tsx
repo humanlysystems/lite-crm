@@ -38,7 +38,7 @@ const COLUMNS: Column<Lead>[] = [
       </span>
     ),
   },
-  { header: "Status", show: "mobile", cellAlign: "right", cell: (l) => <span className={`status ${l.status}`}>{LEAD_STATUS_LABEL[l.status]}</span> },
+  { header: "Status", show: "mobile", cell: (l) => <span className={`status ${l.status}`}>{LEAD_STATUS_LABEL[l.status]}</span> },
   { header: "Owner", show: "wide", cell: (l) => <OwnerAvatar owner={l.owner} /> },
   { header: "Received", show: "wide", align: "right", cell: (l) => <span className="num faint">{shortWhen(l.createdAt)}</span> },
 ];
