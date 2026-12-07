@@ -1,6 +1,6 @@
 // Dates read the way the mock shows them ("4 Dec", "Tue", "11:20", "28 Jan 2027"), in the viewer's own time
 // zone. The locale is pinned to en-GB so the order and wording never change with the browser's language.
-const LOCALE = "en-GB";
+export const LOCALE = "en-GB";
 
 const DAY_MS = 86_400_000;
 

@@ -84,6 +84,7 @@ export function PeoplePane({ me, tab }: { me: Me; tab: PeopleTab }) {
   const [inviting, setInviting] = useState(false);
   const [openPersonId, setOpenPersonId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const workspaceDomain = useWorkspaceDomain();
 
   const load = useCallback(async () => {
     setTeam((await api<{ users: Person[] }>("GET", "/api/users")).users);
@@ -132,6 +133,7 @@ export function PeoplePane({ me, tab }: { me: Me; tab: PeopleTab }) {
               key={p.id}
               person={p}
               isMe={p.id === me.user.id}
+              externalTo={domainOutsideWorkspace(p.email, workspaceDomain) ? workspaceDomain : null}
               onEdit={() => setOpenPersonId(p.id)}
               onDelete={() => setDeletingId(p.id)}
               onRole={(role) => void patchPerson(p.id, { role })}
@@ -154,16 +156,21 @@ export function PeoplePane({ me, tab }: { me: Me; tab: PeopleTab }) {
   );
 }
 
-/** Edit and Delete sit at the row's end, as on Business profiles. Your own row has no Delete: another Admin does it. */
+/**
+ * Edit and Delete sit at the row's end, as on Business profiles. Your own row has no Delete: another Admin does it.
+ * `externalTo` is the workspace domain when this person's address is outside it, for the External pill.
+ */
 function PersonRow({
   person,
   isMe,
+  externalTo,
   onEdit,
   onDelete,
   onRole,
 }: {
   person: Person;
   isMe: boolean;
+  externalTo: string | null;
   onEdit: () => void;
   onDelete: () => void;
   onRole: (role: Role) => void;
@@ -176,10 +183,17 @@ function PersonRow({
         {initials(person.name, person.email)}
       </span>
       <span className="grow">
-        <b>
-          {label}
-          {isMe ? " (you)" : ""}
-        </b>
+        <span className="name-line">
+          <b>
+            {label}
+            {isMe ? " (you)" : ""}
+          </b>
+          {externalTo && (
+            <span className="pill" title={`Not on ${externalTo}`}>
+              External
+            </span>
+          )}
+        </span>
         <span>{person.email}</span>
       </span>
       {pill && <span className="pill hide-m">{pill}</span>}

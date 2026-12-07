@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement, auditStatementAfterChange } from "../audit";
 import { requireRole, requireUser } from "../auth/require-user";
+import { firstPageTotal } from "../crm/common";
 import { assertEnabledCurrency } from "../crm/currencies";
 import { assertLiveProfile } from "../crm/deals";
 import { canSeeRecord, ownerScope, visibleFilter } from "../crm/visibility";
@@ -375,16 +376,21 @@ export const invoiceRoutes = new Hono<AppEnv>()
       where.push(visible.sql.replace(/^ AND /, ""));
       binds.push(...visible.binds);
     }
-    const { results } = await c.env.DB.prepare(
-      `SELECT i.*, d.name AS deal_name FROM invoices i LEFT JOIN deals d ON d.id = i.deal_id
-        ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-        ORDER BY CASE WHEN i.number IS NULL THEN 0 ELSE 1 END, i.created_at DESC LIMIT ? OFFSET ?`,
-    )
-      .bind(...binds, PAGE + 1, offset)
-      .all<InvoiceRow & { deal_name: string | null }>();
+    const whereSql = where.length ? where.join(" AND ") : "1 = 1";
+    const [{ results }, total] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT i.*, d.name AS deal_name FROM invoices i LEFT JOIN deals d ON d.id = i.deal_id
+          WHERE ${whereSql}
+          ORDER BY CASE WHEN i.number IS NULL THEN 0 ELSE 1 END, i.created_at DESC LIMIT ? OFFSET ?`,
+      )
+        .bind(...binds, PAGE + 1, offset)
+        .all<InvoiceRow & { deal_name: string | null }>(),
+      firstPageTotal(c.env.DB, offset === 0, "invoices i LEFT JOIN deals d ON d.id = i.deal_id", whereSql, binds),
+    ]);
     return c.json({
       invoices: results.slice(0, PAGE).map((r) => invoiceJson(r, null, { dealName: r.deal_name })),
       nextOffset: results.length > PAGE ? offset + PAGE : null,
+      total,
     });
   })
 

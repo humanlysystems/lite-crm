@@ -55,6 +55,7 @@ export function ContactsView({ me, selectedId }: { me: SessionUser; selectedId: 
             onOpen={(id) => navigate(`/contacts/${id}`)}
             onClose={close}
             more={list.more}
+            total={list.total}
             empty={
               <>
                 <b>No contacts yet</b>

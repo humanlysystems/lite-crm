@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { errorMessage } from "../lib/errors";
 import { dueDay, overdueText } from "../lib/format";
+import { ListFoot } from "../components/ListFoot";
 import { Link, queryChoice } from "../lib/router";
 import { canWriteCrm, type SessionUser } from "../lib/types";
 
@@ -37,6 +38,7 @@ export function TasksView({ me }: { me: SessionUser }) {
   const [everyone, setEveryone] = useState(() => queryChoice("owner", ["all", "me"], "me") === "all");
   const [tasks, setTasks] = useState<Task[] | null>(null);
   const [nextOffset, setNextOffset] = useState<number | null>(null);
+  const [total, setTotal] = useState<number | null>(null);
   const [error, setError] = useState("");
   const canWrite = canWriteCrm(me);
 
@@ -44,9 +46,10 @@ export function TasksView({ me }: { me: SessionUser }) {
     async (offset: number) => {
       setError("");
       try {
-        const page = await api<{ tasks: Task[]; nextOffset: number | null }>("GET", `/api/tasks?view=${view}&owner=${everyone ? "all" : "me"}&offset=${offset}`);
+        const page = await api<{ tasks: Task[]; nextOffset: number | null; total: number | null }>("GET", `/api/tasks?view=${view}&owner=${everyone ? "all" : "me"}&offset=${offset}`);
         setTasks((current) => (offset && current ? [...current, ...page.tasks] : page.tasks));
         setNextOffset(page.nextOffset);
+        if (!offset) setTotal(page.total);
       } catch (e) {
         setError(errorMessage(e));
       }
@@ -62,8 +65,9 @@ export function TasksView({ me }: { me: SessionUser }) {
     setError("");
     try {
       await api("PATCH", `/api/activities/${task.id}`, { done });
-      // It leaves this view; the others pick it up on their next load.
+      // It leaves this view, and this view's count; the others pick it up on their next load.
       setTasks((current) => current?.filter((t) => t.id !== task.id) ?? null);
+      setTotal((current) => (current === null ? null : Math.max(0, current - 1)));
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -125,10 +129,13 @@ export function TasksView({ me }: { me: SessionUser }) {
             })}
           </div>
         )}
-        {nextOffset !== null && (
-          <button className="btn" type="button" style={{ marginTop: 12 }} onClick={() => void load(nextOffset)}>
-            Show more
-          </button>
+        {tasks && tasks.length > 0 && (
+          <ListFoot
+            loaded={tasks.length}
+            total={total}
+            more={nextOffset !== null ? { onMore: () => void load(nextOffset), busy: false } : null}
+            style={{ marginTop: 12 }}
+          />
         )}
       </div>
     </>

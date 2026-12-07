@@ -77,6 +77,15 @@ export const BOARD_SELECT = `SELECT ${DEAL_COLUMNS},
   ${NEXT_TASK_COLUMNS}
   ${DEAL_FROM}`;
 
+/**
+ * BOARD_SELECT plus each deal's place in its stage, oldest in the stage first (`stage_rank`, from 1). The board's
+ * first load keeps the first page of every column in one query.
+ */
+export const BOARD_RANKED_SELECT = `SELECT ${DEAL_COLUMNS},
+  ${NEXT_TASK_COLUMNS},
+  ROW_NUMBER() OVER (PARTITION BY d.stage_id ORDER BY d.stage_entered_at, d.id) AS stage_rank
+  ${DEAL_FROM}`;
+
 export const dealTeam = (row: Pick<DealRow, "team_json">): TeamMember[] => parseTeam(row);
 
 /**

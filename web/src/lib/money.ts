@@ -44,13 +44,6 @@ export function parseMoney(text: string, currency: string): number | null {
   return Number(whole) * 10 ** digits + Number(fraction.padEnd(digits, "0") || "0");
 }
 
-/** Adds amounts per currency: { USD: 1250000, EUR: 780000 }. */
-export function totalsByCurrency(items: { amount: number; currency: string }[]): Record<string, number> {
-  const totals: Record<string, number> = {};
-  for (const item of items) totals[item.currency] = (totals[item.currency] ?? 0) + item.amount;
-  return totals;
-}
-
 /** "$412.8K": a dashboard amount, short, in the currency's own sign. */
 export const compactMoney = (minor: number, currency: string) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency, notation: "compact", maximumFractionDigits: 1 }).format(minor / 10 ** minorDigits(currency));

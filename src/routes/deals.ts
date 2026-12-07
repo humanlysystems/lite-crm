@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { dealAttention, usualStageDays } from "../crm/deal-attention";
 import { z } from "zod";
 import { auditStatement } from "../audit";
@@ -7,6 +7,7 @@ import { worksDealsSql } from "../auth/roles";
 import { archiveRoutes } from "../crm/archive";
 import { PAGE_SIZE, VersionBody, notFound, pageOf, parseQuery, requireWriter, text } from "../crm/common";
 import {
+  BOARD_RANKED_SELECT,
   BOARD_SELECT,
   DEAL_SELECT,
   DateOnly,
@@ -63,6 +64,29 @@ const ListParams = z.object({
   cursor: Id.optional(),
 });
 const BoardParams = z.object({ owner: z.enum(["me", "anyone"]).default("anyone") });
+const BoardColumnParams = BoardParams.extend({ stage: Id, cursor: z.string().max(128).optional() });
+
+/** How many cards each Pipeline column loads at a time (mock external-and-paging, frame 4). */
+const BOARD_COLUMN_PAGE = 50;
+
+/**
+ * Where a column's next page starts: the last loaded deal's stage_entered_at and id. Keyset, not an offset, so
+ * deals moved in or out meanwhile don't shift what comes next.
+ */
+const boardCursor = (row: { stage_entered_at: string; id: string }) => `${row.stage_entered_at}|${row.id}`;
+
+function parseBoardCursor(cursor: string): { enteredAt: string; id: string } {
+  const at = cursor.lastIndexOf("|");
+  if (at <= 0) throw new AppError(400, "bad_cursor", "That page link is out of date. Reload the board.");
+  return { enteredAt: cursor.slice(0, at), id: cursor.slice(at + 1) };
+}
+
+/** One column's head: every open deal in the stage, counted and summed per currency, loaded or not. */
+interface BoardColumn {
+  count: number;
+  byCurrency: Record<string, { count: number; amount: number }>;
+  nextCursor: string | null;
+}
 
 const StageBody = VersionBody.extend({ stageId: Id });
 const PocOutcomeOnClose = z.enum(["passed", "failed"]);
@@ -106,6 +130,20 @@ const CostBody = z.object({
 const OWNER_ME_SQL = " AND (d.owner_id = ? OR EXISTS (SELECT 1 FROM deal_team mt WHERE mt.deal_id = d.id AND mt.user_id = ?))";
 
 const VIEW_SQL = { open: "d.outcome = 'open'", won: "d.outcome = 'won'", lost: "d.outcome = 'lost'", all: "1 = 1" } as const;
+
+/** The board's open, live deals the reader may see; "Mine" narrows it to deals they own or are on the team of. */
+function boardFilter(c: Context<AppEnv>, mine: boolean, owner: string | null): { sql: string; binds: string[] } {
+  const scope = visibleFilter(owner, "deals", "d");
+  const me = c.get("user").id;
+  return { sql: `d.archived_at IS NULL AND d.outcome = 'open'${mine ? OWNER_ME_SQL : ""}${scope.sql}`, binds: [...(mine ? [me, me] : []), ...scope.binds] };
+}
+
+/** Board rows as cards: the deal, plus whether it needs attention (an overdue task, a long stay). */
+async function boardCards(c: Context<AppEnv>, owner: string | null, rows: DealRow[]) {
+  const [related, usual] = await Promise.all([relatedScope(c), usualStageDays(c.env.DB, owner)]);
+  const now = Date.now();
+  return rows.map((row) => ({ ...dealJson(row, related), attention: dealAttention(row, usual, now) }));
+}
 
 function assertOpenAndLive(deal: DealRow): void {
   if (deal.archived_at) throw new AppError(409, "archived", "Restore this deal before changing it.");
@@ -314,27 +352,53 @@ export const dealRoutes = new Hono<AppEnv>()
   })
 
   /**
-   * Everything the pipeline board needs in one call: the live stages and every open deal. Not paged: a
-   * pipeline is read as a whole, and a team with more open deals than the cap needs filters (Plan 7).
+   * The pipeline board: the live stages, the first page of open deals in each (oldest in the stage first), and
+   * each column's head counted over all its open deals. A column's later pages come from /board/column.
    */
   .get("/board", async (c) => {
     const params = parseQuery(BoardParams, c.req.query());
-    const mine = params.owner === "me";
     const owner = await ownerScope(c);
-    const scope = visibleFilter(owner, "deals", "d");
-    const [stages, deals] = await c.env.DB.batch([
+    const filter = boardFilter(c, params.owner === "me", owner);
+    const [stages, ranked, sums] = await c.env.DB.batch([
       c.env.DB.prepare("SELECT id, name, probability FROM stages WHERE archived_at IS NULL ORDER BY position"),
       c.env.DB.prepare(
-        `${BOARD_SELECT} WHERE d.archived_at IS NULL AND d.outcome = 'open'${mine ? OWNER_ME_SQL : ""}${scope.sql}
-          ORDER BY d.stage_entered_at LIMIT 1000`,
-      ).bind(...(mine ? [c.get("user").id, c.get("user").id] : []), ...scope.binds),
+        `SELECT * FROM (${BOARD_RANKED_SELECT} WHERE ${filter.sql})
+          WHERE stage_rank <= ${BOARD_COLUMN_PAGE + 1} ORDER BY stage_entered_at, id`,
+      ).bind(...filter.binds),
+      c.env.DB.prepare(`SELECT d.stage_id, d.currency, COUNT(*) AS deals, SUM(d.amount) AS amount FROM deals d WHERE ${filter.sql} GROUP BY d.stage_id, d.currency`).bind(
+        ...filter.binds,
+      ),
     ]);
-    const [related, usual] = await Promise.all([relatedScope(c), usualStageDays(c.env.DB, owner)]);
-    const now = Date.now();
-    return c.json({
-      stages: stages!.results,
-      deals: (deals!.results as unknown as DealRow[]).map((row) => ({ ...dealJson(row, related), attention: dealAttention(row, usual, now) })),
-    });
+    const rows = ranked!.results as unknown as (DealRow & { stage_rank: number })[];
+    const columns: Record<string, BoardColumn> = {};
+    for (const sum of sums!.results as { stage_id: string; currency: string; deals: number; amount: number }[]) {
+      const column = (columns[sum.stage_id] ??= { count: 0, byCurrency: {}, nextCursor: null });
+      column.count += sum.deals;
+      column.byCurrency[sum.currency] = { count: sum.deals, amount: sum.amount };
+    }
+    // A column with a row past the page has more: its cursor is the page's last row.
+    // The batch reads one snapshot, so every ranked row's stage has a column from the sums.
+    const shown = rows.filter((row) => row.stage_rank <= BOARD_COLUMN_PAGE);
+    const hasMore = new Set(rows.filter((row) => row.stage_rank > BOARD_COLUMN_PAGE).map((row) => row.stage_id));
+    for (const row of shown) if (row.stage_rank === BOARD_COLUMN_PAGE && hasMore.has(row.stage_id)) columns[row.stage_id]!.nextCursor = boardCursor(row);
+    const cards = await boardCards(c, owner, shown);
+    return c.json({ stages: stages!.results, deals: cards, columns });
+  })
+
+  // A Pipeline column's next page, after its cursor (Show more at the column's foot).
+  .get("/board/column", async (c) => {
+    const params = parseQuery(BoardColumnParams, c.req.query());
+    const owner = await ownerScope(c);
+    const filter = boardFilter(c, params.owner === "me", owner);
+    const after = params.cursor ? parseBoardCursor(params.cursor) : null;
+    const { results } = await c.env.DB.prepare(
+      `${BOARD_SELECT} WHERE ${filter.sql} AND d.stage_id = ?${after ? " AND (d.stage_entered_at > ? OR (d.stage_entered_at = ? AND d.id > ?))" : ""}
+        ORDER BY d.stage_entered_at, d.id LIMIT ${BOARD_COLUMN_PAGE + 1}`,
+    )
+      .bind(...filter.binds, params.stage, ...(after ? [after.enteredAt, after.enteredAt, after.id] : []))
+      .all<DealRow>();
+    const page = results.slice(0, BOARD_COLUMN_PAGE);
+    return c.json({ deals: await boardCards(c, owner, page), nextCursor: results.length > BOARD_COLUMN_PAGE ? boardCursor(page.at(-1)!) : null });
   })
 
   // For the sidebar badge: open deals the person can see.

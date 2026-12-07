@@ -60,6 +60,7 @@ export function CompaniesView({ me, selectedId }: { me: SessionUser; selectedId:
             onOpen={(id) => navigate(`/companies/${id}`)}
             onClose={close}
             more={list.more}
+            total={list.total}
             empty={
               <>
                 <b>No companies yet</b>

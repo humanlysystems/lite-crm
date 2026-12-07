@@ -7,36 +7,79 @@ import { newDealCurrency, useProfiles } from "../../lib/business-profiles";
 import { type Deal, type DealAttention, type Stage, useCurrencies } from "../../lib/deals";
 import { errorMessage } from "../../lib/errors";
 import { shortWhen } from "../../lib/format";
-import { formatMoney, totalsByCurrency } from "../../lib/money";
+import { formatMoney } from "../../lib/money";
 import { navigate } from "../../lib/router";
 import { canWriteCrm, type Me } from "../../lib/types";
 import { useLoad } from "../../lib/use-load";
 import { CloseDialog } from "./CloseDialog";
 import { DealForm } from "./DealForm";
 
+/** A column's head: every open deal in the stage, counted and summed per currency, whether loaded or not. */
+interface ColumnSummary {
+  count: number;
+  byCurrency: Record<string, { count: number; amount: number }>;
+}
+
+interface BoardColumn extends ColumnSummary {
+  /** Where the column's next page starts, or null when every deal in it is loaded. */
+  nextCursor: string | null;
+}
+
 interface Board {
   stages: Stage[];
+  /** The loaded deals: each column's first page, plus whatever Show more added. */
   deals: Deal[];
+  columns: Record<string, BoardColumn>;
+}
+
+const EMPTY_COLUMN: BoardColumn = { count: 0, byCurrency: {}, nextCursor: null };
+
+/** Every column's head added up, for the toolbar's "Open:" line. */
+function boardSummary(columns: Record<string, BoardColumn>): ColumnSummary {
+  const total: ColumnSummary = { count: 0, byCurrency: {} };
+  for (const column of Object.values(columns)) {
+    total.count += column.count;
+    for (const [code, part] of Object.entries(column.byCurrency)) {
+      const into = (total.byCurrency[code] ??= { count: 0, amount: 0 });
+      into.count += part.count;
+      into.amount += part.amount;
+    }
+  }
+  return total;
+}
+
+/** The column heads after `deal` moves from its stage to `toStageId`: its count and amount go with it. */
+function moveInColumns(columns: Record<string, BoardColumn>, deal: Deal, toStageId: string): Record<string, BoardColumn> {
+  const shift = (column: BoardColumn | undefined, by: 1 | -1): BoardColumn => {
+    const base = column ?? EMPTY_COLUMN;
+    const part = base.byCurrency[deal.currency] ?? { count: 0, amount: 0 };
+    return { ...base, count: base.count + by, byCurrency: { ...base.byCurrency, [deal.currency]: { count: part.count + by, amount: part.amount + by * deal.amount } } };
+  };
+  return { ...columns, [deal.stage.id]: shift(columns[deal.stage.id], -1), [toStageId]: shift(columns[toStageId], 1) };
 }
 
 const ALL = "all";
 // A press that moves less than this is a click (open the deal), not a drag.
 const DRAG_THRESHOLD_PX = 6;
 
-/** Column and toolbar totals in the view currency, or every currency side by side for "All". Never converted. */
-function Totals({ deals, view, inline }: { deals: Deal[]; view: string; inline?: boolean }) {
-  if (deals.length === 0) return <span className="faint">No deals</span>;
+/**
+ * Column and toolbar totals in the view currency, or every currency side by side for "All". Never converted.
+ * Counted over every open deal, not only the loaded cards.
+ */
+function Totals({ summary, view, inline }: { summary: ColumnSummary; view: string; inline?: boolean }) {
+  if (summary.count === 0) return <span className="faint">No deals</span>;
   const sep = inline ? ", " : null;
   if (view === ALL) {
-    const lines = Object.entries(totalsByCurrency(deals)).map(([code, total]) => formatMoney(total, code));
+    const lines = Object.entries(summary.byCurrency)
+      .filter(([, part]) => part.count > 0)
+      .map(([code, part]) => formatMoney(part.amount, code));
     return <>{lines.map((line, i) => <Line key={line} sep={i > 0 ? sep : undefined}>{line}</Line>)}</>;
   }
-  const mine = deals.filter((d) => d.currency === view);
-  const others = deals.length - mine.length;
-  const sum = mine.reduce((t, d) => t + d.amount, 0);
+  const mine = summary.byCurrency[view] ?? { count: 0, amount: 0 };
+  const others = summary.count - mine.count;
   return (
     <>
-      {mine.length ? formatMoney(sum, view) : <span className="faint">No {view} deals</span>}
+      {mine.count ? formatMoney(mine.amount, view) : <span className="faint">No {view} deals</span>}
       {others > 0 && (
         <Line sep={sep}>
           <span className="faint">
@@ -97,16 +140,54 @@ export function PipelineView({ me }: { me: Me }) {
 
   const stages = board.data?.stages ?? [];
   const deals = board.data?.deals ?? [];
+  const columns = board.data?.columns ?? {};
+  // Show more answers after a wait: it adds to the board as it is then, and is dropped if Everyone/Mine changed.
+  const latest = useRef({ data: board.data, mine });
+  latest.current = { data: board.data, mine };
+  const [loadingStage, setLoadingStage] = useState<string | null>(null);
+
+  async function showMore(stageId: string) {
+    const cursor = columns[stageId]?.nextCursor;
+    if (!cursor) return;
+    const askedMine = mine;
+    setError("");
+    setLoadingStage(stageId);
+    try {
+      const page = await api<{ deals: Deal[]; nextCursor: string | null }>(
+        "GET",
+        `/api/deals/board/column?owner=${askedMine ? "me" : "anyone"}&stage=${encodeURIComponent(stageId)}&cursor=${encodeURIComponent(cursor)}`,
+      );
+      const now = latest.current;
+      // The board reloaded (a close, a failed move, Everyone/Mine) while this page was on its way: its cursor
+      // is gone, and so is the place this page belonged.
+      if (!now.data || now.mine !== askedMine || now.data.columns[stageId]?.nextCursor !== cursor) return;
+      // A deal moved into this column since the first load can come again in a later page: keep one card.
+      const have = new Set(now.data.deals.map((d) => d.id));
+      board.setData({
+        ...now.data,
+        deals: [...now.data.deals, ...page.deals.filter((d) => !have.has(d.id))],
+        columns: { ...now.data.columns, [stageId]: { ...(now.data.columns[stageId] ?? EMPTY_COLUMN), nextCursor: page.nextCursor } },
+      });
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setLoadingStage(null);
+    }
+  }
 
   async function moveDeal(deal: Deal, stageId: string) {
     if (deal.stage.id === stageId || !board.data) return;
     const target = stages.find((s) => s.id === stageId)!;
     setError("");
-    // Show the move at once; the server's answer (or a reload on failure) settles it.
-    board.setData({ ...board.data, deals: deals.map((d) => (d.id === deal.id ? { ...d, stage: { ...d.stage, id: stageId, name: target.name } } : d)) });
+    // Show the move at once; the server's answer (or a reload on failure) settles it. The column heads move the
+    // deal's count and amount with it.
+    const movedColumns = moveInColumns(columns, deal, stageId);
+    board.setData({ ...board.data, columns: movedColumns, deals: deals.map((d) => (d.id === deal.id ? { ...d, stage: { ...d.stage, id: stageId, name: target.name } } : d)) });
     try {
       const result = await api<{ deal: Deal }>("POST", `/api/deals/${deal.id}/stage`, { version: deal.version, stageId });
-      board.setData({ stages, deals: deals.map((d) => (d.id === deal.id ? { ...result.deal, nextTask: d.nextTask } : d)) });
+      // Settled on the board as it is now, so pages that Show more added meanwhile stay.
+      const now = latest.current.data;
+      if (now) board.setData({ ...now, deals: now.deals.map((d) => (d.id === deal.id ? { ...result.deal, nextTask: d.nextTask } : d)) });
     } catch (e) {
       setError(errorMessage(e));
       await board.reload();
@@ -253,7 +334,7 @@ export function PipelineView({ me }: { me: Me }) {
         </div>
         <div className="spacer" />
         <span className="muted hide-m num" style={{ fontSize: ".8125rem" }}>
-          Open: <Totals deals={deals} view={view} inline />
+          Open: <Totals summary={boardSummary(columns)} view={view} inline />
         </span>
         <select className="inline" aria-label="Show totals in" value={view} onChange={(e) => void changeView(e.target.value)}>
           {(viewOptions.includes(view) || view === ALL ? viewOptions : [view, ...viewOptions]).map((c) => (
@@ -286,19 +367,25 @@ export function PipelineView({ me }: { me: Me }) {
         >
           {stages.map((stage) => {
             const list = deals.filter((d) => d.stage.id === stage.id);
+            const column = columns[stage.id] ?? EMPTY_COLUMN;
             return (
               <section key={stage.id} className={over === stage.id ? "col over" : "col"} data-stage={stage.id} aria-label={stage.name}>
                 <div className="col-head">
                   <h4>
-                    {stage.name} <span>{list.length}</span>
+                    {stage.name} <span>{column.count}</span>
                   </h4>
                   <div className="totals num">
-                    <Totals deals={list} view={view} />
+                    <Totals summary={column} view={view} />
                   </div>
                 </div>
                 {list.map((deal) => (
                   <DealCard key={deal.id} deal={deal} canWrite={canWrite} onMenu={openMenu} />
                 ))}
+                {column.nextCursor && (
+                  <button className="btn show-more" type="button" onClick={() => void showMore(stage.id)} disabled={loadingStage === stage.id}>
+                    Show more
+                  </button>
+                )}
                 {canWrite && list.length === 0 && (
                   <button type="button" className="add-here" onClick={() => setCreating({ stageId: stage.id })}>
                     Add a deal
