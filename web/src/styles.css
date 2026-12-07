@@ -238,9 +238,10 @@ table.grid { display: table; width: 100%; border-collapse: collapse; }
 .list-foot .faint { font-size: .8125rem; }
 /* The panel scrolls down only. Its content fills the column, padding included: a fixed 380px plus padding was wider
    than the 380px column, so it scrolled sideways wherever scrollbars always show. The min-width keeps the content
-   from reflowing while the column slides open; the overflow clips it meanwhile. */
+   from reflowing while the column slides open (the overflow clips it meanwhile); 360px still fits beside a scrollbar
+   that always shows, so the open panel never clips. */
 .inspector { border-left: 1px solid var(--line); overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; background: var(--surface-2); min-width: 0; }
-.inspector-inner { padding: 20px; box-sizing: border-box; width: 100%; min-width: 340px; }
+.inspector-inner { padding: 20px; box-sizing: border-box; width: 100%; min-width: 360px; }
 .inspector header { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
 /* Boxed in red so the way out of the panel is seen at once. */
 .inspector header .panel-close { width: 30px; padding: 0; justify-content: center; flex: none; align-self: flex-start; border-color: var(--bad); color: var(--bad); }
