@@ -50,13 +50,18 @@ jobs:
       # Each attached installer installs its own release: the tag is written into the copy, so a script downloaded
       # from release N never goes looking for a newer release it was never tested with. LITE_CRM_VERSION still
       # overrides it. The check after each sed fails the job if the marker line ever changes shape.
+      # The commit is written too, so an install refuses the tag if it is later moved to other code.
       - name: Pin the installers to this release
         run: |
+          commit="$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")"
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::could not resolve $GITHUB_REF_NAME to a commit"; exit 1; }
           mkdir -p dist-installers
-          sed "s/^PINNED_VERSION=\"\"\$/PINNED_VERSION=\"$GITHUB_REF_NAME\"/" install.sh > dist-installers/install.sh
-          sed "s/^\\\$PinnedVersion = ''\$/\\\$PinnedVersion = '$GITHUB_REF_NAME'/" install.ps1 > dist-installers/install.ps1
+          sed -e "s/^PINNED_VERSION=\"\"\$/PINNED_VERSION=\"$GITHUB_REF_NAME\"/" -e "s/^PINNED_COMMIT=\"\"\$/PINNED_COMMIT=\"$commit\"/" install.sh > dist-installers/install.sh
+          sed -e "s/^\\\$PinnedVersion = ''\$/\\\$PinnedVersion = '$GITHUB_REF_NAME'/" -e "s/^\\\$PinnedCommit = ''\$/\\\$PinnedCommit = '$commit'/" install.ps1 > dist-installers/install.ps1
           grep -qxF "PINNED_VERSION=\"$GITHUB_REF_NAME\"" dist-installers/install.sh
+          grep -qxF "PINNED_COMMIT=\"$commit\"" dist-installers/install.sh
           grep -qxF "\$PinnedVersion = '$GITHUB_REF_NAME'" dist-installers/install.ps1
+          grep -qxF "\$PinnedCommit = '$commit'" dist-installers/install.ps1
 
       # Every release is created as not-latest, then the latest job picks latest from the releases that exist.
       # Deciding it here, before publishing, raced: a v1.0.0 run that fetched tags before v1.1.0 was pushed

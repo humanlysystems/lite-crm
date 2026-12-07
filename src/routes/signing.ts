@@ -77,7 +77,7 @@ const PAGE_CSS = `.panel{max-width:760px;margin:0 auto;padding:24px 52px 48px;fo
 .box{border:1px solid #E3E6EB;border-radius:10px;padding:18px 20px;margin:16px 0;background:#FAFBFC}
 label{display:block;font-weight:500;margin:12px 0 4px}input[type=text],input[inputmode],textarea{width:100%;font:inherit;padding:8px 10px;border:1px solid #CDD2DA;border-radius:8px;background:#fff}
 button{font:inherit;font-weight:500;height:36px;padding:0 16px;border-radius:8px;border:1px solid #CDD2DA;background:#fff;color:#0E1726;cursor:pointer}
-button.primary{background:#2F86FF;border-color:#2F86FF;color:#fff}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}
+button.primary{background:#096BE2;border-color:#096BE2;color:#fff}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}
 .msg{padding:10px 12px;border-radius:8px;background:#EEF5FF;color:#123}.msg.err{background:#FDECEC;color:#7A1C1C}
 @media (max-width:600px){.panel{padding-left:20px;padding-right:20px}}`;
 

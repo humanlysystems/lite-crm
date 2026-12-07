@@ -10,6 +10,9 @@ $Dir = if ($env:LITE_CRM_DIR) { $env:LITE_CRM_DIR } else { 'lite-crm' }
 # The release workflow writes the release's own tag here in the copy it attaches, so that script installs its
 # own release. Empty (as in the repository) means "find the newest release". LITE_CRM_VERSION overrides both.
 $PinnedVersion = ''
+# The commit that tag named when the release was made, written alongside it. A tag moved on GitHub afterwards
+# no longer matches, and the install stops instead of deploying code that release never contained.
+$PinnedCommit = ''
 
 function Fail($message) { Write-Host "[x] $message" -ForegroundColor Red; exit 1 }
 
@@ -28,7 +31,10 @@ function Get-LatestRelease {
 $Version = if ($env:LITE_CRM_VERSION) { $env:LITE_CRM_VERSION } elseif ($PinnedVersion) { $PinnedVersion } else { Get-LatestRelease }
 # Refuse anything that isn't tag-shaped before it reaches git or a URL.
 if ($Version -notmatch '^v\d+\.\d+\.\d+([.-][A-Za-z0-9.]+)?$') { Fail "`"$Version`" isn't a release tag (such as v1.2.0)." }
-$Archive = "https://codeload.github.com/humanlysystems/lite-crm/zip/refs/tags/$Version"
+# The commit pin covers only the release this copy was attached to; LITE_CRM_VERSION naming another goes by tag.
+$ExpectedCommit = if ($Version -ceq $PinnedVersion) { $PinnedCommit } else { '' }
+# The download by commit can't be swapped by moving the tag; by tag only when there is no commit to go by.
+$Archive = if ($ExpectedCommit) { "https://codeload.github.com/humanlysystems/lite-crm/zip/$ExpectedCommit" } else { "https://codeload.github.com/humanlysystems/lite-crm/zip/refs/tags/$Version" }
 
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) { Fail 'Node.js 24 or later is needed: https://nodejs.org (or: winget install OpenJS.NodeJS.LTS).' }
 $nodeMajor = [int](node -p 'process.versions.node.split(".")[0]')
@@ -59,6 +65,10 @@ if (Test-Path (Join-Path $Dir '.git')) {
   Expand-Archive -Path $zip -DestinationPath $unpacked
   Move-Item (Get-ChildItem $unpacked | Select-Object -First 1).FullName $Dir
   Remove-Item $zip, $unpacked -Recurse -Force
+}
+
+if ($ExpectedCommit -and (Test-Path (Join-Path $Dir '.git'))) {
+  if ((git -C $Dir rev-parse HEAD) -ne $ExpectedCommit) { Fail "Release $Version on GitHub no longer matches the commit it was published with. Nothing was deployed; report this at $Repo/issues." }
 }
 
 Set-Location $Dir

@@ -18,16 +18,16 @@ const STYLE = `
 *{box-sizing:border-box}
 html,body{margin:0;height:100%}
 body{-webkit-font-smoothing:antialiased;font-size:.875rem}
-:focus-visible{outline:2px solid #2F86FF;outline-offset:2px;border-radius:4px}
+:focus-visible{outline:2px solid #096BE2;outline-offset:2px;border-radius:4px}
 .legal{height:100%;overflow:auto;background:#FFFFFF}
 .legal article{max-width:64ch;margin:0 auto;padding:56px 24px 96px;color:#5B6577;font-size:.9375rem;line-height:1.65}
 .legal h1{color:#0E1726;font-size:1.75rem;letter-spacing:-.022em;font-weight:650;margin:0 0 4px}
 .legal h2{color:#0E1726;font-size:1rem;font-weight:600;margin:28px 0 6px}
-.legal .meta{color:#8A93A3;font-size:.8125rem;margin:0 0 24px}
+.legal .meta{color:#67707F;font-size:.8125rem;margin:0 0 24px}
 .legal .back{display:inline-block;margin-bottom:28px;font-size:.8125rem}
-.legal a{color:#8A93A3;text-decoration:none}
+.legal a{color:#67707F;text-decoration:none}
 .legal a:hover{color:#0E1726;text-decoration:underline;text-underline-offset:2px}
-.legal footer{margin-top:40px;padding-top:16px;border-top:1px solid rgba(14,23,38,.08);font-size:.8125rem;color:#8A93A3}`;
+.legal footer{margin-top:40px;padding-top:16px;border-top:1px solid rgba(14,23,38,.08);font-size:.8125rem;color:#67707F}`;
 
 function sections(page: LegalPage, who: string): string {
   if (page === "privacy") {

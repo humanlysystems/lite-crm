@@ -131,7 +131,7 @@ export const webhookRoutes = new Hono<AppEnv>()
   })
 
   /** The old secret stops working at once: deliveries already queued are signed with the new one when sent. */
-  .post("/:id/rotate-secret", async (c) => {
+  .post("/:id/rotate-secret", requireRecentSignIn(), async (c) => {
     const current = await loadWebhook(c.env.DB, c.req.param("id"));
     const actor = c.get("user");
     const { secret, sealed } = await newSigningSecret(c.env.AUTH_SECRET);
