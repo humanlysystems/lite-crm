@@ -2,6 +2,7 @@ import { auditStatement } from "../audit";
 import { newId } from "../lib/ids";
 import { DAY, iso, nowIso } from "../lib/time";
 import { type OwnerColumns, ownerJson } from "./common";
+import { parseTeam, teamJsonColumn } from "./teams";
 import { emailDomain, isFreeMailDomain, normaliseEmail } from "./normalise";
 
 export const OPEN_STATUSES = ["new", "working", "qualified"] as const;
@@ -34,9 +35,13 @@ export interface LeadRow extends OwnerColumns {
   updated_at: string;
   created_by: string | null;
   archived_at: string | null;
+  /** JSON array of the team (lead_team), oldest first: [{ id, name, email, role }]. */
+  team_json: string;
+  owner_role: string | null;
 }
 
-export const LEAD_SELECT = `SELECT l.*, o.name AS owner_name, o.email AS owner_email FROM leads l LEFT JOIN users o ON o.id = l.owner_id`;
+export const LEAD_SELECT = `SELECT l.*, o.name AS owner_name, o.email AS owner_email, o.role AS owner_role, ${teamJsonColumn("leads", "l")}
+  FROM leads l LEFT JOIN users o ON o.id = l.owner_id`;
 
 export function leadJson(row: LeadRow) {
   return {
@@ -49,6 +54,9 @@ export function leadJson(row: LeadRow) {
     message: row.message,
     status: row.status,
     owner: ownerJson(row),
+    /** The owner's main role, for the Team box's owner row. */
+    ownerRole: row.owner_id ? row.owner_role : null,
+    team: parseTeam(row),
     source: {
       site: row.source_site,
       form: row.source_form,

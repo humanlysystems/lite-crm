@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { requireUser } from "../auth/require-user";
+import { worksDealsSql } from "../auth/roles";
 import { archiveRoutes } from "../crm/archive";
 import { ConvertBody, convertLead } from "../crm/convert";
 import { PAGE_SIZE, VersionBody, notFound, pageOf, parseQuery, requireWriter, text } from "../crm/common";
@@ -8,12 +9,14 @@ import { LEAD_SELECT, type LeadRow, OPEN_STATUS_SQL, createLead, leadJson, sugge
 import { normaliseEmail } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
-import { canSee, guardRecord, ownerScope, relatedScope, scopeFilter } from "../crm/visibility";
-import { type ColumnValues, changeDetail, changedFields, versionedUpdate } from "../crm/versioned-write";
+import { canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleFilter } from "../crm/visibility";
+import { type ColumnValues, changeDetail, changedFields, ifWritten, versionedUpdate } from "../crm/versioned-write";
+import { addMemberStatements, ownerChangeTeamStatements, parseTeam, removeMemberStatements } from "../crm/teams";
 import { dealEventData, emitSafely, leadEventData } from "../events";
 import { announceNewLead } from "../intake/pipeline";
 import { AppError } from "../lib/errors";
-import { queueLeadAssigned } from "../notify";
+import { queueLeadAssigned, queueLeadTeamOwnerChanged } from "../notify";
+import { nowIso } from "../lib/time";
 import { parseJson } from "../lib/validate";
 import type { AppEnv } from "../types";
 
@@ -45,6 +48,22 @@ const VIEW_SQL = {
   all: "1 = 1",
 } as const;
 
+/** A converted lead's team moved to its deal, and an archived lead is put away: neither team changes. */
+function assertTeamEditable(lead: LeadRow): void {
+  if (lead.status === "converted") throw new AppError(409, "locked", "This lead has been converted and can no longer be changed.");
+  if (lead.archived_at) throw new AppError(409, "archived", "Restore this lead before changing it.");
+}
+
+/**
+ * The owner and the team work the lead together: when the reader is one of them, each sees everyone's notes and
+ * tasks on it (as on a deal). Others get no extra people, so the usual own-records filter applies.
+ */
+function leadWorkers(row: LeadRow, scope: string | null): string[] {
+  const team = parseTeam(row).map((member) => member.id);
+  const works = scope !== null && (row.owner_id === scope || team.includes(scope));
+  return works ? [row.owner_id, ...team].filter((v): v is string => v !== null) : [];
+}
+
 async function loadLead(db: D1Database, id: string): Promise<LeadRow> {
   const row = await db.prepare(`${LEAD_SELECT} WHERE l.id = ?`).bind(id).first<LeadRow>();
   if (!row) throw notFound();
@@ -58,8 +77,9 @@ export const leadRoutes = new Hono<AppEnv>()
 
   .get("/", async (c) => {
     const params = parseQuery(ListParams, c.req.query());
-    const mine = scopeFilter(params.owner === "me" ? c.get("user").id : null, "l.owner_id");
-    const scope = scopeFilter(await ownerScope(c), "l.owner_id");
+    // "Mine": leads the reader owns or is on the team of, the same test as what a limited rep may see.
+    const mine = visibleFilter(params.owner === "me" ? c.get("user").id : null, "leads", "l");
+    const scope = visibleFilter(await ownerScope(c), "leads", "l");
     const { results } = await c.env.DB.prepare(
       `${LEAD_SELECT} WHERE l.archived_at IS NULL AND ${VIEW_SQL[params.view]}${mine.sql}${scope.sql} AND (? IS NULL OR l.id < ?)
         ORDER BY l.id DESC LIMIT ${PAGE_SIZE + 1}`,
@@ -72,10 +92,10 @@ export const leadRoutes = new Hono<AppEnv>()
 
   // For the sidebar badge and the filter labels, within the person's scope.
   .get("/counts", async (c) => {
-    const scope = scopeFilter(await ownerScope(c), "owner_id");
+    const scope = visibleFilter(await ownerScope(c), "leads", "l");
     const row = await c.env.DB.prepare(
-      `SELECT COUNT(*) AS open, SUM(CASE WHEN owner_id IS NULL THEN 1 ELSE 0 END) AS unassigned
-         FROM leads WHERE archived_at IS NULL AND ${OPEN_STATUS_SQL}${scope.sql}`,
+      `SELECT COUNT(*) AS open, SUM(CASE WHEN l.owner_id IS NULL THEN 1 ELSE 0 END) AS unassigned
+         FROM leads l WHERE l.archived_at IS NULL AND l.${OPEN_STATUS_SQL}${scope.sql}`,
     )
       .bind(...scope.binds)
       .first<{ open: number; unassigned: number | null }>();
@@ -108,7 +128,7 @@ export const leadRoutes = new Hono<AppEnv>()
     const row = await loadLead(c.env.DB, result.leadId);
     // Dedupe can land on another rep's lead. Under "own records only" the rep must not get that lead's body
     // (contact details, message, owner) back; they only learn it was merged, as the intake sources do.
-    if (result.deduped && !canSee(await ownerScope(c), row.owner_id)) return c.json({ deduped: true }, 200);
+    if (result.deduped && !(await canSeeRecord(c.env.DB, await ownerScope(c), "leads", row.id))) return c.json({ deduped: true }, 200);
     return c.json({ lead: leadJson(row), deduped: result.deduped }, result.deduped ? 200 : 201);
   })
 
@@ -138,7 +158,7 @@ export const leadRoutes = new Hono<AppEnv>()
       },
       // The suggestion feeds conversion, which may only attach a company the rep can open: always the strict scope.
       suggestedCompany: await suggestedCompanyFor(c.env.DB, row.email, scope),
-      timeline: await loadTimeline(c.env.DB, "lead", id, related),
+      timeline: await loadTimeline(c.env.DB, "lead", id, related, leadWorkers(row, scope)),
     });
   })
 
@@ -184,9 +204,19 @@ export const leadRoutes = new Hono<AppEnv>()
       actorId: actor.id,
       audit: { action: "lead.updated", objectType: "lead", detail: changeDetail(current.owner_id, changed, current.status) },
       extraWhere: "status != 'converted' AND archived_at IS NULL",
+      // A new owner leaves the team (the owner is never a team row) and the previous owner joins it, so no one
+      // loses a lead they were working.
+      followUps: (writeId, at) =>
+        "owner_id" in changed
+          ? ownerChangeTeamStatements(c.env.DB, "leads", id, { previousOwner: current.owner_id, nextOwner: body.ownerId ?? null }, actor.id, at, ifWritten("leads", id, writeId))
+          : [],
     });
-    if ("owner_id" in changed) await queueLeadAssigned(c.env, id, changed.owner_id as string | null, actor.id);
-    return c.json({ lead: leadJson(await loadLead(c.env.DB, id)) });
+    const saved = await loadLead(c.env.DB, id);
+    if ("owner_id" in changed) {
+      await queueLeadAssigned(c.env, id, changed.owner_id as string | null, actor.id);
+      await queueLeadTeamOwnerChanged(c.env, id, changed.owner_id as string | null, actor.id, parseTeam(saved).length);
+    }
+    return c.json({ lead: leadJson(saved) });
   })
 
   /** Lead → contact (+ company, + deal) in one guarded batch; see convertLead. */
@@ -197,6 +227,31 @@ export const leadRoutes = new Hono<AppEnv>()
     await emitSafely(c.env, "lead.converted", async () => ({ ...(await leadEventData(c.env.DB, lead.id)), ...result }));
     if (result.dealId) await emitSafely(c.env, "deal.created", () => dealEventData(c.env.DB, result.dealId!));
     return c.json(result);
+  })
+
+  // ---------- the team: people who work the lead with its owner ----------
+
+  .put("/:id/team/:userId", requireWriter, async (c) => {
+    const db = c.env.DB;
+    const id = c.req.param("id");
+    const userId = c.req.param("userId");
+    const lead = await loadLead(db, id);
+    assertTeamEditable(lead);
+    if (lead.owner_id === userId) throw new AppError(400, "already_owner", "They own this lead already.");
+    const person = await db.prepare(`SELECT u.id FROM users u WHERE u.id = ? AND u.active = 1 AND ${worksDealsSql("u")}`).bind(userId).first();
+    if (!person) throw new AppError(400, "invalid_team_member", "Pick an active Admin, Manager or Sales person.");
+    await db.batch(addMemberStatements(db, "leads", id, userId, c.get("user").id, nowIso(), await ownerScope(c)));
+    return c.json({ lead: leadJson(await loadLead(db, id)) });
+  })
+
+  .delete("/:id/team/:userId", requireWriter, async (c) => {
+    const db = c.env.DB;
+    const id = c.req.param("id");
+    assertTeamEditable(await loadLead(db, id));
+    await db.batch(removeMemberStatements(db, "leads", id, c.req.param("userId"), c.get("user").id, await ownerScope(c)));
+    // Taking yourself off a lead you can only see through the team leaves nothing to show you.
+    if (!(await canSeeRecord(db, await ownerScope(c), "leads", id))) return c.json({ lead: null });
+    return c.json({ lead: leadJson(await loadLead(db, id)) });
   })
 
   .route("/", archiveRoutes({ table: "leads", objectType: "lead", lockedWhere: "status = 'converted'" }));

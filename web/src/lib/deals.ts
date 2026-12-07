@@ -1,7 +1,8 @@
 // Shapes the Worker's deal routes return (src/routes/deals.ts, stages.ts, settings.ts). Kept by hand.
 import { useEffect, useState } from "react";
 import { api } from "./api";
-import type { Owner, TimelineEntry } from "./crm";
+import type { Owner, TeamMember, TimelineEntry } from "./crm";
+export type { TeamMember } from "./crm";
 import type { Role } from "./types";
 
 export interface Stage {
@@ -12,13 +13,6 @@ export interface Stage {
 }
 
 export type Outcome = "open" | "won" | "lost";
-
-export interface TeamMember {
-  id: string;
-  name: string;
-  email: string;
-  role: Role;
-}
 
 export interface Deal {
   id: string;

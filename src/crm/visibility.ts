@@ -42,20 +42,20 @@ export function scopeFilter(scope: string | null, column: string): { sql: string
 
 /**
  * SQL that is true when the person bound to its `?` placeholders may see a row of each record table (by table
- * alias). Deals add their team (deal_team) to the owner; a company or contact is also seen by whoever works a deal
- * it's on (its owner or team), so the people on a deal can open its company and contacts. Leads have owners only.
+ * alias). Leads and deals add their team (lead_team, deal_team) to the owner; a company or contact is also seen by
+ * whoever works a deal it's on (its owner or team), so the people on a deal can open its company and contacts.
  * VISIBLE_BIND_COUNT says how many times each needs the person bound.
  */
 const WORKS_DEAL = (deal: string) => `(${deal}.owner_id = ? OR EXISTS (SELECT 1 FROM deal_team vt WHERE vt.deal_id = ${deal}.id AND vt.user_id = ?))`;
 const VISIBLE_SQL: Record<RecordTable, (alias: string) => string> = {
-  leads: (a) => `${a}.owner_id = ?`,
+  leads: (a) => `(${a}.owner_id = ? OR EXISTS (SELECT 1 FROM lead_team vl WHERE vl.lead_id = ${a}.id AND vl.user_id = ?))`,
   deals: (a) => WORKS_DEAL(a),
   companies: (a) => `(${a}.owner_id = ? OR EXISTS (SELECT 1 FROM deals vd WHERE vd.company_id = ${a}.id AND ${WORKS_DEAL("vd")}))`,
   contacts: (a) =>
     `(${a}.owner_id = ? OR EXISTS (SELECT 1 FROM deal_contacts vc JOIN deals vd ON vd.id = vc.deal_id WHERE vc.contact_id = ${a}.id AND ${WORKS_DEAL("vd")})` +
     ` OR EXISTS (SELECT 1 FROM deals vd WHERE vd.primary_contact_id = ${a}.id AND ${WORKS_DEAL("vd")}))`,
 };
-const VISIBLE_BIND_COUNT: Record<RecordTable, number> = { leads: 1, deals: 2, companies: 3, contacts: 5 };
+const VISIBLE_BIND_COUNT: Record<RecordTable, number> = { leads: 2, deals: 2, companies: 3, contacts: 5 };
 
 /** " AND <the row is visible>" for one record table and alias, plus its binds; nothing when `scope` is null. */
 export function visibleFilter(scope: string | null, table: RecordTable, alias: string): { sql: string; binds: string[] } {

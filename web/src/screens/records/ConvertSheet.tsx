@@ -2,12 +2,28 @@ import { type FormEvent, useEffect, useState } from "react";
 import { CompanyPicker } from "../../components/CompanyPicker";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
-import { type Lead, announceLeadsChanged, leadName } from "../../lib/crm";
+import { type Lead, type Owner, type TeamMember, announceLeadsChanged, leadName } from "../../lib/crm";
 import { newDealCurrency, useProfiles } from "../../lib/business-profiles";
 import { type Stage, loadStages, useCurrencies } from "../../lib/deals";
+import { personLabel } from "../../lib/directory";
 import { errorMessage } from "../../lib/errors";
+import { joinNames } from "../../lib/format";
 import { parseMoney } from "../../lib/money";
 import { navigate } from "../../lib/router";
+
+/**
+ * Mock lead-teams, frame 3: the lead's team becomes the deal's team, less the deal's owner, who is never on it.
+ * Nothing to choose, so a lead with no one else on it shows nothing.
+ */
+function DealTeamLine({ owner, team }: { owner: Owner; team: TeamMember[] }) {
+  const joining = team.filter((member) => member.id !== owner.id).map(personLabel);
+  if (joining.length === 0) return null;
+  return (
+    <p className="faint" style={{ fontSize: ".8125rem", margin: "4px 0 0" }}>
+      {personLabel(owner)} owns the deal. {joinNames(joining)} {joining.length === 1 ? "joins" : "join"} its team.
+    </p>
+  );
+}
 
 interface Pick {
   id: string;
@@ -19,6 +35,8 @@ interface ConvertSheetProps {
   lead: Lead;
   matchedContact: Pick | null;
   suggestedCompany: Pick | null;
+  /** Who will own the deal: the lead's owner, or the person converting an unowned lead. */
+  dealOwner: Owner;
   onClose: () => void;
 }
 
@@ -29,7 +47,7 @@ type CompanyMode = "existing" | "new" | "none";
  * Convert to deal: the lead becomes a contact (new, or the one its email already matches), optionally with a
  * company and a deal. The server does it all in one batch, so a half-converted lead can't happen.
  */
-export function ConvertSheet({ open, lead, matchedContact, suggestedCompany, onClose }: ConvertSheetProps) {
+export function ConvertSheet({ open, lead, matchedContact, suggestedCompany, dealOwner, onClose }: ConvertSheetProps) {
   const currencies = useCurrencies();
   const profiles = useProfiles();
   const [stages, setStages] = useState<Stage[]>([]);
@@ -160,6 +178,7 @@ export function ConvertSheet({ open, lead, matchedContact, suggestedCompany, onC
                 </select>
               </label>
             </div>
+            <DealTeamLine owner={dealOwner} team={lead.team} />
           </>
         )}
         {error && (

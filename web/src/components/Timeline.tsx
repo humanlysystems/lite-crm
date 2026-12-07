@@ -96,6 +96,7 @@ function dealEventLine(e: EventEntry, origin: DealOrigin | undefined): DealEvent
     case "deal.reopened":
       return { icon: "flag", content: `Reopened${d.note ? `: ${d.note}` : ""}` };
     case "deal.team_added":
+    case "lead.team_added":
       return {
         icon: "users",
         content: (
@@ -105,6 +106,7 @@ function dealEventLine(e: EventEntry, origin: DealOrigin | undefined): DealEvent
         ),
       };
     case "deal.team_removed":
+    case "lead.team_removed":
       return {
         icon: "users",
         content: (

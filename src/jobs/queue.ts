@@ -3,13 +3,13 @@ import { type EmailReceivedJob, processEmail } from "../intake/email-intake";
 import { CLAIM_HELD_RETRY_SECONDS, type InvoiceDeliverJob, deliverInvoice, failDeadDeliveryJob } from "../invoices/send";
 import type { ApprovalNotifyJob } from "../invoices/approvals";
 import { type DocumentJob, completeDocument, prepareSentDocument, remindAndExpireDocuments } from "../documents/flow";
-import { type LeadAssignedJob, remindDueTasks, sendInvoiceApproval, sendLeadAssigned } from "../notify";
+import { type LeadAssignedJob, type LeadTeamOwnerChangedJob, remindDueTasks, sendInvoiceApproval, sendLeadAssigned, sendLeadTeamOwnerChanged } from "../notify";
 import { cleanUp } from "./cleanup";
 import { reconcileInvoices } from "./invoice-reconciler";
 import { deliverWebhook, markDeliveryDead } from "./webhook-delivery";
 
 /** Every message on the JOBS queue. */
-export type Job = EmailReceivedJob | WebhookDeliverJob | LeadAssignedJob | InvoiceDeliverJob | ApprovalNotifyJob | DocumentJob;
+export type Job = EmailReceivedJob | WebhookDeliverJob | LeadAssignedJob | LeadTeamOwnerChangedJob | InvoiceDeliverJob | ApprovalNotifyJob | DocumentJob;
 
 /** Must match the dead-letter queue name in wrangler.jsonc. */
 export const DEAD_LETTER_QUEUE = "lite-crm-jobs-dlq";
@@ -38,6 +38,10 @@ async function runJob(env: Env, message: Message<Job>): Promise<void> {
     }
     case "notify.lead_assigned":
       await sendLeadAssigned(env, job);
+      message.ack();
+      return;
+    case "notify.lead_team_owner_changed":
+      await sendLeadTeamOwnerChanged(env, job);
       message.ack();
       return;
     case "notify.invoice_approval":

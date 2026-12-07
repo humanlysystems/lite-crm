@@ -59,6 +59,48 @@ export async function sendLeadAssigned(env: Env, job: LeadAssignedJob): Promise<
   return "sent";
 }
 
+/** Queued when a lead with a team gets a new owner: the team hears what the owner hears (mock lead-teams, rules). */
+export interface LeadTeamOwnerChangedJob {
+  type: "notify.lead_team_owner_changed";
+  leadId: string;
+  ownerId: string;
+  /** Who made the change: they get no email about it. */
+  actorId: string;
+}
+
+/** Queues the team's "new owner" email. Nothing to send for a lead with no team, or one left without an owner. */
+export async function queueLeadTeamOwnerChanged(env: Env, leadId: string, ownerId: string | null, actorId: string, teamSize: number): Promise<void> {
+  if (!ownerId || teamSize === 0) return;
+  try {
+    await env.JOBS.send({ type: "notify.lead_team_owner_changed", leadId, ownerId, actorId } satisfies LeadTeamOwnerChangedJob);
+  } catch (error) {
+    console.error(JSON.stringify({ level: "error", job: "notify.lead_team_owner_changed", message: error instanceof Error ? error.message : String(error) }));
+  }
+}
+
+/** Runs in the queue consumer. The team is read now, so someone who left it before the job ran isn't told. */
+export async function sendLeadTeamOwnerChanged(env: Env, job: LeadTeamOwnerChangedJob): Promise<number> {
+  const lead = await env.DB.prepare(
+    "SELECT l.name, l.email, l.owner_id, o.name AS owner_name, o.email AS owner_email FROM leads l LEFT JOIN users o ON o.id = l.owner_id WHERE l.id = ? AND l.archived_at IS NULL",
+  )
+    .bind(job.leadId)
+    .first<{ name: string; email: string | null; owner_id: string | null; owner_name: string | null; owner_email: string | null }>();
+  if (!lead || lead.owner_id !== job.ownerId) return 0;
+  const { results: team } = await env.DB.prepare("SELECT user_id FROM lead_team WHERE lead_id = ? AND user_id != ? ORDER BY added_at")
+    .bind(job.leadId, job.actorId)
+    .all<{ user_id: string }>();
+  const name = lead.name || lead.email || "Someone";
+  const owner = lead.owner_name || lead.owner_email || "someone else";
+  let sent = 0;
+  for (const member of team) {
+    const to = await recipient(env.DB, member.user_id);
+    if (!to) continue;
+    await sendNotification(env, to, `New owner: ${name}`, [`${name} is now ${owner}'s lead. You're on its team.`, "", `${env.APP_ORIGIN}/leads/${job.leadId}`]);
+    sent += 1;
+  }
+  return sent;
+}
+
 interface DueTask {
   id: string;
   subject: string;
