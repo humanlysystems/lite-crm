@@ -3,7 +3,7 @@ import { api } from "../../lib/api";
 import { initials } from "../../lib/initials";
 import { Link } from "../../lib/router";
 import { useLoad } from "../../lib/use-load";
-import { NEUTRAL, seriesColor, tint } from "./charts/common";
+import { NEUTRAL, seriesAvatarColor, seriesColor, tint } from "./charts/common";
 import { Radar } from "./charts/Radar";
 import type { Period } from "./ReportsView";
 import { ReportState } from "./ReportState";
@@ -36,7 +36,8 @@ const RADAR_AXES = ["Calls", "Meetings", "Emails", "Notes", "Tasks done", "Deals
 /** Tasks done on time at or above this share read as healthy (green); below it, amber. */
 const ON_TIME_GOOD = 0.8;
 const busyness = (p: Person) => p.calls + p.meetings + p.emails + p.notes + p.tasksDone;
-const avatar = (color: string) => ({ "--bgc": color }) as CSSProperties;
+// A person's avatar wears their series hue, darkened so the initials read; their calendar entries keep the series color.
+const avatar = (color: string) => ({ "--bgc": seriesAvatarColor(color) }) as CSSProperties;
 
 /** Reports › Team: each person's mix of work, a table of counts, and everyone's week. */
 export function TeamTab({ period }: { period: Period }) {

@@ -8,6 +8,18 @@ export const SERIES = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)"] as co
 export const NEUTRAL = "var(--ink-3)";
 export const seriesColor = (index: number) => SERIES[index] ?? NEUTRAL;
 
+/**
+ * The series as avatar fills (Reports › Team), in the same order: blue, orange and teal darkened until white
+ * initials read at 4.5:1 (mock avatar-contrast); violet already does.
+ */
+export const SERIES_AVATAR = ["#096BE2", "#B35F0B", "#0C8375", "#A23FB8"] as const;
+
+/** The avatar fill for a series color from seriesColor(); the neutral ink already reads with white initials. */
+export function seriesAvatarColor(color: string): string {
+  const index = (SERIES as readonly string[]).indexOf(color);
+  return index >= 0 ? SERIES_AVATAR[index]! : color;
+}
+
 /** Inline style that sets the --c custom property the dashboard CSS reads for a mark's color. */
 export const tint = (color: string): CSSProperties => ({ "--c": color }) as CSSProperties;
 
