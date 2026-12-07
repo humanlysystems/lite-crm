@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
-import { Link } from "../../lib/router";
+import { Link, navigate } from "../../lib/router";
 import { canWriteInvoices, type Me } from "../../lib/types";
 import { useLoad } from "../../lib/use-load";
 import { seriesColor, shortDay, tint } from "./charts/common";
@@ -79,7 +79,7 @@ function cardState(doc: LatestDocument, now: number) {
     const waited = Math.max(0, Math.floor((now - Date.parse(doc.sentAt)) / DAY_MS));
     return { label: `Waiting ${plural(waited, "day")}`, color: "var(--warn)", end: now, took: plural(waited, "day"), line: doc.lastRemindedAt ? `${sent}, reminded ${day(doc.lastRemindedAt)}` : sent };
   }
-  const label = doc.status === "voided" ? "Voided" : doc.status === "expired" ? "Expired" : "Closed";
+  const label = doc.status === "draft" ? "Draft" : doc.status === "voided" ? "Voided" : doc.status === "expired" ? "Expired" : "Closed";
   return { label, color: "var(--ink-3)", end: now, took: "–", line: sent };
 }
 
@@ -98,6 +98,18 @@ function DocumentCard({ doc, canSend, onReminded, axis }: { doc: LatestDocument;
     } catch (e) {
       setNote(errorMessage(e));
     } finally {
+      setBusy(false);
+    }
+  };
+  // A declined document becomes a draft again; the editor opens so the sender can change it before sending.
+  const sendAgain = async () => {
+    setBusy(true);
+    setNote("");
+    try {
+      await api("POST", `/api/documents/${doc.id}/send-again`, {});
+      navigate(`/documents/${doc.id}`);
+    } catch (e) {
+      setNote(errorMessage(e));
       setBusy(false);
     }
   };
@@ -136,6 +148,11 @@ function DocumentCard({ doc, canSend, onReminded, axis }: { doc: LatestDocument;
         {waiting && canSend && (
           <button className="btn" type="button" disabled={busy} onClick={() => void remind()}>
             Send reminder
+          </button>
+        )}
+        {doc.status === "declined" && canSend && (
+          <button className="btn" type="button" disabled={busy} onClick={() => void sendAgain()}>
+            Send again
           </button>
         )}
       </div>

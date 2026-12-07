@@ -12,6 +12,7 @@ import {
   completionTaskSubject,
   documentView,
   remindDocument,
+  reopenDeclinedDocument,
   returnDocument,
   sendDocument,
   voidDocument,
@@ -186,6 +187,12 @@ async function returnedNote(db: D1Database, route: DocRouteSummaryRow[]): Promis
   return { by: (await userName(db, row.acted_by)) ?? (row.name || "An approver"), note: row.note };
 }
 
+/** On a declined document sent again: who declined it and their reason, for the side panel's notice. */
+function declinedNote(route: DocRouteSummaryRow[]): { by: string; note: string } | null {
+  const row = route.find((r) => r.status === "declined");
+  return row ? { by: row.name || row.email, note: row.note } : null;
+}
+
 /**
  * The seal on a completed copy's paper, only when completion actually applied it (audited then), and the very
  * seal it applied: the audit row records its key, so replacing the seal later doesn't change old papers.
@@ -325,6 +332,7 @@ async function fullJson(c: Context<AppEnv>, doc: DocumentRow, facts: SubjectFact
     templateId,
     bodyHtml: paperBodyHtml(doc.title, doc.body_markdown, fieldValues),
     returned: isDraft ? await returnedNote(db, route) : null,
+    declined: isDraft ? declinedNote(route) : null,
     completionTask: await completionTaskPreview(db, doc, facts, viewerName),
     sealImage: await appliedSealImage(c.env, doc),
     afterCompletion: await afterCompletion(db, doc, route),
@@ -522,6 +530,10 @@ export const documentRoutes = new Hono<AppEnv>()
     const { doc, facts } = await visibleDocument(c);
     const count = await remindDocument(c.env, doc, c.get("user").id);
     return c.json({ ...(await fullJson(c, await loadDocument(c.env.DB, doc.id), facts)), reminded: count });
+  })
+  .post("/:id/send-again", DOCUMENT_SENDERS, async (c) => {
+    const { facts } = await visibleDocument(c);
+    return c.json(await fullJson(c, await reopenDeclinedDocument(c.env, c.req.param("id"), c.get("user").id), facts));
   })
   .post("/:id/void", DOCUMENT_SENDERS, async (c) => {
     const { facts } = await visibleDocument(c);

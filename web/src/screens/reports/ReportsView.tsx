@@ -86,13 +86,16 @@ export function ReportsView({ me }: { me: Me }) {
           </select>
         )}
       </div>
-      {tab.key === "overview" && <OverviewTab period={period} currency={currency} />}
-      {tab.key === "sales" && <SalesTab period={period} currency={currency} />}
-      {tab.key === "pipeline" && <PipelineTab period={period} currency={currency} />}
-      {tab.key === "leads" && <LeadFlowTab period={period} />}
-      {tab.key === "team" && <TeamTab period={period} />}
-      {tab.key === "billing" && <BillingTab currency={currency} />}
-      {tab.key === "documents" && <DocumentsTab days={documentDays} me={me} />}
+      {/* The tab scrolls under the toolbar, like every other screen, so the sidebar stays put. */}
+      <div className="content">
+        {tab.key === "overview" && <OverviewTab period={period} currency={currency} />}
+        {tab.key === "sales" && <SalesTab period={period} currency={currency} />}
+        {tab.key === "pipeline" && <PipelineTab period={period} currency={currency} />}
+        {tab.key === "leads" && <LeadFlowTab period={period} />}
+        {tab.key === "team" && <TeamTab period={period} />}
+        {tab.key === "billing" && <BillingTab currency={currency} />}
+        {tab.key === "documents" && <DocumentsTab days={documentDays} me={me} />}
+      </div>
     </>
   );
 }

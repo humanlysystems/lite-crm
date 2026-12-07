@@ -435,6 +435,9 @@ export async function advance(env: Env, documentId: string, actorEmail: string):
   const route = await loadDocRoute(env.DB, documentId);
   const state = routeState(route);
   const at = nowIso();
+  // Every change below is tied to the round this call read (its sent_at): an action from a round that has since been
+  // stopped, reopened and sent again must not move or cancel the new round.
+  const round = doc.sent_at ?? "";
 
   if (state === "stopped") {
     const stopper = route.find((r) => r.status === "declined" || r.status === "returned")!;
@@ -443,10 +446,13 @@ export async function advance(env: Env, documentId: string, actorEmail: string):
     const [update] = await env.DB.batch([
       env.DB.prepare(
         declined
-          ? `UPDATE documents SET status = 'declined', version = version + 1, updated_at = ? WHERE id = ? AND status IN ${LIVE}`
-          : `UPDATE documents SET status = 'draft', version = version + 1, updated_at = ? WHERE id = ? AND status IN ${LIVE}`,
-      ).bind(at, documentId),
-      cancelWaiting(env.DB, documentId),
+          ? `UPDATE documents SET status = 'declined', version = version + 1, updated_at = ? WHERE id = ? AND status IN ${LIVE} AND sent_at = ?`
+          : `UPDATE documents SET status = 'draft', version = version + 1, updated_at = ? WHERE id = ? AND status IN ${LIVE} AND sent_at = ?`,
+      ).bind(at, documentId, round),
+      // Only when the stop above happened, and only this round's rows.
+      env.DB.prepare(
+        "UPDATE route_recipients SET status = 'cancelled', token_hash = NULL WHERE subject_type = 'document' AND subject_id = ? AND status = 'waiting' AND created_at >= ? AND changes() = 1",
+      ).bind(documentId, round),
     ]);
     if (update!.meta.changes !== 1) return;
     const to = await senderEmail(env.DB, doc.sender_id);
@@ -457,7 +463,7 @@ export async function advance(env: Env, documentId: string, actorEmail: string):
 
   if (state === "complete") {
     const [update] = await env.DB.batch([
-      env.DB.prepare(`UPDATE documents SET status = 'completed', completed_at = ?, updated_at = ? WHERE id = ? AND status IN ${LIVE}`).bind(at, at, documentId),
+      env.DB.prepare(`UPDATE documents SET status = 'completed', completed_at = ?, updated_at = ? WHERE id = ? AND status IN ${LIVE} AND sent_at = ?`).bind(at, at, documentId, round),
       env.DB.prepare(`INSERT INTO doc_events (id, document_id, kind, document_sha256, at) SELECT ?, ?, 'completed', ?, ? WHERE changes() = 1`).bind(newId(), documentId, doc.original_sha256 ?? "", at),
     ]);
     if (update!.meta.changes === 1) await queue(env, { type: "document.complete", documentId });
@@ -465,7 +471,7 @@ export async function advance(env: Env, documentId: string, actorEmail: string):
   }
 
   if (doc.status === "sent" && route.some((r) => r.status === "signed")) {
-    await env.DB.prepare("UPDATE documents SET status = 'partially_signed', updated_at = ? WHERE id = ? AND status = 'sent'").bind(at, documentId).run();
+    await env.DB.prepare("UPDATE documents SET status = 'partially_signed', updated_at = ? WHERE id = ? AND status = 'sent' AND sent_at = ?").bind(at, documentId, round).run();
   }
   await openCurrentStep(env, await loadDocument(env.DB, documentId));
 }
@@ -640,6 +646,21 @@ export async function voidDocument(env: Env, documentId: string, actorId: string
   ]);
   if (update!.meta.changes !== 1) throw new AppError(409, "not_live", "Only a document out for signing can be voided.");
   await auditStatement(env.DB, { actorId, action: "document.voided", objectType: "document", objectId: documentId }).run();
+  return loadDocument(env.DB, documentId);
+}
+
+/**
+ * Makes a declined document a draft again, so the sender can change it and send it once more. The declined round
+ * stays on record (its rows keep their status); Send then starts a new round from step 1 with a new original,
+ * as it does after a Return.
+ */
+export async function reopenDeclinedDocument(env: Env, documentId: string, actorId: string): Promise<DocumentRow> {
+  const at = nowIso();
+  const [update] = await env.DB.batch([
+    env.DB.prepare("UPDATE documents SET status = 'draft', version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'declined'").bind(at, actorId, documentId),
+    auditAfterChange(env.DB, actorId, "document.reopened", documentId),
+  ]);
+  if (update!.meta.changes !== 1) throw new AppError(409, "not_declined", "Only a declined document can be sent again.");
   return loadDocument(env.DB, documentId);
 }
 
