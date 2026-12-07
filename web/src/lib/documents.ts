@@ -80,6 +80,8 @@ export interface DocumentDetail {
   bodyHtml: string;
   /** A draft an approver sent back: who and why. */
   returned: { by: string; note: string } | null;
+  /** On a declined document sent again: the signer who declined and their reason. */
+  declined: { by: string; note: string } | null;
   /** The task "Create a task" would make, for the draft's checkbox label (deals only). */
   completionTask: { owner: string; subject: string } | null;
   /** The seal completion applied, as a data URL, for the paper's supplier signature. */

@@ -271,19 +271,8 @@ export function DraftDocument({ me, detail, onChange, saveState }: DraftDocument
               Title
               <input value={fields.title} maxLength={200} onChange={(e) => set({ title: e.target.value })} />
             </label>
-            {detail.returned && (
-              <div className="notice">
-                <Icon name="alert" />
-                <div>
-                  <b>Returned by {detail.returned.by}</b>
-                  {detail.returned.note && (
-                    <>
-                      <br />“{detail.returned.note}”
-                    </>
-                  )}
-                </div>
-              </div>
-            )}
+            {detail.returned && <StopNotice verb="Returned" stop={detail.returned} />}
+            {detail.declined && <StopNotice verb="Declined" stop={detail.declined} />}
             <MissingNotice missing={doc.missing} subjectWord={subjectWord} />
             {error && (
               <p className="err" role="alert">
@@ -390,5 +379,24 @@ export function DraftDocument({ me, detail, onChange, saveState }: DraftDocument
         </div>
       </Sheet>
     </>
+  );
+}
+
+/** Why the last round stopped: who returned or declined it, and their note. */
+function StopNotice({ verb, stop }: { verb: "Returned" | "Declined"; stop: { by: string; note: string } }) {
+  return (
+    <div className="notice">
+      <Icon name="alert" />
+      <div>
+        <b>
+          {verb} by {stop.by}
+        </b>
+        {stop.note && (
+          <>
+            <br />“{stop.note}”
+          </>
+        )}
+      </div>
+    </div>
   );
 }

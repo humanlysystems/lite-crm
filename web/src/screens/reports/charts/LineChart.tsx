@@ -18,6 +18,8 @@ export function LineChart({ series, labels, longLabels, aside }: { series: LineS
   const max = Math.max(1, ...series.flatMap((s) => s.values)) * 1.1;
   const X = (i: number) => PAD + (i / Math.max(labels.length - 1, 1)) * (W - PAD - 10);
   const Y = (v: number) => H - 24 - (v / max) * (H - 40);
+  // Whole counts only, each once: small or empty series would otherwise label two lines "1".
+  const ticks = [...new Set([0, 0.5, 1].map((f) => Math.round((max * f) / 1.1)))];
   const toIndex = (x: number) => Math.max(0, Math.min(labels.length - 1, Math.round(((x - PAD) / (W - PAD - 10)) * (labels.length - 1))));
   const byValue = hover === null ? [] : [...series].sort((a, b) => b.values[hover]! - a.values[hover]!);
   return (
@@ -30,13 +32,13 @@ export function LineChart({ series, labels, longLabels, aside }: { series: LineS
         onPointerMove={(e) => setHover(slotAt(e, W, toIndex))}
         onPointerLeave={() => setHover(null)}
       >
-        {[0, 0.5, 1].map((f) => {
-          const y = Y((max * f) / 1.1);
+        {ticks.map((v) => {
+          const y = Y(v);
           return (
-            <g key={f}>
+            <g key={v}>
               <line x1={PAD} x2={W - 10} y1={y} y2={y} stroke={GRID} />
               <text x={PAD - 8} y={y + 4} textAnchor="end">
-                {Math.round((max * f) / 1.1)}
+                {v}
               </text>
             </g>
           );

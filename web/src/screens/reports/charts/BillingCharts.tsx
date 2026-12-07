@@ -41,10 +41,14 @@ export function BalanceTimeline(props: {
   const isOver = (d: number) => overdue[d]! > 0 && overdue[d + 1]! > 0;
   const toIndex = (x: number) => Math.max(0, Math.min(n - 1, Math.round(((x - PAD) / (W - PAD - 12)) * (n - 1))));
   const future = unpaid.slice(futureFrom);
+  // The projection note sits just above the baseline at the right; an average near zero would print over it.
+  const averageLabelY = Math.min(Y(average) - 6, showFuture ? Y(0) - 24 : Infinity);
+  // With small or zero balances the three ticks can round to the same text ("$0" three times): show each once.
+  const ticks = [0, max / 2, max].filter((v, i, all) => all.findIndex((w) => money(w) === money(v)) === i);
   return (
     <div className="chart-wrap">
       <svg className="chart" viewBox={`0 0 ${W} 230`} role="img" aria-label={`Unpaid balance from ${props.dayLabel(days[0]!)} to ${props.dayLabel(days[n - 1]!)}`} onPointerMove={(e) => setHover(slotAt(e, W, toIndex))} onPointerLeave={() => setHover(null)}>
-        {[0, max / 2, max].map((v) => (
+        {ticks.map((v) => (
           <g key={v}>
             <line x1={PAD} x2={W - 12} y1={Y(v)} y2={Y(v)} stroke={GRID} />
             <text x={PAD - 8} y={Y(v) + 4} textAnchor="end">
@@ -59,7 +63,7 @@ export function BalanceTimeline(props: {
           <path d={`M${X(futureFrom)},${Y(0)} ${future.map((v, i) => `L${X(futureFrom + i)},${Y(v)}`).join(" ")} L${X(n - 1)},${Y(0)}Z`} fill="var(--c1)" fillOpacity={0.08} />
         )}
         <line x1={PAD} x2={W - 12} y1={Y(average)} y2={Y(average)} stroke="var(--bad)" strokeOpacity={0.5} strokeDasharray="5 4" />
-        <text x={W - 14} y={Y(average) - 6} textAnchor="end" style={{ fill: "var(--bad)" }}>
+        <text x={W - 14} y={averageLabelY} textAnchor="end" style={{ fill: "var(--bad)" }}>
           {props.averageText}
         </text>
         {Array.from({ length: Math.max(pastEnd, 0) }, (_, d) => (

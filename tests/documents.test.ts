@@ -608,6 +608,54 @@ describe("the route and the signer", () => {
     expect(mailTo(s, s.user.email).some((m) => m.subject?.startsWith("Declined:"))).toBe(true);
   });
 
+  it("Send again makes a declined document a draft that shows the reason, and the next send starts a new round", async () => {
+    const s = await sessionAs("sales", { name: "Sam Sender" });
+    const { approver, docId } = await sentNda(s);
+    // Only a declined document can be sent again.
+    expect((await json<Err>(s.env, s.cookie, "POST", `/api/documents/${docId}/send-again`, {})).body.error.code).toBe("not_declined");
+
+    await json(s.env, approver.cookie, "POST", `/api/documents/${docId}/approve`, {});
+    const firstLink = linkIn(mailTo(s, "hank@globex.example").at(-1));
+    await form(s.env, `/s/${firstLink}/code`, {});
+    const session = (await form(s.env, `/s/${firstLink}/verify`, { code: codeIn(mailTo(s, "hank@globex.example").at(-1)) })).cookie;
+    await form(s.env, `/s/${firstLink}/decline`, { reason: "Clause 3 needs review" }, session);
+
+    const viewer = await person(s, "viewer", {}, "Val Viewer");
+    expect((await json<Err>(s.env, viewer.cookie, "POST", `/api/documents/${docId}/send-again`, {})).status).toBe(403);
+
+    const reopened = await json<DocResponse & { declined: { by: string; note: string } | null }>(s.env, s.cookie, "POST", `/api/documents/${docId}/send-again`, {});
+    expect(reopened.status).toBe(200);
+    expect(reopened.body.document.status).toBe("draft");
+    expect(reopened.body.declined).toEqual({ by: "Hank Scorpio", note: "Clause 3 needs review" });
+    expect((await json<Err>(s.env, s.cookie, "POST", `/api/documents/${docId}/send-again`, {})).body.error.code).toBe("not_declined");
+
+    const doc = await saveDraft(s, s.cookie, reopened.body.document, { body: `${reopened.body.document.body} Clause 3 changed.` });
+    expect((await json(s.env, s.cookie, "POST", `/api/documents/${docId}/send`, { version: doc.version })).status).toBe(200);
+    await runJobs(s.env, s.jobs);
+    const live = (await json<DocResponse>(s.env, s.cookie, "GET", `/api/documents/${docId}`)).body;
+    expect(live.document.status).toBe("sent");
+    expect(live.tracker.every((r) => r.status === "waiting")).toBe(true);
+    // The declined round stays on record, and its old link still says it was declined.
+    const declinedRows = await s.env.DB.prepare("SELECT COUNT(*) AS n FROM route_recipients WHERE subject_id = ? AND status = 'declined'").bind(docId).first<{ n: number }>();
+    expect(declinedRows!.n).toBe(1);
+    expect(await page(s.env, `/s/${firstLink}`)).toContain("Declined");
+    const audit = await s.env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE object_id = ? AND action = 'document.reopened'").bind(docId).first<{ n: number }>();
+    expect(audit!.n).toBe(1);
+
+    // Declined again: the report shows this round's decline, not the first one.
+    await s.env.DB.prepare("UPDATE doc_events SET at = '2000-01-01T00:00:00.000Z' WHERE document_id = ? AND kind = 'declined'").bind(docId).run();
+    await json(s.env, approver.cookie, "POST", `/api/documents/${docId}/approve`, {});
+    const secondLink = linkIn(mailTo(s, "hank@globex.example").at(-1));
+    expect(secondLink).not.toBe(firstLink);
+    await form(s.env, `/s/${secondLink}/code`, {});
+    const second = (await form(s.env, `/s/${secondLink}/verify`, { code: codeIn(mailTo(s, "hank@globex.example").at(-1)) })).cookie;
+    await form(s.env, `/s/${secondLink}/decline`, { reason: "Still no" }, second);
+    const report = await json<{ latest: { id: string; status: string; sentAt: string; declinedAt: string | null }[] }>(s.env, s.cookie, "GET", "/api/reports/documents?days=14");
+    const card = report.body.latest.find((d) => d.id === docId)!;
+    expect(card.status).toBe("declined");
+    expect(card.declinedAt! >= card.sentAt).toBe(true);
+  });
+
   it("void revokes every link", async () => {
     const s = await sessionAs("sales");
     const { approver, docId } = await sentNda(s);

@@ -62,7 +62,7 @@ export async function documentsReport(db: D1Database, scope: string | null, days
     db
       .prepare(
         `SELECT x.id, x.title, x.status, x.sent_at, x.completed_at, x.last_reminded_at,
-                (SELECT MIN(e.at) FROM doc_events e WHERE e.document_id = x.id AND e.kind = 'declined') AS declined_at,
+                (SELECT MIN(e.at) FROM doc_events e WHERE e.document_id = x.id AND e.kind = 'declined' AND e.at >= x.sent_at) AS declined_at,
                 CASE x.subject_type
                   WHEN 'deal' THEN (SELECT name FROM deals WHERE id = x.subject_id)
                   WHEN 'lead' THEN (SELECT COALESCE(NULLIF(name, ''), email) FROM leads WHERE id = x.subject_id)
