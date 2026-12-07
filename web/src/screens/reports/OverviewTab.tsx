@@ -10,6 +10,7 @@ import { Delta, FigureTile, Gauge, Ring } from "./charts/Figures";
 import { LineChart } from "./charts/LineChart";
 import { PERIOD_LABEL, type Period } from "./ReportsView";
 import { ReportState } from "./ReportState";
+import { SideScroll } from "./charts/SideScroll";
 
 interface Figure {
   count: number;
@@ -225,7 +226,9 @@ function ActivityTile({ activity }: { activity: Overview["activity"] }) {
         </span>
       </h4>
       <p className="sub">Calls, meetings and emails logged on records, per {unit === "monthly" ? "month" : "week"}.</p>
-      <LineChart series={ACTIVITY_SERIES.map((s) => ({ label: s.label, color: s.color, values: points.map((p) => p[s.key]) }))} labels={labels} longLabels={longLabels} aside="All people" />
+      <SideScroll label="Activity logged" minWidth={640} startAtEnd>
+        <LineChart series={ACTIVITY_SERIES.map((s) => ({ label: s.label, color: s.color, values: points.map((p) => p[s.key]) }))} labels={labels} longLabels={longLabels} aside="All people" />
+      </SideScroll>
     </div>
   );
 }

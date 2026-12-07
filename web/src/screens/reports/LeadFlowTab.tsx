@@ -4,6 +4,7 @@ import { seriesColor, tint } from "./charts/common";
 import { DenseBars, Sankey } from "./charts/FlowCharts";
 import type { Period } from "./ReportsView";
 import { ReportState } from "./ReportState";
+import { SideScroll } from "./charts/SideScroll";
 
 type Outcome = "deal" | "open" | "converted" | "disqualified";
 
@@ -40,13 +41,15 @@ export function LeadFlowTab({ period }: { period: Period }) {
         {data.total === 0 ? (
           <p className="none">No new leads in this period.</p>
         ) : (
-          <Sankey
-            total={data.total}
-            totalLabel="New leads"
-            sources={data.sources.map((s, i) => ({ label: s.label, count: s.count, color: seriesColor(i) }))}
-            outcomes={outcomes.map((o) => ({ label: o.label, count: data.outcomes[o.key], color: o.color }))}
-            flows={data.sources.map((s) => outcomes.map((o) => s.outcomes[o.key]))}
-          />
+          <SideScroll label="From source to outcome" minWidth={720}>
+            <Sankey
+              total={data.total}
+              totalLabel="New leads"
+              sources={data.sources.map((s, i) => ({ label: s.label, count: s.count, color: seriesColor(i) }))}
+              outcomes={outcomes.map((o) => ({ label: o.label, count: data.outcomes[o.key], color: o.color }))}
+              flows={data.sources.map((s) => outcomes.map((o) => s.outcomes[o.key]))}
+            />
+          </SideScroll>
         )}
       </div>
       <div className="tile s5">

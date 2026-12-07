@@ -8,6 +8,7 @@ import { seriesColor, shortDay, tint } from "./charts/common";
 import { DocLine, EVENT_KINDS, EVENT_LABEL, EVENT_SHAPE, type EventKind, Lollipop } from "./charts/DocumentCharts";
 import type { DocumentDays } from "./ReportsView";
 import { ReportState } from "./ReportState";
+import { SideScroll } from "./charts/SideScroll";
 
 interface LatestDocument {
   id: string;
@@ -59,7 +60,9 @@ export function DocumentsTab({ days, me }: { days: DocumentDays; me: Me }) {
           </span>
         </h4>
         <p className="sub">{summary}.</p>
-        <Lollipop days={data.perDay} />
+        <SideScroll label="Signing timeline" minWidth={720} startAtEnd>
+          <Lollipop days={data.perDay} />
+        </SideScroll>
       </div>
       {data.latest.map((d) => (
         <DocumentCard key={d.id} doc={d} canSend={canWriteInvoices(me.user)} onReminded={reload} axis={{ fraction, start: day(new Date(axisStart).toISOString()), end: day(new Date(now).toISOString()) }} />
