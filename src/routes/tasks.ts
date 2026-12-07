@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { requireUser } from "../auth/require-user";
-import { PAGE_SIZE, parseQuery } from "../crm/common";
+import { PAGE_SIZE, firstPageTotal, parseQuery } from "../crm/common";
 import { ownerScope } from "../crm/visibility";
 import { nowIso } from "../lib/time";
 import type { AppEnv } from "../types";
@@ -67,21 +67,25 @@ export const taskRoutes = new Hono<AppEnv>()
     if (params.view === "overdue") binds.push(nowIso());
     if (owner) binds.push(owner);
     const order = params.view === "done" ? "t.done_at DESC" : "t.due_at IS NULL, t.due_at, t.id";
-    const { results } = await c.env.DB.prepare(
-      `SELECT t.id, t.subject, t.body, t.due_at, t.done_at, t.owner_id, o.name AS owner_name,
-              t.lead_id, t.contact_id, t.company_id, t.deal_id,
-              COALESCE(d.name, NULLIF(l.name, ''), l.email, TRIM(p.first_name || ' ' || p.last_name), co.name) AS record_name
-         FROM activities t
-         LEFT JOIN users o ON o.id = t.owner_id
-         LEFT JOIN deals d ON d.id = t.deal_id
-         LEFT JOIN leads l ON l.id = t.lead_id
-         LEFT JOIN contacts p ON p.id = t.contact_id
-         LEFT JOIN companies co ON co.id = t.company_id
-        WHERE t.type = 'task' AND t.archived_at IS NULL AND ${VIEW_SQL[params.view]}${owner ? " AND t.owner_id = ?" : ""}
-        ORDER BY ${order} LIMIT ${PAGE_SIZE + 1} OFFSET ${params.offset}`,
-    )
-      .bind(...binds)
-      .all<TaskRow>();
+    const where = `t.type = 'task' AND t.archived_at IS NULL AND ${VIEW_SQL[params.view]}${owner ? " AND t.owner_id = ?" : ""}`;
+    const [{ results }, total] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT t.id, t.subject, t.body, t.due_at, t.done_at, t.owner_id, o.name AS owner_name,
+                t.lead_id, t.contact_id, t.company_id, t.deal_id,
+                COALESCE(d.name, NULLIF(l.name, ''), l.email, TRIM(p.first_name || ' ' || p.last_name), co.name) AS record_name
+           FROM activities t
+           LEFT JOIN users o ON o.id = t.owner_id
+           LEFT JOIN deals d ON d.id = t.deal_id
+           LEFT JOIN leads l ON l.id = t.lead_id
+           LEFT JOIN contacts p ON p.id = t.contact_id
+           LEFT JOIN companies co ON co.id = t.company_id
+          WHERE ${where}
+          ORDER BY ${order} LIMIT ${PAGE_SIZE + 1} OFFSET ${params.offset}`,
+      )
+        .bind(...binds)
+        .all<TaskRow>(),
+      firstPageTotal(c.env.DB, params.offset === 0, "activities t", where, binds),
+    ]);
     const items = results.slice(0, PAGE_SIZE);
     return c.json({
       tasks: items.map((t) => ({
@@ -94,5 +98,6 @@ export const taskRoutes = new Hono<AppEnv>()
         record: recordOf(t),
       })),
       nextOffset: results.length > PAGE_SIZE ? params.offset + PAGE_SIZE : null,
+      total,
     });
   });

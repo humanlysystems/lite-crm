@@ -4,7 +4,7 @@ import { requireUser } from "../auth/require-user";
 import { worksDealsSql } from "../auth/roles";
 import { archiveRoutes } from "../crm/archive";
 import { ConvertBody, convertLead } from "../crm/convert";
-import { PAGE_SIZE, VersionBody, notFound, pageOf, parseQuery, requireWriter, text } from "../crm/common";
+import { PAGE_SIZE, VersionBody, firstPageTotal, notFound, pageOf, parseQuery, requireWriter, text } from "../crm/common";
 import { LEAD_SELECT, type LeadRow, OPEN_STATUS_SQL, createLead, leadJson, suggestedCompanyFor } from "../crm/leads";
 import { normaliseEmail } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
@@ -80,14 +80,16 @@ export const leadRoutes = new Hono<AppEnv>()
     // "Mine": leads the reader owns or is on the team of, the same test as what a limited rep may see.
     const mine = visibleFilter(params.owner === "me" ? c.get("user").id : null, "leads", "l");
     const scope = visibleFilter(await ownerScope(c), "leads", "l");
-    const { results } = await c.env.DB.prepare(
-      `${LEAD_SELECT} WHERE l.archived_at IS NULL AND ${VIEW_SQL[params.view]}${mine.sql}${scope.sql} AND (? IS NULL OR l.id < ?)
-        ORDER BY l.id DESC LIMIT ${PAGE_SIZE + 1}`,
-    )
-      .bind(...mine.binds, ...scope.binds, params.cursor ?? null, params.cursor ?? null)
-      .all<LeadRow>();
+    const where = `l.archived_at IS NULL AND ${VIEW_SQL[params.view]}${mine.sql}${scope.sql}`;
+    const filterBinds = [...mine.binds, ...scope.binds];
+    const [{ results }, total] = await Promise.all([
+      c.env.DB.prepare(`${LEAD_SELECT} WHERE ${where} AND (? IS NULL OR l.id < ?) ORDER BY l.id DESC LIMIT ${PAGE_SIZE + 1}`)
+        .bind(...filterBinds, params.cursor ?? null, params.cursor ?? null)
+        .all<LeadRow>(),
+      firstPageTotal(c.env.DB, !params.cursor, "leads l", where, filterBinds),
+    ]);
     const page = pageOf(results);
-    return c.json({ leads: page.items.map(leadJson), nextCursor: page.nextCursor });
+    return c.json({ leads: page.items.map(leadJson), nextCursor: page.nextCursor, total });
   })
 
   // For the sidebar badge and the filter labels, within the person's scope.

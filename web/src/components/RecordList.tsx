@@ -1,5 +1,6 @@
 import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect } from "react";
 import { Icon } from "./Icon";
+import { ListFoot } from "./ListFoot";
 
 export interface Column<T> {
   header: string;
@@ -19,11 +20,13 @@ interface RecordListProps<T extends { id: string }> {
   onClose: () => void;
   empty: ReactNode;
   more?: { onMore: () => void; busy: boolean } | null;
+  /** How many rows the list's filter matches in all, for the count beside Show more. */
+  total?: number | null;
   panel: ReactNode;
 }
 
 /** The mock's list + inspector: a table on the left, the open record on the right (a sheet on phones). */
-export function RecordList<T extends { id: string }>({ label, rows, columns, selectedId, onOpen, onClose, empty, more, panel }: RecordListProps<T>) {
+export function RecordList<T extends { id: string }>({ label, rows, columns, selectedId, onOpen, onClose, empty, more, total, panel }: RecordListProps<T>) {
   const open = selectedId !== null;
 
   // Escape closes the panel from anywhere in the view, not only from a focused row.
@@ -82,13 +85,7 @@ export function RecordList<T extends { id: string }>({ label, rows, columns, sel
             </tbody>
           </table>
         )}
-        {more && (
-          <div className="more-row">
-            <button className="btn" type="button" onClick={more.onMore} disabled={more.busy}>
-              Show more
-            </button>
-          </div>
-        )}
+        {rows.length > 0 && <ListFoot className="more-row" loaded={rows.length} total={total ?? null} more={more ?? null} />}
       </div>
       <aside className="inspector" aria-label={`${label}: details`} aria-hidden={!open}>
         <div className="inspector-inner">{open && panel}</div>

@@ -91,6 +91,7 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
             }}
             onClose={close}
             more={list.more}
+            total={list.total}
             empty={
               view === "unassigned" ? (
                 <span>Every open lead has an owner.</span>

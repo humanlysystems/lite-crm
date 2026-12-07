@@ -9,6 +9,7 @@ import {
   VersionBody,
   notFound,
   ownerJson,
+  firstPageTotal,
   pageOf,
   PAGE_SIZE,
   parseQuery,
@@ -93,17 +94,21 @@ export const companyRoutes = new Hono<AppEnv>()
   .get("/", async (c) => {
     const { cursor } = parseQuery(ListQuery, c.req.query());
     const scope = visibleFilter(await ownerScope(c), "companies", "c");
-    const { results } = await c.env.DB.prepare(
-      `SELECT c.*, o.name AS owner_name, o.email AS owner_email,
-              (SELECT COUNT(*) FROM contacts p WHERE p.company_id = c.id AND p.archived_at IS NULL) AS contact_count
-         FROM companies c LEFT JOIN users o ON o.id = c.owner_id
-        WHERE c.archived_at IS NULL${scope.sql} AND (? IS NULL OR c.id < ?)
-        ORDER BY c.id DESC LIMIT ${PAGE_SIZE + 1}`,
-    )
-      .bind(...scope.binds, cursor ?? null, cursor ?? null)
-      .all<CompanyRow>();
+    const where = `c.archived_at IS NULL${scope.sql}`;
+    const [{ results }, total] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT c.*, o.name AS owner_name, o.email AS owner_email,
+                (SELECT COUNT(*) FROM contacts p WHERE p.company_id = c.id AND p.archived_at IS NULL) AS contact_count
+           FROM companies c LEFT JOIN users o ON o.id = c.owner_id
+          WHERE ${where} AND (? IS NULL OR c.id < ?)
+          ORDER BY c.id DESC LIMIT ${PAGE_SIZE + 1}`,
+      )
+        .bind(...scope.binds, cursor ?? null, cursor ?? null)
+        .all<CompanyRow>(),
+      firstPageTotal(c.env.DB, !cursor, "companies c", where, scope.binds),
+    ]);
     const page = pageOf(results);
-    return c.json({ companies: page.items.map(companyJson), nextCursor: page.nextCursor });
+    return c.json({ companies: page.items.map(companyJson), nextCursor: page.nextCursor, total });
   })
 
   .post("/", requireWriter, async (c) => {

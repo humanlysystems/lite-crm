@@ -3,7 +3,7 @@ import { z } from "zod";
 import { auditStatement } from "../audit";
 import { requireUser } from "../auth/require-user";
 import { archiveRoutes } from "../crm/archive";
-import { ListQuery, type OwnerColumns, PAGE_SIZE, VersionBody, notFound, ownerJson, pageOf, parseQuery, requireWriter, text } from "../crm/common";
+import { ListQuery, type OwnerColumns, PAGE_SIZE, VersionBody, firstPageTotal, notFound, ownerJson, pageOf, parseQuery, requireWriter, text } from "../crm/common";
 import { assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleColumn, visibleFilter, visibleSqlWithParam } from "../crm/visibility";
 import { LinkedInUrlSchema } from "../crm/linkedin-url";
 import { normaliseEmail } from "../crm/normalise";
@@ -101,15 +101,23 @@ export const contactRoutes = new Hono<AppEnv>()
     const scope = visibleFilter(ownScope, "contacts", "p");
     // Whether the reader may see each contact's company another way (a deal they work), as the detail page asks.
     const companyVisible = visibleColumn(ownScope, "companies", "co");
-    const { results } = await c.env.DB.prepare(
-      `${selectContacts(`, ${companyVisible.sql} AS company_visible`)}
-        WHERE p.archived_at IS NULL${scope.sql} AND (? IS NULL OR p.id < ?) ORDER BY p.id DESC LIMIT ${PAGE_SIZE + 1}`,
-    )
-      .bind(...companyVisible.binds, ...scope.binds, cursor ?? null, cursor ?? null)
-      .all<ContactRow & { company_visible: number }>();
+    const where = `p.archived_at IS NULL${scope.sql}`;
+    const [{ results }, total] = await Promise.all([
+      c.env.DB.prepare(
+        `${selectContacts(`, ${companyVisible.sql} AS company_visible`)}
+          WHERE ${where} AND (? IS NULL OR p.id < ?) ORDER BY p.id DESC LIMIT ${PAGE_SIZE + 1}`,
+      )
+        .bind(...companyVisible.binds, ...scope.binds, cursor ?? null, cursor ?? null)
+        .all<ContactRow & { company_visible: number }>(),
+      firstPageTotal(c.env.DB, !cursor, "contacts p", where, scope.binds),
+    ]);
     const page = pageOf(results);
     const related = await relatedScope(c);
-    return c.json({ contacts: page.items.map((row) => contactJson(row, related, row.company_id !== null && row.company_visible === 1)), nextCursor: page.nextCursor });
+    return c.json({
+      contacts: page.items.map((row) => contactJson(row, related, row.company_id !== null && row.company_visible === 1)),
+      nextCursor: page.nextCursor,
+      total,
+    });
   })
 
   .post("/", requireWriter, async (c) => {

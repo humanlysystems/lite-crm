@@ -3,12 +3,14 @@ import { api } from "./api";
 import { errorMessage } from "./errors";
 
 /**
- * A list endpoint that pages by cursor ({ [key]: T[], nextCursor }). `url` changes (a filter) start over;
- * `more()` appends the next page. `replace` patches one row in place after an edit in the panel.
+ * A list endpoint that pages by cursor ({ [key]: T[], nextCursor, total }). `url` changes (a filter) start over;
+ * `more()` appends the next page. `replace` patches one row in place after an edit in the panel. `total` is how many
+ * rows the filter matches in all, which the server counts on the first page only.
  */
 export function usePaged<T extends { id: string }>(url: string, key: string) {
   const [rows, setRows] = useState<T[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
+  const [total, setTotal] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const generation = useRef(0);
@@ -24,6 +26,7 @@ export function usePaged<T extends { id: string }>(url: string, key: string) {
         const items = page[key] as T[];
         setRows((prev) => (after && prev ? [...prev, ...items] : items));
         setCursor(page.nextCursor as string | null);
+        if (!after) setTotal(typeof page.total === "number" ? page.total : null);
         setError("");
       } catch (e) {
         if (ticket === generation.current) setError(errorMessage(e));
@@ -45,6 +48,7 @@ export function usePaged<T extends { id: string }>(url: string, key: string) {
 
   return {
     rows,
+    total,
     error,
     reload,
     more: cursor ? { onMore: () => void fetchPage(cursor), busy } : null,

@@ -37,6 +37,17 @@ export function pageOf<T extends { id: string }>(rows: T[]): { items: T[]; nextC
   return { items, nextCursor: rows.length > PAGE_SIZE ? items.at(-1)!.id : null };
 }
 
+/**
+ * How many rows a list's filter matches in all, for "50 of 1,284" at the list's foot. Counted on the first page
+ * only: later pages return null and the list keeps the first page's count. `where` is the list's filter without
+ * its cursor or offset.
+ */
+export async function firstPageTotal(db: D1Database, isFirstPage: boolean, from: string, where: string, binds: unknown[]): Promise<number | null> {
+  if (!isFirstPage) return null;
+  const row = await db.prepare(`SELECT COUNT(*) AS total FROM ${from} WHERE ${where}`).bind(...binds).first<{ total: number }>();
+  return row?.total ?? 0;
+}
+
 export const notFound = () => new AppError(404, "not_found", "Not found.");
 
 export function parseQuery<T extends z.ZodType>(schema: T, query: Record<string, string>): z.infer<T> {

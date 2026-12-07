@@ -3,6 +3,7 @@ import { api } from "../../lib/api";
 import { dueDay } from "../../lib/format";
 import { errorMessage } from "../../lib/errors";
 import { type Invoice, invoiceMoney, invoiceTitle, statusClass, statusLabel } from "../../lib/invoices";
+import { ListFoot } from "../../components/ListFoot";
 import { navigate, queryChoice } from "../../lib/router";
 
 // App-only: the mock has no invoice list. It follows the mock's list pattern (Leads, Approvals): a seg filter in
@@ -24,15 +25,17 @@ export function InvoicesView({ canExport }: { canExport: boolean }) {
   const [filter, setFilter] = useState<Filter>(() => queryChoice("status", FILTERS.map((f) => f.filter), "all"));
   const [invoices, setInvoices] = useState<Invoice[] | null>(null);
   const [nextOffset, setNextOffset] = useState<number | null>(null);
+  const [total, setTotal] = useState<number | null>(null);
   const [error, setError] = useState("");
 
   const load = useCallback(
     async (offset: number) => {
       setError("");
       try {
-        const page = await api<{ invoices: Invoice[]; nextOffset: number | null }>("GET", `/api/invoices?status=${filter}&offset=${offset}`);
+        const page = await api<{ invoices: Invoice[]; nextOffset: number | null; total: number | null }>("GET", `/api/invoices?status=${filter}&offset=${offset}`);
         setInvoices((current) => (offset && current ? [...current, ...page.invoices] : page.invoices));
         setNextOffset(page.nextOffset);
+        if (!offset) setTotal(page.total);
       } catch (e) {
         setError(errorMessage(e));
       }
@@ -93,12 +96,13 @@ export function InvoicesView({ canExport }: { canExport: boolean }) {
             ))}
           </tbody>
         </table>
-        {nextOffset !== null && (
-          <div style={{ padding: "12px 20px" }}>
-            <button className="btn" type="button" onClick={() => void load(nextOffset)}>
-              Show more
-            </button>
-          </div>
+        {invoices && invoices.length > 0 && (
+          <ListFoot
+            loaded={invoices.length}
+            total={total}
+            more={nextOffset !== null ? { onMore: () => void load(nextOffset), busy: false } : null}
+            style={{ padding: "12px 20px" }}
+          />
         )}
       </div>
     </>
