@@ -46,7 +46,7 @@ const PUBLIC_PAGE_CSS = `body{background:#F4F6F9}
 .actions form{margin:0}
 .btn{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border:1px solid rgba(14,23,38,.14);background:#fff;border-radius:6px;font:inherit;font-weight:500;color:#0E1726;text-decoration:none;cursor:pointer;transition:transform 100ms ease-out,background 120ms}
 .btn:hover{background:#F8F9FB}.btn:active{transform:scale(.97)}
-.btn.primary{background:#2F86FF;border-color:transparent;color:#fff}.btn.primary:hover{filter:brightness(1.06)}
+.btn.primary{background:#096BE2;border-color:transparent;color:#fff}.btn.primary:hover{filter:brightness(1.06)}
 .actions .note{color:#5B6577;margin-right:auto}
 @media (max-width:760px){.actions{padding:0 10px}.page{margin:12px 10px 32px;width:auto}}
 @media print{body{background:#fff}.actions{display:none}.page{box-shadow:none;margin:0 auto}}`;

@@ -72,6 +72,27 @@ describe("sensitive actions need a fresh sign-in", () => {
     await admin.env.DB.prepare("UPDATE webhooks SET active = 0, archived_at = ? WHERE id = ?").bind(new Date().toISOString(), created.body.webhook.id).run();
   });
 
+  it("an old session can't get a new webhook signing secret; a fresh one can", async () => {
+    const admin = await sessionAs("admin");
+    const fresh = await signIn(admin.env, admin.sent, admin.user.email);
+    const hook = (await json<{ webhook: { id: string } }>(admin.env, fresh, "POST", "/api/webhooks", { url: "https://hooks.acme.example/crm", events: ["lead.created"] })).body.webhook;
+    const sealedBefore = await admin.env.DB.prepare("SELECT secret_encrypted FROM webhooks WHERE id = ?").bind(hook.id).first<{ secret_encrypted: string }>();
+    await ageSessions(admin.env, admin.user.id);
+
+    const stale = await json<ErrorBody & { secret?: string }>(admin.env, fresh, "POST", `/api/webhooks/${hook.id}/rotate-secret`);
+    expect(stale.status).toBe(403);
+    expect(stale.body.error.code).toBe("reauth_required");
+    expect(stale.body.secret).toBeUndefined();
+    const sealedAfter = await admin.env.DB.prepare("SELECT secret_encrypted FROM webhooks WHERE id = ?").bind(hook.id).first<{ secret_encrypted: string }>();
+    expect(sealedAfter!.secret_encrypted).toBe(sealedBefore!.secret_encrypted);
+
+    const again = await signIn(admin.env, admin.sent, admin.user.email);
+    const rotated = await json<{ secret: string }>(admin.env, again, "POST", `/api/webhooks/${hook.id}/rotate-secret`);
+    expect(rotated.status).toBe(200);
+    expect(rotated.body.secret).toBeTruthy();
+    await admin.env.DB.prepare("UPDATE webhooks SET active = 0, archived_at = ? WHERE id = ?").bind(new Date().toISOString(), hook.id).run();
+  });
+
   it("an old session can't repoint a webhook, invite someone or change a role", async () => {
     const admin = await sessionAs("admin");
     const fresh = await signIn(admin.env, admin.sent, admin.user.email);

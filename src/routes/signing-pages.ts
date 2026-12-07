@@ -18,8 +18,8 @@ const PLEX_MONO_FACE = `@font-face{font-family:"IBM Plex Mono";font-style:normal
  * every animation and transition to 1ms (M:533-535).
  */
 export const SIGN_PAGE_CSS = `${APP_FONT_FACES}${PLEX_MONO_FACE}
-:root{color-scheme:light only;--accent:#2F86FF;--accent-ink:#fff;--canvas:#F4F6F9;--surface:#FFFFFF;--surface-2:#F8F9FB;--ink:#0E1726;--ink-2:#5B6577;--ink-3:#8A93A3;
---line:rgba(14,23,38,.08);--line-strong:rgba(14,23,38,.14);--hover:rgba(14,23,38,.04);--ok:#1F8A4C;--warn:#B26A00;--bad:#C2372B;--idle:#6B7385;
+:root{color-scheme:light only;--accent:#096BE2;--accent-ink:#fff;--canvas:#F4F6F9;--surface:#FFFFFF;--surface-2:#F8F9FB;--ink:#0E1726;--ink-2:#5B6577;--ink-3:#67707F;
+--line:rgba(14,23,38,.08);--line-strong:rgba(14,23,38,.14);--hover:rgba(14,23,38,.04);--ok:#007B3E;--warn:#A55E00;--bad:#C2372B;--idle:#6B7385;
 --shadow-sheet:0 1px 0 rgba(255,255,255,.6) inset,0 12px 40px rgba(14,23,38,.14),0 2px 6px rgba(14,23,38,.06);--r-s:6px;--r-m:10px;--r-l:16px}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%}

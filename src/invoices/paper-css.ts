@@ -111,7 +111,7 @@ h1,.meta{text-align:left}
 ${modern ? ".ph{margin:-28px -20px 24px;padding:24px 20px}" : ""}
 ${LAYOUT_PHONE_CSS[layout] ?? ""}`;
   return `${fontCss}
-:root{color-scheme:light only;--accent:${accent};--ink:#0E1726;--ink-2:#5B6577;--ink-3:#8A93A3;--line:rgba(14,23,38,.08);--line-strong:rgba(14,23,38,.14)}
+:root{color-scheme:light only;--accent:${accent};--ink:#0E1726;--ink-2:#5B6577;--ink-3:#67707F;--line:rgba(14,23,38,.08);--line-strong:rgba(14,23,38,.14)}
 *{box-sizing:border-box}
 html,body{margin:0;background:#fff}
 body{color:var(--ink);font:13px/1.45 "IBM Plex Sans",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
