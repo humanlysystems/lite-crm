@@ -163,6 +163,16 @@ svg.i { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-widt
 .list .item .grow .name-line { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: inherit; color: inherit; }
 .list .item .grow .name-line b { min-width: 0; white-space: nowrap; }
 .list .item .grow .name-line .pill { flex: none; font-size: .72rem; }
+/* How the person signs in: green key (passkeys) or grey envelope (emailed link). The tooltip opens to the right because
+   the list clips anything above its first row or below its last. */
+.list .item .grow .sign-in-mark { position: relative; flex: none; display: inline-flex; color: var(--ok); cursor: default; border-radius: 4px; }
+.list .item .grow .sign-in-mark.mail { color: var(--ink-3); }
+.sign-in-mark svg.i { width: 14px; height: 14px; stroke-width: 2; }
+/* The transparent left border bridges the 6px gap, so the pointer can move onto the tooltip without it closing (WCAG 1.4.13).
+   Hidden, it takes no pointer events, so it never blocks the row. Escape closes it (.hushed, set in PeoplePane). */
+.sign-in-mark::after { content: attr(data-tip); position: absolute; left: 100%; top: 50%; transform: translateY(-50%); z-index: 30; padding: 3px 8px; border-left: 6px solid transparent; background: var(--ink) padding-box; border-radius: 6px; color: #fff; font-size: .72rem; font-weight: 500; white-space: nowrap; pointer-events: none; visibility: hidden; opacity: 0; transition: opacity 120ms, visibility 120ms; }
+.sign-in-mark:not(.hushed):hover::after, .sign-in-mark:not(.hushed):focus-visible::after { visibility: visible; opacity: 1; pointer-events: auto; }
+@media (prefers-reduced-motion: reduce) { .sign-in-mark::after { transition: none; } }
 .pill { font-size: .72rem; padding: 2px 8px; border-radius: 20px; background: var(--hover); color: var(--ink-2); border: 1px solid var(--line); white-space: nowrap; }
 select.inline { border: 1px solid var(--line-strong); background: var(--surface); border-radius: 6px; height: 28px; padding: 0 6px; }
 .row-actions { display: flex; gap: 8px; flex-wrap: wrap; }

@@ -5,6 +5,7 @@ import { api } from "../../lib/api";
 import { dueDay } from "../../lib/format";
 import { avatarStyle } from "../../lib/avatar";
 import { initials } from "../../lib/initials";
+import { signInMark } from "../../lib/sign-in-mark";
 import { domainOutsideWorkspace, useWorkspaceDomain } from "../../lib/workspace-domain";
 import { EXTRA_ROLES, type ExtraRole, type Me, ROLE_LABEL, type Role } from "../../lib/types";
 import { ConfirmSheet, PaneHead, type PaneRun, PrimaryAdd, SectionTitle, SheetActions, useLoadOnOpen, usePaneActions } from "./pane-bits";
@@ -68,6 +69,23 @@ export function personPill(p: Person): string {
   if (!p.hasSignedIn) return p.inviteLinkUntil ? "Invited, not signed in yet" : "Invite expired";
   const held = PERMISSIONS.filter((perm) => p[perm.key] === 1).map((perm) => perm.summary);
   return held.length ? capitalised(held.join(", ")) : "";
+}
+
+/**
+ * Escape closes a hovered tooltip even when focus is elsewhere (WCAG 1.4.13). The document listener lives only while the
+ * pointer is over the icon; leaving the icon removes it and lets the tooltip show again on the next hover.
+ */
+function hushOnEscapeWhileHovered(mark: HTMLElement) {
+  const onKey = (e: KeyboardEvent) => e.key === "Escape" && mark.classList.add("hushed");
+  document.addEventListener("keydown", onKey);
+  mark.addEventListener(
+    "mouseleave",
+    () => {
+      document.removeEventListener("keydown", onKey);
+      mark.classList.remove("hushed");
+    },
+    { once: true },
+  );
 }
 
 function signInNote(p: Person): string {
@@ -180,6 +198,7 @@ function PersonRow({
 }) {
   const pill = personPill(person);
   const label = personLabel(person);
+  const mark = signInMark(person);
   return (
     <div className="item">
       <span className="avatar lg" style={avatarStyle(person.id)}>
@@ -191,6 +210,21 @@ function PersonRow({
             {label}
             {isMe ? " (you)" : ""}
           </b>
+          {mark && (
+            // Focusable so keyboard users get the same tooltip as a hover; the label is what screen readers read.
+            <span
+              className={`sign-in-mark ${mark.icon}`}
+              role="img"
+              tabIndex={0}
+              aria-label={mark.tip}
+              data-tip={mark.tip}
+              onKeyDown={(e) => e.key === "Escape" && e.currentTarget.classList.add("hushed")}
+              onMouseEnter={(e) => hushOnEscapeWhileHovered(e.currentTarget)}
+              onBlur={(e) => e.currentTarget.classList.remove("hushed")}
+            >
+              <Icon name={mark.icon} />
+            </span>
+          )}
           {externalTo && (
             <span className="pill" title={`Not on ${externalTo}`}>
               External
