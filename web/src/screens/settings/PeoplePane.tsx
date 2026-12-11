@@ -1,7 +1,8 @@
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "../../components/Icon";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
+import { dueDay } from "../../lib/format";
 import { avatarStyle } from "../../lib/avatar";
 import { initials } from "../../lib/initials";
 import { domainOutsideWorkspace, useWorkspaceDomain } from "../../lib/workspace-domain";
@@ -22,6 +23,8 @@ export interface Person {
   canApplySeal: number;
   /** False until their first sign-in: the row says "Invited, not signed in yet". */
   hasSignedIn: boolean;
+  /** Before their first sign-in, when their last unused invite link runs out; null once every link has. */
+  inviteLinkUntil: string | null;
 }
 
 const ROLES: Role[] = ["admin", "manager", "sales", "accounts", "viewer"];
@@ -59,10 +62,10 @@ const withExtra = (extras: readonly ExtraRole[], role: ExtraRole, on: boolean): 
 const capitalised = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 export const personLabel = (p: Person) => p.name || p.email;
 
-/** The row's pill: "Approves invoices, applies seal", "Invited, not signed in yet", or nothing (M:1825). */
+/** The row's pill: "Approves invoices, applies seal", "Invited, not signed in yet", "Invite expired", or nothing (M:1825). */
 export function personPill(p: Person): string {
   if (!p.active) return "Deactivated";
-  if (!p.hasSignedIn) return "Invited, not signed in yet";
+  if (!p.hasSignedIn) return p.inviteLinkUntil ? "Invited, not signed in yet" : "Invite expired";
   const held = PERMISSIONS.filter((perm) => p[perm.key] === 1).map((perm) => perm.summary);
   return held.length ? capitalised(held.join(", ")) : "";
 }
@@ -405,13 +408,33 @@ function PersonSheet({
   run: PaneRun;
 }) {
   const [confirming, setConfirming] = useState<"deactivate" | "reset" | null>(null);
+  // Resend invite, per person: whose request is in flight, and where the new link went. The row says "Sent" while
+  // this sheet stays open; closing it clears that. A reply that lands after the sheet closed or moved to someone
+  // else is dropped, so it can't mark another person's row as sent.
+  const [resendingId, setResendingId] = useState<string | null>(null);
+  const [resent, setResent] = useState<{ id: string; email: string } | null>(null);
+  const openId = useRef<string | null>(null);
+  openId.current = person?.id ?? null;
   if (!person) return null;
   const label = personLabel(person);
+  const close = () => {
+    setResent(null);
+    onClose();
+  };
+  const resend = async (id: string) => {
+    setResendingId(id);
+    await run(async () => {
+      const { sentTo } = await api<{ sentTo: string }>("POST", `/api/users/${id}/resend-invite`);
+      if (openId.current === id) setResent({ id, email: sentTo });
+    });
+    // Another person's resend may have started meanwhile; leave theirs in flight.
+    setResendingId((current) => (current === id ? null : current));
+  };
 
   return (
     <>
       {/* The confirm sheets open on top of this one (native dialogs stack), so it stays open behind them. */}
-      <Sheet open title={label} sub={`${person.email}. ${signInNote(person)}.`} onClose={onClose}>
+      <Sheet open title={label} sub={`${person.email}. ${signInNote(person)}.`} onClose={close}>
         <AccessEditor person={person} isMe={isMe} patch={(body) => void patch(person.id, body)} />
         {!isMe && (
           <>
@@ -419,6 +442,14 @@ function PersonSheet({
               Access
             </p>
             <div className="list">
+              {person.active === 1 && !person.hasSignedIn && (
+                <ResendInviteRow
+                  person={person}
+                  sentTo={resent?.id === person.id ? resent.email : null}
+                  busy={resendingId === person.id}
+                  onResend={() => void resend(person.id)}
+                />
+              )}
               {person.active === 1 && person.passkeys > 0 && (
                 <div className="item">
                   <span className="grow">
@@ -466,6 +497,25 @@ function PersonSheet({
         onConfirm={() => void run(() => api("POST", `/api/users/${person.id}/reset-passkeys`))}
       />
     </>
+  );
+}
+
+/**
+ * Resend invite (mock resend-invite): a new link that works once, for 3 days. The button is off while the request
+ * runs and, once sent, for as long as the sheet is open, so a second press can't send a second email by accident.
+ */
+function ResendInviteRow({ person, sentTo, busy, onResend }: { person: Person; sentTo: string | null; busy: boolean; onResend: () => void }) {
+  const status = person.inviteLinkUntil ? `Their invite link works until ${dueDay(person.inviteLinkUntil)}.` : "Their invite link has expired.";
+  return (
+    <div className="item">
+      <span className="grow">
+        <b>Resend invite</b>
+        <span role="status">{sentTo ? `Sent to ${sentTo}. The link works once, for 3 days.` : `${status} Sends a new one that works once, for 3 days.`}</span>
+      </span>
+      <button className="btn quiet" type="button" disabled={busy || sentTo !== null} onClick={onResend}>
+        {sentTo ? "Sent" : "Resend invite"}
+      </button>
+    </div>
   );
 }
 
