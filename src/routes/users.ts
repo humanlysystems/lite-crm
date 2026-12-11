@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement, auditStatementAfterChange } from "../audit";
-import { issueInviteToken } from "../auth/login-tokens";
+import { INVITE_RESEND_COOLDOWN_MINUTES, issueInviteToken, issueResentInviteToken, voidUnsentInviteToken } from "../auth/login-tokens";
 import { requireRecentSignIn } from "../auth/recent-sign-in";
 import { revokeAllSessionsStatement } from "../auth/sessions";
 import { sendPasskeysResetEmail } from "../email/passkey-policy-email";
@@ -156,14 +156,24 @@ export const userRoutes = new Hono<AppEnv>()
     const { results } = await c.env.DB.prepare(
       `SELECT u.id, u.email, u.name, u.role, u.extra_roles AS extraRoles, u.active, COUNT(p.id) AS passkeys,
               u.can_approve_invoices AS canApproveInvoices, u.can_approve_documents AS canApproveDocuments, u.can_apply_seal AS canApplySeal,
-              u.first_signed_in_at AS firstSignedInAt
+              u.first_signed_in_at AS firstSignedInAt,
+              (SELECT MAX(t.expires_at) FROM login_tokens t
+                WHERE t.user_id = u.id AND t.purpose = 'invite' AND t.used_at IS NULL AND t.expires_at > ?1) AS inviteLinkUntil
          FROM users u LEFT JOIN passkeys p ON p.user_id = u.id
         WHERE u.deleted_at IS NULL
         GROUP BY u.id ORDER BY u.created_at`,
-    ).all<{ role: Role; extraRoles: string; firstSignedInAt: string | null }>();
-    // hasSignedIn drives "Invited, not signed in yet" in Settings › People.
+    )
+      .bind(nowIso())
+      .all<{ role: Role; extraRoles: string; firstSignedInAt: string | null; inviteLinkUntil: string | null }>();
+    // hasSignedIn drives "Invited, not signed in yet" in Settings › People, and inviteLinkUntil (when the last
+    // unused invite link runs out, null once all have) turns it into "Invite expired" (mock resend-invite).
     return c.json({
-      users: results.map(({ firstSignedInAt, ...u }) => ({ ...u, extraRoles: effectiveRoles(u.role, u.extraRoles).slice(1), hasSignedIn: firstSignedInAt !== null })),
+      users: results.map(({ firstSignedInAt, inviteLinkUntil, ...u }) => ({
+        ...u,
+        extraRoles: effectiveRoles(u.role, u.extraRoles).slice(1),
+        hasSignedIn: firstSignedInAt !== null,
+        inviteLinkUntil: firstSignedInAt === null ? inviteLinkUntil : null,
+      })),
     });
   })
 
@@ -196,9 +206,40 @@ export const userRoutes = new Hono<AppEnv>()
     // Another Admin brought the same row back a moment ago: theirs stands, and no second invite goes out.
     if (written!.meta.changes === 0) throw new AppError(409, "email_taken", "Someone with this email is already on the list.");
     const rawToken = await issueInviteToken(c.env.DB, id);
-    // If sending fails the user still exists; the Admin can re-send from the people list (Plan 7). Surface it as 500 for now.
-    await sendSignInEmail(c.env, { to: email, rawToken, purpose: "invite" });
+    // If sending fails the person still exists and the Admin sees a 500. The link that never went out is voided,
+    // so Resend invite in their sheet works at once instead of waiting out its cooldown.
+    try {
+      await sendSignInEmail(c.env, { to: email, rawToken, purpose: "invite" });
+    } catch (err) {
+      await voidUnsentInviteToken(c.env.DB, rawToken);
+      throw err;
+    }
     return c.json({ user: { id, email, name: body.name.trim(), role: body.role, extraRoles, active: 1, hasSignedIn: false } }, 201);
+  })
+
+  // A new invite link for someone who hasn't signed in yet, usually because theirs ran out (mock resend-invite).
+  // Earlier links keep working until they expire. A fresh sign-in is needed, like Invite: from a stolen session
+  // this would otherwise mail working links at will.
+  .post("/:id/resend-invite", requireRecentSignIn(), async (c) => {
+    const actor = c.get("user");
+    const id = c.req.param("id");
+    const target = await c.env.DB.prepare("SELECT email, active, first_signed_in_at FROM users WHERE id = ? AND deleted_at IS NULL")
+      .bind(id)
+      .first<{ email: string; active: number; first_signed_in_at: string | null }>();
+    if (!target) throw new AppError(404, "not_found", "Not found.");
+    if (target.first_signed_in_at !== null) throw new AppError(409, "already_signed_in", "They've signed in already. They can ask for a sign-in link themselves.");
+    // A deactivated person can't sign in, so a link would only fail on them.
+    if (!target.active) throw new AppError(409, "deactivated", "Reactivate them first.");
+    const rawToken = await issueResentInviteToken(c.env.DB, id);
+    if (!rawToken) throw new AppError(429, "invite_just_sent", `An invite went to them in the last ${INVITE_RESEND_COOLDOWN_MINUTES} minutes. Try again later.`);
+    try {
+      await sendSignInEmail(c.env, { to: target.email, rawToken, purpose: "invite" });
+    } catch (err) {
+      await voidUnsentInviteToken(c.env.DB, rawToken);
+      throw err;
+    }
+    await auditStatement(c.env.DB, { actorId: actor.id, action: "user.invite_resent", objectType: "user", objectId: id }).run();
+    return c.json({ sentTo: target.email });
   })
 
   // For someone who lost the device their passkey is on: removes all their passkeys and ends their sessions, so

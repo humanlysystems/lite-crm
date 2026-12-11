@@ -47,6 +47,36 @@ export async function voidUnsentSignInToken(db: D1Database, rawToken: string): P
     .run();
 }
 
+/** How long after an invite goes out before Resend invite may send another (mock resend-invite). */
+export const INVITE_RESEND_COOLDOWN_MINUTES = 5;
+
+/**
+ * Issues a fresh invite token for Resend invite and returns the raw token, or null when an invite went to this
+ * person less than INVITE_RESEND_COOLDOWN_MINUTES ago. The check and the insert are one statement, so a double
+ * click or two Admins at once send one email, and a session can't fill someone's inbox. Earlier links stay valid.
+ */
+export async function issueResentInviteToken(db: D1Database, userId: string): Promise<string | null> {
+  const raw = randomToken(32);
+  const now = new Date();
+  const result = await db
+    .prepare(
+      `INSERT INTO login_tokens (token_hash, user_id, purpose, expires_at, created_at)
+       SELECT ?1, ?2, 'invite', ?3, ?4
+        WHERE NOT EXISTS (SELECT 1 FROM login_tokens WHERE user_id = ?2 AND purpose = 'invite' AND created_at > ?5)`,
+    )
+    .bind(await sha256Hex(raw), userId, iso(addMs(now, INVITE_LINK_MINUTES * MINUTE)), iso(now), iso(addMs(now, -INVITE_RESEND_COOLDOWN_MINUTES * MINUTE)))
+    .run();
+  return result.meta.changes === 1 ? raw : null;
+}
+
+/** Voids a resent invite token whose email could not be sent, so the Admin can try again without waiting out the cooldown. */
+export async function voidUnsentInviteToken(db: D1Database, rawToken: string): Promise<void> {
+  await db
+    .prepare("DELETE FROM login_tokens WHERE token_hash = ? AND purpose = 'invite' AND used_at IS NULL")
+    .bind(await sha256Hex(rawToken))
+    .run();
+}
+
 /** Issues an invite token (3 days) and returns the raw token for the email. Earlier tokens stay valid. */
 export async function issueInviteToken(db: D1Database, userId: string): Promise<string> {
   const raw = randomToken(32);
