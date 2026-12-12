@@ -136,7 +136,7 @@ In **Settings → Security**, an Admin chooses who must use a passkey:
 - **Require a passkey for Admins** is on for new installs.
 - **Require a passkey for everyone** covers all roles, Admins included.
 
-Someone the requirement covers can't use emailed links once they have a passkey. Someone without one yet (a new invitee) signs in once by link and must add a passkey before they can do anything else. They can't remove their last passkey.
+Someone the requirement covers can't use emailed links once they have a passkey, and a session they opened with a link ends at their next click, whether they were promoted, the rule was turned on or they added a passkey on another device. Someone without one yet (a new invitee) signs in once by link and must add a passkey before they can do anything else. They can't remove their last passkey.
 
 **Lost device:** an Admin opens **Settings → People**, edits that person and chooses **Reset passkeys**. Their passkeys are removed, they're signed out everywhere and emailed, and they sign in once by link to add a new one. If the only Admin has lost theirs, run this from the install's folder:
 

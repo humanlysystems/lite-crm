@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createSession } from "../src/auth/sessions";
 import { BOT_OK, ORIGIN, call, seedUser, sessionCookie, signIn, testEnv } from "./helpers";
 import { type SoftAlgorithm, createSoftAuthenticator } from "./support/soft-authenticator";
 
@@ -113,5 +114,28 @@ describe("post-quantum passkey (ML-DSA-65)", () => {
       body: { challengeId: opts.challengeId, response: await authenticator.authenticate(opts.options, { origin: "https://evil.example" }) },
     });
     expect(res.status).toBe(400);
+  });
+});
+
+describe("how a session was made", () => {
+  it("counts the session a passkey was added from as a passkey session, so it survives the requirement", async () => {
+    const { env, user, cookie, registered } = await userWithPasskey();
+    expect(registered.status).toBe(201);
+    await env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('require_passkey_everyone', '1', 'x')").run();
+    try {
+      expect((await call(env, "GET", "/api/me", { cookie })).status).toBe(200);
+      const method = await env.DB.prepare("SELECT sign_in_method FROM sessions WHERE user_id = ? AND revoked_at IS NULL").bind(user.id).first<{ sign_in_method: string }>();
+      expect(method?.sign_in_method).toBe("passkey");
+    } finally {
+      await env.DB.prepare("DELETE FROM settings WHERE key = 'require_passkey_everyone'").run();
+    }
+  });
+
+  it("makes no passkey session once that passkey is gone", async () => {
+    const { env, user } = await userWithPasskey();
+    const count = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?").bind(user.id).first<{ n: number }>())?.n;
+    const before = await count();
+    expect(await createSession(env.DB, user.id, "passkey", "removed-by-a-reset")).toBeNull();
+    expect(await count()).toBe(before);
   });
 });

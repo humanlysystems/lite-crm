@@ -18,11 +18,17 @@ async function givePasskey(env: Session["env"], userId: string, id = crypto.rand
   return id;
 }
 
+/** Treats the person's live sessions as made with a passkey, as signing in with one (or adding one in a session) does. */
+async function markPasskeySessions(env: Session["env"], userId: string) {
+  await env.DB.prepare("UPDATE sessions SET sign_in_method = 'passkey' WHERE user_id = ?").bind(userId).run();
+}
+
 let admin: Session;
 beforeEach(async () => {
   // Signed in before the defaults return, then given a passkey: an Admin who already meets the requirement.
   admin = await sessionAs("admin", { name: "Ada Admin" });
   await givePasskey(admin.env, admin.user.id);
+  await markPasskeySessions(admin.env, admin.user.id);
   await useRealDefaults(admin.env);
 });
 afterEach(async () => {
@@ -53,9 +59,34 @@ describe("passkey requirement: defaults", () => {
     expect(blocked.status).toBe(403);
     expect(blocked.body.error.code).toBe("passkey_required");
 
-    // Once they have a passkey, the same session works.
+    // A passkey added somewhere else ends this link session: it now has to be a passkey sign-in.
     await givePasskey(admin.env, newAdmin.id);
-    expect((await json(admin.env, cookie, "GET", "/api/leads")).status).toBe(200);
+    expect((await json(admin.env, cookie, "GET", "/api/me")).status).toBe(401);
+  });
+
+  it("ends a link session when its person is promoted to Admin and has a passkey", async () => {
+    const rep = await seedUser(admin.env, { role: "sales" });
+    await givePasskey(admin.env, rep.id);
+    const repCookie = await signIn(admin.env, admin.sent, rep.email);
+    expect((await json(admin.env, repCookie, "GET", "/api/me")).status).toBe(200);
+    expect((await json(admin.env, admin.cookie, "PATCH", `/api/users/${rep.id}`, { role: "admin" })).status).toBe(200);
+    expect((await json(admin.env, repCookie, "GET", "/api/me")).status).toBe(401);
+  });
+
+  it("keeps the link session of someone promoted to Admin who has no passkey yet, limited to adding one", async () => {
+    const rep = await seedUser(admin.env, { role: "sales" });
+    const repCookie = await signIn(admin.env, admin.sent, rep.email);
+    expect((await json(admin.env, admin.cookie, "PATCH", `/api/users/${rep.id}`, { role: "admin" })).status).toBe(200);
+    expect((await json<{ mustAddPasskey: boolean }>(admin.env, repCookie, "GET", "/api/me")).body.mustAddPasskey).toBe(true);
+  });
+
+  it("keeps a passkey session when its person is promoted to Admin", async () => {
+    const rep = await seedUser(admin.env, { role: "sales" });
+    const repCookie = await signIn(admin.env, admin.sent, rep.email);
+    await givePasskey(admin.env, rep.id);
+    await markPasskeySessions(admin.env, rep.id);
+    expect((await json(admin.env, admin.cookie, "PATCH", `/api/users/${rep.id}`, { role: "admin" })).status).toBe(200);
+    expect((await json(admin.env, repCookie, "GET", "/api/me")).status).toBe(200);
   });
 });
 
@@ -117,6 +148,15 @@ describe("passkey requirement: settings", () => {
     expect((await json(admin.env, admin.cookie, "GET", "/api/me")).status).toBe(200);
   });
 
+  it("ends the link session of the Admin turning it on when they have a passkey", async () => {
+    const other = await seedUser(admin.env, { role: "admin" });
+    await givePasskey(admin.env, other.id);
+    await admin.env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('require_passkey_admins', '0', 'x') ON CONFLICT(key) DO UPDATE SET value = '0'").run();
+    const linkCookie = await signIn(admin.env, admin.sent, other.email);
+    expect((await json(admin.env, linkCookie, "PUT", "/api/settings/sign-in", { requirePasskeyAdmins: true })).status).toBe(200);
+    expect((await json(admin.env, linkCookie, "GET", "/api/me")).status).toBe(401);
+  });
+
   it("can be changed only by an Admin with a fresh sign-in", async () => {
     const manager = await seedUser(admin.env, { role: "manager" });
     const managerCookie = await signIn(admin.env, admin.sent, manager.email);
@@ -153,6 +193,8 @@ describe("passkey requirement: losing a passkey", () => {
     // Signed in before the passkey exists (links stop working after), so there is a live session to end.
     const oldCookie = await signIn(admin.env, admin.sent, rep.email);
     await givePasskey(admin.env, rep.id);
+    await markPasskeySessions(admin.env, rep.id);
+    expect((await json(admin.env, oldCookie, "GET", "/api/me")).status).toBe(200);
     const before = admin.sent.length;
     const reset = await json<{ removed: number }>(admin.env, admin.cookie, "POST", `/api/users/${rep.id}/reset-passkeys`);
     expect(reset.status).toBe(200);
