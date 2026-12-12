@@ -2,7 +2,7 @@ import type { Context } from "hono";
 import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
-import { issueSignInToken, redeemLoginToken, voidUnsentSignInToken } from "../auth/login-tokens";
+import { issueSignInToken, loginTokenEmail, redeemLoginToken, voidUnsentSignInToken } from "../auth/login-tokens";
 import { mustUsePasskey } from "../auth/passkey-policy";
 import { requireUser } from "../auth/require-user";
 import { getSessionLimits } from "../auth/session-limits";
@@ -69,6 +69,16 @@ export const authRoutes = new Hono<AppEnv>()
       c.executionCtx.waitUntil(sending);
     }
     return c.json({ sent: true }, 202);
+  })
+
+  // The landing page's account line (web/src/screens/LinkLanding.tsx). Same limiter as redeem: a token is 256 random
+  // bits, and this answers only for a live one.
+  .post("/link-account", async (c) => {
+    const { token } = await parseJson(c, TokenBody);
+    await enforceLimit(c.env.AUTH_LIMITER, `redeem:ip:${clientIp(c)}`);
+    const email = await loginTokenEmail(c.env.DB, token);
+    if (!email) throw new AppError(400, "link_invalid", "This sign-in link has expired or was already used. Request a new one.");
+    return c.json({ email });
   })
 
   .post("/redeem", async (c) => {

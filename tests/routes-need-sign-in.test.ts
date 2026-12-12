@@ -16,6 +16,7 @@ const PUBLIC_API_ROUTES = [
   "GET /api/auth/session",
   "POST /api/auth/start",
   "POST /api/auth/link",
+  "POST /api/auth/link-account",
   "POST /api/auth/redeem",
   "POST /api/auth/logout",
   "POST /api/auth/passkey/options",

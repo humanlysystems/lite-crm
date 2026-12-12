@@ -222,11 +222,11 @@ test("a won deal becomes an invoice: edit the draft, send it, share the link, ma
 });
 
 test("an invoice waits for approval, and gets its number when the approver approves it", async ({ page }) => {
-  // The approver is a Manager with the Can approve invoices permission, and turns approval on (Accounts can't:
-  // they write invoices, so they don't set the rule that checks them).
+  // An Admin turns approval on (Managers and Accounts can't: they write invoices, so they don't set the rule that
+  // checks them). The approver is a Manager with the Can approve invoices permission.
   const approver = await signInAs(page, "manager", "Ada Approver");
   sql(`UPDATE users SET can_approve_invoices = 1 WHERE id = '${approver.id}'`);
-  // A Manager's Invoices page has only the Approval tab.
+  await signInAs(page, "admin", "Abe Admin");
   await page.goto("/settings/approval");
   await expect(page).toHaveURL(/\/settings\/invoices\/approval$/);
   await page.getByLabel("Invoices need approval").selectOption("all");

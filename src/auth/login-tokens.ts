@@ -88,6 +88,19 @@ export async function issueInviteToken(db: D1Database, userId: string): Promise<
  * Marks the token used and returns its user id, in one statement so two parallel
  * redeems cannot both succeed. Returns null for unknown, used or expired tokens.
  */
+/**
+ * Returns the email a sign-in link belongs to, without using the link up. The landing page names the account before
+ * the click, so nobody gets signed in to an account someone else sent them (login CSRF). Null for a used, expired
+ * or unknown link, or a person who is no longer active.
+ */
+export async function loginTokenEmail(db: D1Database, raw: string): Promise<string | null> {
+  const row = await db
+    .prepare("SELECT u.email FROM login_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?1 AND t.used_at IS NULL AND t.expires_at > ?2 AND u.active = 1")
+    .bind(await sha256Hex(raw), nowIso())
+    .first<{ email: string }>();
+  return row?.email ?? null;
+}
+
 export async function redeemLoginToken(db: D1Database, raw: string): Promise<string | null> {
   const row = await db
     .prepare("UPDATE login_tokens SET used_at = ?1 WHERE token_hash = ?2 AND used_at IS NULL AND expires_at > ?1 RETURNING user_id")
