@@ -546,6 +546,9 @@ export const invoiceRoutes = new Hono<AppEnv>()
   .post("/:id/send", INVOICE_WRITERS, async (c) => {
     const { version } = await parseJson(c, z.object({ version: z.number().int() }));
     const invoice = await visibleInvoice(c);
+    // Approval is decided on this read, and sendInvoice sends only the version the client names. The two must be the
+    // same draft: otherwise an edit landing in between could send, without approval, a total that needs it.
+    if (invoice.version !== version) throw new AppError(409, "stale", "This invoice changed since you opened it. Reload and try again.");
     // When the approval rule applies, the draft waits for approval and gets its number only at the end.
     if (await approvalRequired(c.env.DB, invoice)) {
       return c.json({ invoice: await fullJson(c, await submitForApproval(c.env, invoice.id, version, c.get("user").id)) });

@@ -367,14 +367,21 @@ async function canApproveDocuments(db: D1Database, userId: string): Promise<bool
 }
 
 /**
- * The open approve row this person may act on, or null, from a route and approver flag already read: lists that
- * check many documents for one person (the Approvals page) read both once. The sender never approves their own.
+ * The open approve row this person may act on, or null, from a route (this round's rows) and approver flag already
+ * read: lists that check many documents for one person (the Approvals page) read both once. The sender never
+ * approves their own. Someone who already approved in this round, or is named on another row of it, takes no "any
+ * approver" row: two such rows, or a named row and an "any" row, need two people in either order. A row naming them
+ * stays theirs, since the sender chose that.
  */
 export function actionableApprovalIn<Row extends DocRouteSummaryRow>(doc: DocumentRow, route: readonly Row[], userId: string, userCanApprove: boolean): Row | null {
   if (doc.status !== "sent" && doc.status !== "partially_signed") return null;
   if (doc.sender_id === userId || !userCanApprove) return null;
   const open = openRows(route).filter((r) => r.role === "approve");
-  return open.find((r) => r.user_id === userId) ?? open.find((r) => r.user_id === null) ?? null;
+  const named = open.find((r) => r.user_id === userId);
+  if (named) return named;
+  // Named on a later row of this round: their own approval is coming there, so the "any" row needs someone else.
+  const alreadyApproved = route.some((r) => r.role === "approve" && (r.acted_by === userId || (r.user_id === userId && r.status === "waiting")));
+  return alreadyApproved ? null : (open.find((r) => r.user_id === null) ?? null);
 }
 
 /** The open approve row this person may act on, or null. The sender never approves their own document. */
@@ -390,11 +397,19 @@ export async function approveDocument(env: Env, documentId: string, actor: { id:
   if (!row) throw new AppError(403, "not_your_step", "This document isn't waiting for your approval.");
   const at = nowIso();
   const [update] = await env.DB.batch([
-    env.DB.prepare("UPDATE route_recipients SET status = 'approved', acted_by = ?, note = ?, acted_at = ? WHERE id = ? AND status = 'waiting'").bind(actor.id, note, at, row.id),
+    // The check above read the route before this write: two "any approver" approvals sent at once by one person must
+    // not both land.
+    env.DB.prepare(
+      `UPDATE route_recipients SET status = 'approved', acted_by = ?1, note = ?2, acted_at = ?3 WHERE id = ?4 AND status = 'waiting'
+          AND (user_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM route_recipients o WHERE o.subject_type = 'document' AND o.subject_id = ?5
+                                                    AND o.role = 'approve' AND o.created_at >= ?6
+                                                    AND (o.acted_by = ?1 OR (o.user_id = ?1 AND o.status = 'waiting'))))`,
+    ).bind(actor.id, note, at, row.id, documentId, doc.sent_at ?? ""),
     docEventStatement(env.DB, { documentId, recipientId: row.id, kind: "approved", email: actor.email, documentSha256: doc.original_sha256, detail: { note }, at }, { afterChange: true }),
     auditAfterChange(env.DB, actor.id, "document.approved", documentId, { step: row.step }),
   ]);
-  // Only a lost race (someone else took the "any approver" row) lands here; nothing else was written.
+  // Only a lost race lands here (someone else took the "any approver" row, or this person's other approval went in
+  // first); nothing else was written.
   if (update!.meta.changes !== 1) throw new AppError(409, "already_done", "Someone approved this step a moment ago.");
   await advance(env, documentId, actor.email);
   return loadDocument(env.DB, documentId);

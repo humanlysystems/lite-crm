@@ -12,6 +12,7 @@ export interface Invoice {
   status: string;
   version: number;
   businessId: string;
+  currency: string;
   totalMinor: number;
   subtotalMinor: number;
   taxMinor: number;

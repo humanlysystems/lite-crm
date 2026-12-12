@@ -46,6 +46,8 @@ import type { AppEnv, Role } from "../types";
 //   customer companies' tax IDs: anyone who writes invoices (they're bill-to data)
 const ADMIN_ONLY = requireRole("admin");
 const BILLING_MANAGERS = requireRole("admin", "accounts");
+/** The bank account fields an invoice prints (repo.ts paymentBlock). */
+const PRINTED_BANK_FIELDS = ["label", "holder", "bankName", "bankAddress", "iban", "swift", "accountNumber", "routingCode"] as const;
 const INVOICE_WRITERS = requireRole("admin", "manager", "sales", "accounts");
 // Who sets when invoices need approval. Not Accounts: they write invoices, and whoever is subject to an
 // approval rule shouldn't be able to switch it off (separation of duties).
@@ -803,15 +805,20 @@ export const billingRoutes = new Hono<AppEnv>()
     const row = await db.prepare("SELECT * FROM bank_accounts WHERE id = ? AND archived_at IS NULL").bind(id).first<BankRow>();
     if (!row) throw notFound();
     const businessId = row.business_id ?? (await getBusinessProfile(db)).id;
-    const next = { ...bankAccountOut(row), ...body };
+    const current = bankAccountOut(row);
+    const next = { ...current, ...body };
+    // updated_at moves only when something an invoice prints changed: Send refuses an invoice under approval whose
+    // ticked account changed after it was submitted (assertPaymentDetailsUnchangedSinceSubmit), and making an
+    // account the default, or saving it unchanged, must not count.
+    const printedChanged = PRINTED_BANK_FIELDS.some((field) => next[field] !== current[field]);
     const statements = body.isDefault ? [clearBankDefault(db, businessId, row.currency)] : [];
     statements.push(
       db
         .prepare(
           `UPDATE bank_accounts SET business_id = ?, label = ?, holder = ?, bank_name = ?, bank_address = ?, iban = ?, swift = ?, account_number = ?, routing_code = ?,
-                  is_default = ?, enabled = ?, updated_at = ? WHERE id = ?`,
+                  is_default = ?, enabled = ?, updated_at = CASE WHEN ? THEN ? ELSE updated_at END WHERE id = ?`,
         )
-        .bind(businessId, next.label, next.holder, next.bankName, next.bankAddress, next.iban, next.swift, next.accountNumber, next.routingCode, next.isDefault ? 1 : 0, next.enabled ? 1 : 0, nowIso(), id),
+        .bind(businessId, next.label, next.holder, next.bankName, next.bankAddress, next.iban, next.swift, next.accountNumber, next.routingCode, next.isDefault ? 1 : 0, next.enabled ? 1 : 0, printedChanged ? 1 : 0, nowIso(), id),
       auditStatement(db, { actorId: actor.id, action: "billing.bank_account_updated", objectType: "bank_account", objectId: id, detail: { fields: Object.keys(body) } }),
     );
     await db.batch(statements);
@@ -851,8 +858,17 @@ export const billingRoutes = new Hono<AppEnv>()
     const row = await c.env.DB.prepare("SELECT id, name, url, enabled FROM payment_links WHERE id = ? AND archived_at IS NULL").bind(id).first<LinkRow>();
     if (!row) throw notFound();
     const next = { ...linkOut(row), ...body };
+    // As for bank accounts: updated_at moves only when what an invoice prints (name and URL) changed.
+    const printedChanged = next.name !== row.name || next.url !== row.url;
     await c.env.DB.batch([
-      c.env.DB.prepare("UPDATE payment_links SET name = ?, url = ?, enabled = ?, updated_at = ? WHERE id = ?").bind(next.name, next.url, next.enabled ? 1 : 0, nowIso(), id),
+      c.env.DB.prepare("UPDATE payment_links SET name = ?, url = ?, enabled = ?, updated_at = CASE WHEN ? THEN ? ELSE updated_at END WHERE id = ?").bind(
+        next.name,
+        next.url,
+        next.enabled ? 1 : 0,
+        printedChanged ? 1 : 0,
+        nowIso(),
+        id,
+      ),
       auditStatement(c.env.DB, { actorId: actor.id, action: "billing.payment_link_updated", objectType: "payment_link", objectId: id, detail: body }),
     ]);
     return c.json({ ok: true });
