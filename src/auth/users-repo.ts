@@ -22,6 +22,9 @@ export async function findActiveUserById(db: D1Database, id: string): Promise<Se
   return toSessionUser(await db.prepare("SELECT id, email, name, role, extra_roles FROM users WHERE id = ? AND active = 1").bind(id).first<UserRow>());
 }
 
+/** An id no user has (ids are never empty): stands in for an unknown email so its lookups do the same work. */
+export const NO_USER_ID = "";
+
 export async function userHasPasskey(db: D1Database, userId: string): Promise<boolean> {
   const row = await db.prepare("SELECT 1 AS yes FROM passkeys WHERE user_id = ? LIMIT 1").bind(userId).first();
   return row !== null;

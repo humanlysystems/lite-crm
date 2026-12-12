@@ -1,4 +1,7 @@
 import PostalMime, { type Address, type Email } from "postal-mime";
+import { effectiveRoles, isLimitedSalesperson, worksDeals } from "../auth/roles";
+import type { Role } from "../types";
+import { OWN_RECORDS_KEY, canSeeRecord } from "../crm/visibility";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
 import { CHANNELS } from "./channel";
@@ -6,6 +9,7 @@ import { getEmailIntake } from "./email-settings";
 import { mapFields } from "./fields";
 import type { CreateLeadResult } from "../crm/leads";
 import { intakeLead } from "./pipeline";
+import { getSetting } from "../settings-repo";
 
 /** Thrown when an inbound limit is reached; Cloudflare answers the sender with a temporary 4xx so it retries later. */
 export class InboundLimitReached extends Error {
@@ -167,10 +171,21 @@ export function forwardedSender(text: string, ignore: Set<string>): { address: s
 interface UserRow {
   id: string;
   email: string;
+  role: Role;
+  extra_roles: string | null;
 }
 
 async function activeUserByEmail(db: D1Database, email: string): Promise<UserRow | null> {
-  return db.prepare("SELECT id, email FROM users WHERE email = ? AND active = 1").bind(email).first<UserRow>();
+  return db.prepare("SELECT id, email, role, extra_roles FROM users WHERE email = ? AND active = 1").bind(email).first<UserRow>();
+}
+
+/**
+ * The owner scope the sender has in the app (see ownerScope): their id when own-records mode limits them, else null.
+ * Mail is one more way to write onto records, so it is held to the same rule as POST /api/activities.
+ */
+async function senderScope(db: D1Database, user: UserRow): Promise<string | null> {
+  const limited = isLimitedSalesperson({ roles: effectiveRoles(user.role, user.extra_roles) });
+  return limited && (await getSetting(db, OWN_RECORDS_KEY)) === "1" ? user.id : null;
 }
 
 async function userEmails(db: D1Database): Promise<Set<string>> {
@@ -243,6 +258,9 @@ export async function processEmail(env: Env, job: EmailReceivedJob): Promise<Ema
     return intakeOnce(env, job, () => intakeLead(env, mapped, { site: "Email", form: job.to, defaultOwnerId: null, ref: `email:${job.to}`, channel: CHANNELS.email }, raw));
   }
 
+  // Viewer and Accounts read the CRM but don't write it (requireWriter); their mail logs nothing.
+  if (!worksDeals(effectiveRoles(user.role, user.extra_roles))) return { kind: "ignored", reason: "sender can't add to records" };
+
   const { addresses: intake } = await getEmailIntake(env.DB);
   const ours = new Set([...intake, ...(await userEmails(env.DB))]);
   // BCC: the client is in To/Cc. Forward: To is only us, and the client is in the forwarded header block.
@@ -260,6 +278,10 @@ export async function processEmail(env: Env, job: EmailReceivedJob): Promise<Ema
         .first<{ id: string }>();
 
   if (contact || lead) {
+    // A record the sender can't open in the app gets nothing from their mail either; nor does it become a new lead,
+    // which would show them that the address is already in the CRM.
+    const scope = await senderScope(env.DB, user);
+    if (!(await canSeeRecord(env.DB, scope, contact ? "contacts" : "leads", (contact ?? lead)!.id))) return { kind: "ignored", reason: "record not visible to sender" };
     const at = nowIso();
     // Queues deliver at least once: a redelivered job must not log the same email twice. The stored message's
     // R2 key identifies it (one key per received message, not chosen by the sender, unlike Message-ID), and the

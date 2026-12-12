@@ -16,7 +16,7 @@
 // first Admin added only to an empty users table.
 import { spawnSync } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ask, askSecret, askUntil, canAsk, choose, closeQuestions, confirm } from "./deploy/ask.mjs";
@@ -32,6 +32,7 @@ import {
   configVars,
   deploySettings,
   firstSignInEmail,
+  plainTextMime,
   generateConfig,
   isButtonBuild,
   isHostLabel,
@@ -450,17 +451,29 @@ async function welcomeFirstAdmin(config, adminEmail, settings) {
   const link = `${settings.origin}/auth/link#token=${raw}`;
 
   const email = firstSignInEmail({ appName: "Lite CRM", origin: settings.origin, link, hours: FIRST_LINK_HOURS });
-  // The link travels as a command-line argument to wrangler on this machine only; it works once and expires.
-  // `wrangler email sending send` takes the body only as --text (no stdin or file option as of this Wrangler).
-  const sent = wrangler(["email", "sending", "send", "--from", settings.mailFrom, "--from-name", "Lite CRM", "--to", adminEmail, "--subject", email.subject, "--text", email.text], {
-    capture: true,
-  });
+  const sent = sendWithoutLinkInArgs(settings.mailFrom, adminEmail, email);
   if (sent.ok) {
     ok(`Emailed a sign-in link to ${adminEmail}.`);
     return;
   }
   warn(`Could not email ${adminEmail} (${(sent.stderr || sent.stdout).trim().split("\n")[0]}).`);
   showUnsentSignInLink(adminEmail, link, settings);
+}
+
+/**
+ * Sends the email through `wrangler email sending send-raw --mime-file`. The body holds a sign-in link, and a
+ * command-line argument shows in the process list to every local user, so the message goes in a file only this
+ * user can read, in a fresh private folder, removed as soon as wrangler is done.
+ */
+function sendWithoutLinkInArgs(from, to, email) {
+  const folder = mkdtempSync(join(tmpdir(), "lite-crm-mail-"));
+  try {
+    const file = join(folder, "message.eml");
+    writeFileSync(file, plainTextMime({ fromName: "Lite CRM", from, to, subject: email.subject, text: email.text }), { mode: 0o600 });
+    return wrangler(["email", "sending", "send-raw", "--from", from, "--to", to, "--mime-file", file], { capture: true });
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 }
 
 /**

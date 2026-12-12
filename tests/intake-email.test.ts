@@ -176,6 +176,34 @@ describe("queue: parsing stored email", () => {
     expect(lead).toEqual({ name: "Jonas Weber", owner_id: sam.id, source_form: "forwarded" });
   });
 
+  it("mail from a Viewer or Accounts user logs nothing, as they can't add to records in the app", async () => {
+    const { env, jobs } = await emailEnv();
+    for (const role of ["viewer", "accounts"] as const) {
+      const reader = await seedUser(env, { role });
+      const raw = forwardedByUser(reader.email).replace("j.weber@kessler-ag.example", `someone-${role}@fresh.example`);
+      expect(await deliver(env, jobs, raw, reader.email, { authenticated: true })).toEqual({ kind: "ignored", reason: "sender can't add to records" });
+      expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM leads WHERE email = ?").bind(`someone-${role}@fresh.example`).first<{ n: number }>()).toEqual({ n: 0 });
+    }
+  });
+
+  it("with own records on, a rep's mail logs nothing on another rep's contact", async () => {
+    const { env, jobs } = await emailEnv();
+    const sam = await seedUser(env, { role: "sales" });
+    const other = await seedUser(env, { role: "sales" });
+    const now = new Date().toISOString();
+    const email = `hidden-${crypto.randomUUID().slice(0, 6)}@kessler-ag.example`;
+    await env.DB.prepare("INSERT INTO contacts (id, first_name, last_name, email, owner_id, created_at, updated_at) VALUES (?, 'Jonas', 'Weber', ?, ?, ?, ?)")
+      .bind(`c-${email}`, email, other.id, now, now)
+      .run();
+    await env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('own_records_only', '1', ?) ON CONFLICT(key) DO UPDATE SET value = '1'").bind(now).run();
+    try {
+      const outcome = await deliver(env, jobs, forwardedByUser(sam.email).replace("j.weber@kessler-ag.example", email), sam.email, { authenticated: true });
+      expect(outcome).toEqual({ kind: "ignored", reason: "record not visible to sender" });
+    } finally {
+      await env.DB.prepare("DELETE FROM settings WHERE key = 'own_records_only'").run();
+    }
+  });
+
   it("a forged From naming one of our users, without DMARC pass, is treated as a stranger's lead", async () => {
     const { env, jobs } = await emailEnv();
     const sam = await seedUser(env, { role: "sales", email: "sam.forged@acme.example" });

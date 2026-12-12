@@ -1,6 +1,7 @@
 import { emitSafely } from "../events";
 import { hmacSha256Hex } from "../lib/crypto";
 import { newId } from "../lib/ids";
+import { minorDigits } from "../crm/money";
 import { nowIso } from "../lib/time";
 import { type InvoiceRow, invoiceJson, loadInvoice, loadLines, todayIso } from "./repo";
 
@@ -21,6 +22,18 @@ export const canPayOnline = (env: Env, invoice: Pick<InvoiceRow, "kind" | "statu
   stripeEnabled(env) && stripeSwitchOn && invoice.kind === "invoice" && invoice.status === "sent";
 
 /**
+ * Currencies the app keeps with no decimals that Stripe still takes as two-decimal amounts ending in 00, for
+ * backward compatibility (docs.stripe.com/currencies, "Special cases"): 5 ISK is sent as 500. For every other
+ * currency the app's minor units (Intl's digits, minorDigits) are Stripe's.
+ */
+const STRIPE_TWO_DECIMAL_FOR_WHOLE_UNITS: ReadonlySet<string> = new Set(["ISK", "UGX"]);
+
+/** The invoice total in the unit Stripe's `amount` fields use for this currency. */
+export function stripeAmount(totalMinor: number, currency: string): number {
+  return STRIPE_TWO_DECIMAL_FOR_WHOLE_UNITS.has(currency.toUpperCase()) && minorDigits(currency) === 0 ? totalMinor * 100 : totalMinor;
+}
+
+/**
  * A Checkout Session for the invoice's full total. The invoice id travels in metadata so the webhook can
  * find it; amount and currency are checked again when the webhook arrives.
  */
@@ -29,8 +42,7 @@ export async function createCheckoutSession(env: Env, invoice: InvoiceRow, retur
     mode: "payment",
     "line_items[0][quantity]": "1",
     "line_items[0][price_data][currency]": invoice.currency.toLowerCase(),
-    // Our minor units are Stripe's smallest currency unit for the currencies Stripe supports.
-    "line_items[0][price_data][unit_amount]": String(invoice.total_minor),
+    "line_items[0][price_data][unit_amount]": String(stripeAmount(invoice.total_minor, invoice.currency)),
     "line_items[0][price_data][product_data][name]": `Invoice ${invoice.number}`,
     "metadata[invoice_id]": invoice.id,
     client_reference_id: invoice.id,
@@ -87,7 +99,7 @@ export async function handleCheckoutCompleted(env: Env, session: CheckoutSession
   const invoiceId = session.metadata?.invoice_id;
   if (!invoiceId || session.payment_status !== "paid") return "ignored";
   const invoice = await env.DB.prepare("SELECT * FROM invoices WHERE id = ?").bind(invoiceId).first<InvoiceRow>();
-  if (!invoice || session.amount_total !== invoice.total_minor || session.currency?.toUpperCase() !== invoice.currency) return "ignored";
+  if (!invoice || session.amount_total !== stripeAmount(invoice.total_minor, invoice.currency) || session.currency?.toUpperCase() !== invoice.currency) return "ignored";
   const now = nowIso();
   const [update] = await env.DB.batch([
     env.DB.prepare(

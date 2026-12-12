@@ -372,6 +372,30 @@ export function firstSignInEmail({ appName, origin, link, hours }) {
   };
 }
 
+/**
+ * A plain-text email as a raw MIME message, for `wrangler email sending send-raw --mime-file`. The body is base64 in
+ * 76-character lines, so any text (and any line length) survives; a non-ASCII subject is RFC 2047 encoded.
+ */
+export function plainTextMime({ fromName, from, to, subject, text, date = new Date() }) {
+  // A line break in a header value would start a header of its own in a message that carries a sign-in link.
+  for (const value of [fromName, from, to, subject]) if (/[\r\n]/.test(value)) throw new Error("An email header can't contain a line break.");
+  const encodeWord = (value) => (/^[\x20-\x7e]*$/.test(value) ? value : `=?UTF-8?B?${Buffer.from(value, "utf8").toString("base64")}?=`);
+  const body = Buffer.from(text, "utf8").toString("base64").replace(/.{76}/g, "$&\r\n");
+  return [
+    `From: ${encodeWord(fromName)} <${from}>`,
+    `To: <${to}>`,
+    `Subject: ${encodeWord(subject)}`,
+    `Date: ${date.toUTCString()}`,
+    `Message-ID: <${crypto.randomUUID()}@${from.slice(from.lastIndexOf("@") + 1)}>`,
+    "MIME-Version: 1.0",
+    "Content-Type: text/plain; charset=utf-8",
+    "Content-Transfer-Encoding: base64",
+    "",
+    body,
+    "",
+  ].join("\r\n");
+}
+
 function assertTarget(target) {
   if (!DEPLOY_TARGETS.includes(target)) throw new Error(`Unknown target "${target}": use staging or production.`);
 }

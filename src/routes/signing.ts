@@ -121,7 +121,8 @@ async function signerFacts(env: Env, ctx: SignerContext): Promise<SignerFacts> {
     documentView(env, ctx.doc),
     profileForDocument(env.DB, ctx.doc),
     ctx.doc.sender_id ? env.DB.prepare("SELECT name, email FROM users WHERE id = ?").bind(ctx.doc.sender_id).first<{ name: string; email: string }>() : null,
-    loadDocRouteSummary(env.DB, ctx.doc.id),
+    // An earlier round's link sees none of the current round (SignerContext.earlierRound).
+    ctx.earlierRound ? [] : loadDocRouteSummary(env.DB, ctx.doc.id),
     getTimeZone(env.DB),
   ]);
   return {
@@ -137,7 +138,7 @@ async function signerFacts(env: Env, ctx: SignerContext): Promise<SignerFacts> {
 /** Signed, declined, or a link that can't be used now: a short page in the gate's column. */
 function finishedPage(ctx: SignerContext, facts: SignerFacts, nonce: string): Response {
   const step = stepLabel(facts.route, ctx.row);
-  if (ctx.row.status === "signed") return signerPage(ctx.doc.title, nonce, signShell(facts, step, signedPanel(ctx.doc, ctx.row, facts, openRows(facts.route))));
+  if (ctx.row.status === "signed" && !ctx.earlierRound) return signerPage(ctx.doc.title, nonce, signShell(facts, step, signedPanel(ctx.doc, ctx.row, facts, openRows(facts.route))));
   if (ctx.row.status === "declined") return signerPage(ctx.doc.title, nonce, signShell(facts, step, declinedPanel(facts)));
   return signerPage(ctx.doc.title, nonce, signShell(facts, step, gate(ctx.doc.title, `<p>${e(ctx.blocked ?? "")}</p>`)));
 }
