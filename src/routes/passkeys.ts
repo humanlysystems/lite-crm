@@ -125,7 +125,9 @@ export const passkeySignInRoutes = new Hono<AppEnv>()
     }).catch(() => null);
     if (!result?.verified) throw passkeyFailed();
 
-    const raw = await createSession(c.env.DB, key.user_id);
+    // Null when an Admin reset removed this passkey while the signature was being checked.
+    const raw = await createSession(c.env.DB, key.user_id, "passkey", key.id);
+    if (!raw) throw passkeyFailed();
     await c.env.DB.batch([
       c.env.DB.prepare("UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ?").bind(result.authenticationInfo.newCounter, nowIso(), key.id),
       auditStatement(c.env.DB, { actorId: key.user_id, action: "auth.sign_in", objectType: "user", objectId: key.user_id, detail: { method: "passkey" } }),
@@ -181,16 +183,21 @@ export const passkeyManageRoutes = new Hono<AppEnv>()
     }).catch(() => null);
     if (!result?.verified) throw passkeyFailed();
     const { credential } = result.registrationInfo;
+    const sessionHash = c.get("sessionHash");
+    // Saved only while this session is still live, in the same statement: an Admin reset, Sign out everywhere or
+    // a delete that lands while the ceremony runs must not leave a passkey behind.
+    const inserted = await c.env.DB.prepare(
+      `INSERT INTO passkeys (id, user_id, public_key, counter, transports, name, created_at)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM sessions WHERE id_hash = ?8 AND user_id = ?2 AND revoked_at IS NULL AND expires_at > ?7)`,
+    )
+      .bind(credential.id, user.id, credential.publicKey, credential.counter, JSON.stringify(credential.transports ?? []), name, nowIso(), sessionHash)
+      .run();
+    if (!inserted.meta.changes) throw new AppError(401, "signed_out", "Sign in to continue.");
     await c.env.DB.batch([
-      c.env.DB.prepare("INSERT INTO passkeys (id, user_id, public_key, counter, transports, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(
-        credential.id,
-        user.id,
-        credential.publicKey,
-        credential.counter,
-        JSON.stringify(credential.transports ?? []),
-        name,
-        nowIso(),
-      ),
+      // The session that adds a passkey counts as a passkey session from now on: this is the enrolment step a
+      // link session exists for, inside the fresh sign-in window. Their other link sessions end at their next
+      // request (readSession).
+      c.env.DB.prepare("UPDATE sessions SET sign_in_method = 'passkey' WHERE id_hash = ? AND revoked_at IS NULL").bind(sessionHash),
       auditStatement(c.env.DB, { actorId: user.id, action: "passkey.added", objectType: "passkey", objectId: credential.id }),
     ]);
     notifyPasskeyChangeInBackground(c, user, "added", name);

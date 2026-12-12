@@ -83,7 +83,8 @@ export const authRoutes = new Hono<AppEnv>()
     if (await mustUsePasskey(c.env.DB, user)) {
       throw new AppError(403, "passkey_sign_in_required", "Your account signs in with a passkey. Go to Sign in and choose your passkey.");
     }
-    const raw = await createSession(c.env.DB, user.id);
+    const raw = await createSession(c.env.DB, user.id, "link");
+    if (!raw) throw new AppError(400, "link_invalid", "This sign-in link has expired or was already used. Request a new one.");
     await auditStatement(c.env.DB, { actorId: user.id, action: "auth.sign_in", objectType: "user", objectId: user.id, detail: { method: "link" } }).run();
     setSessionCookie(c, raw);
     return c.json({ user });
