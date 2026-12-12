@@ -31,7 +31,7 @@ const WRITERS: Role[] = ["admin", "manager", "sales"];
 const BUSINESS_READERS: Role[] = ["admin", "accounts"];
 /** Templates, tax rates and online payment: Admin and Accounts. */
 const BILLING: Role[] = ["admin", "accounts"];
-/** Invoice approval and the seal rule, and document templates (they carry approval routes): Admin and Manager. */
+/** Document templates (they carry approval routes): Admin and Manager. Invoice approval and the seal rule: Admin only. */
 const APPROVAL_SETUP: Role[] = ["admin", "manager"];
 
 interface BodyProps {
@@ -152,7 +152,7 @@ const PAGES: PageDef[] = [
       // Numbering moved to each business profile's Invoice numbers tab.
       { slug: "templates", label: "Templates", roles: BILLING },
       { slug: "tax-rates", label: "Tax rates", roles: BILLING },
-      { slug: "approval", label: "Approval", roles: APPROVAL_SETUP },
+      { slug: "approval", label: "Approval", roles: ADMIN },
     ],
     body: ({ me, tab }) => <InvoicesPane me={me} tab={tab as InvoicesTab} />,
   },

@@ -47,6 +47,21 @@ describe("magic link", () => {
     expect(second.status).toBe(400);
   });
 
+  it("names the link's account without using the link up", async () => {
+    const { env, sent } = testEnv();
+    const { email } = await seedUser(env);
+    await call(env, "POST", "/api/auth/link", { body: { email, ...BOT_OK } });
+    const token = extractToken(sent[0]);
+    const account = await call(env, "POST", "/api/auth/link-account", { body: { token } });
+    expect(account.status).toBe(200);
+    expect(await account.json()).toEqual({ email });
+    expect(sessionCookie(account)).toBeFalsy();
+    expect((await call(env, "POST", "/api/auth/redeem", { body: { token } })).status).toBe(200);
+    // A used link names nobody.
+    expect((await call(env, "POST", "/api/auth/link-account", { body: { token } })).status).toBe(400);
+    expect((await call(env, "POST", "/api/auth/link-account", { body: { token: "x".repeat(43) } })).status).toBe(400);
+  });
+
   it("answers 202 for unknown and inactive emails without sending mail", async () => {
     const { env, sent } = testEnv();
     const { email } = await seedUser(env, { active: false });

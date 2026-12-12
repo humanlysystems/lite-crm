@@ -21,11 +21,25 @@ export function LinkLanding({ onSignedIn }: { onSignedIn: () => Promise<void> })
   const [token] = useState(tokenFromUrl);
   const [step, setStep] = useState<Step>(token ? "confirm" : "error");
   const [error, setError] = useState(token ? "" : "This sign-in link is incomplete. Request a new one.");
+  // The account the link signs into, shown before the click (mock link-landing-account): a link someone else sent
+  // can't sign this browser in to their account unnoticed.
+  const [email, setEmail] = useState<string | null>(null);
 
   useEffect(() => {
     // Drop the token from the address bar and history straight away.
     if (location.hash) history.replaceState(null, "", "/auth/link");
   }, []);
+
+  useEffect(() => {
+    if (!token) return;
+    api<{ email: string }>("POST", "/api/auth/link-account", { token }).then(
+      (account) => setEmail(account.email),
+      (e: unknown) => {
+        setError(errorMessage(e));
+        setStep("error");
+      },
+    );
+  }, [token]);
 
   async function finish() {
     await onSignedIn();
@@ -84,8 +98,10 @@ export function LinkLanding({ onSignedIn }: { onSignedIn: () => Promise<void> })
             </p>
           ) : (
             <>
-              <p className="lead">Continue to sign in on this device.</p>
-              <button className="btn primary lg" type="button" onClick={() => void redeem()} disabled={step === "busy"}>
+              <p className="lead">
+                Continue to sign in as <b>{email ?? "…"}</b> on this device.
+              </p>
+              <button className="btn primary lg" type="button" onClick={() => void redeem()} disabled={step === "busy" || !email}>
                 Sign in
               </button>
             </>

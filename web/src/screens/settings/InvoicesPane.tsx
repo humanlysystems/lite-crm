@@ -44,12 +44,12 @@ export type InvoicesTab = "templates" | "tax-rates" | "approval";
 
 /**
  * Settings › Invoices (M:1872-1903), one tab per section: Templates and Tax rates for Admin and Accounts;
- * Approval (and the seal rule) for Admin and Manager. Numbering is per business profile (its Invoice numbers tab). The shell only offers the tabs a person can
+ * Approval (and the seal rule) for Admins only. Numbering is per business profile (its Invoice numbers tab). The shell only offers the tabs a person can
  * open; the server checks every call.
  */
 export function InvoicesPane({ me, tab }: { me: Me; tab: InvoicesTab }) {
   const managesBilling = hasAnyRole(me.user, "admin", "accounts");
-  const setsApproval = hasAnyRole(me.user, "admin", "manager");
+  const setsApproval = hasAnyRole(me.user, "admin");
   const [billing, setBilling] = useState<BillingSetup | null>(null);
   const [approval, setApproval] = useState<ApprovalSetup | null>(null);
 
@@ -79,7 +79,7 @@ export function InvoicesPane({ me, tab }: { me: Me; tab: InvoicesTab }) {
       {billing && tab === "templates" && <InvoiceTemplatesSection templates={billing.templates} run={run} />}
       {billing && tab === "tax-rates" && <TaxRatesSection rates={billing.taxRates} preset={billing.taxPreset} run={run} errorNote={errorNote} />}
       {approval && tab === "approval" && (
-        <ApprovalSection rule={approval.rule} approvers={approval.approvers} seal={approval.seal} isAdmin={hasAnyRole(me.user, "admin")} myId={me.user.id} run={run} />
+        <ApprovalSection rule={approval.rule} approvers={approval.approvers} seal={approval.seal} myId={me.user.id} run={run} />
       )}
     </div>
   );

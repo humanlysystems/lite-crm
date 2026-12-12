@@ -49,9 +49,9 @@ const BILLING_MANAGERS = requireRole("admin", "accounts");
 /** The bank account fields an invoice prints (repo.ts paymentBlock). */
 const PRINTED_BANK_FIELDS = ["label", "holder", "bankName", "bankAddress", "iban", "swift", "accountNumber", "routingCode"] as const;
 const INVOICE_WRITERS = requireRole("admin", "manager", "sales", "accounts");
-// Who sets when invoices need approval. Not Accounts: they write invoices, and whoever is subject to an
-// approval rule shouldn't be able to switch it off (separation of duties).
-const APPROVAL_SETUP = requireRole("admin", "manager");
+// Who sets when invoices need approval: Admins only. Managers and Accounts write invoices, and whoever is subject to
+// an approval rule shouldn't be able to switch it off (separation of duties).
+const APPROVAL_SETUP = requireRole("admin");
 
 const text = (max: number) => z.string().trim().max(max);
 const notFound = () => new AppError(404, "not_found", "Not found.");

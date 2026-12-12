@@ -69,21 +69,19 @@ function OnlyApproverWarning({ approver, myId }: { approver: Approver; myId: str
 }
 
 /**
- * Settings › Invoices › "Approval before sending" and "Company seal on invoices" (M:1895-1903). Admin and
- * Manager; only an Admin changes the seal rule (the server checks both). Every control saves at once.
+ * Settings › Invoices › "Approval before sending" and "Company seal on invoices" (M:1895-1903). Admins only:
+ * Managers write invoices, and whoever is subject to the rule doesn't set it (the server checks too). Every control saves at once.
  */
 export function ApprovalSection({
   rule,
   approvers,
   seal,
-  isAdmin,
   myId,
   run,
 }: {
   rule: ApprovalRule;
   approvers: Approver[];
   seal: { mode: SealMode; hasSeal: boolean };
-  isAdmin: boolean;
   myId: string;
   run: (action: () => Promise<unknown>) => Promise<boolean>;
 }) {
@@ -155,10 +153,10 @@ export function ApprovalSection({
         <div className="item">
           <span className="grow">
             <b>When to apply it</b>
-            {/* The mock's words exactly (M:1898). The select is disabled for a Manager, who can't change it. */}
+            {/* The mock's words exactly (M:1898). */}
             <span>Added at approval, by someone allowed to apply it</span>
           </span>
-          <select className="inline" aria-label="When to apply the seal" value={seal.mode} disabled={!isAdmin} onChange={(e) => void run(() => api("PUT", "/api/billing/seal", { mode: e.target.value }))}>
+          <select className="inline" aria-label="When to apply the seal" value={seal.mode} onChange={(e) => void run(() => api("PUT", "/api/billing/seal", { mode: e.target.value }))}>
             {SEAL_OPTIONS.map((o) => (
               <option key={o.mode} value={o.mode}>
                 {o.label}
@@ -169,7 +167,7 @@ export function ApprovalSection({
       </div>
 
       <AmountSheet open={sheet === "amount"} thresholds={rule.thresholds} onClose={() => setSheet(null)} onSave={(thresholds) => saveRule({ thresholds })} />
-      <ApproversSheet open={sheet === "approvers"} steps={rule.steps} approvers={approvers} isAdmin={isAdmin} onClose={() => setSheet(null)} onSave={(steps) => saveRule({ steps })} />
+      <ApproversSheet open={sheet === "approvers"} steps={rule.steps} approvers={approvers} onClose={() => setSheet(null)} onSave={(steps) => saveRule({ steps })} />
     </>
   );
 }
@@ -228,15 +226,12 @@ function ApproversSheet({
   open,
   steps,
   approvers,
-  isAdmin,
   onClose,
   onSave,
 }: {
   open: boolean;
   steps: string[][];
   approvers: Approver[];
-  /** Only an Admin can make someone an approver, so only an Admin is offered the way to People. */
-  isAdmin: boolean;
   onClose: () => void;
   onSave: (steps: string[][]) => Promise<boolean>;
 }) {
@@ -264,11 +259,9 @@ function ApproversSheet({
           <button className="btn" type="button" onClick={onClose}>
             Close
           </button>
-          {isAdmin && (
-            <button className="btn primary" type="button" onClick={() => navigate("/settings/people")}>
-              Open People
-            </button>
-          )}
+          <button className="btn primary" type="button" onClick={() => navigate("/settings/people")}>
+            Open People
+          </button>
         </div>
       </Sheet>
     );
