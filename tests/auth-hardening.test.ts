@@ -257,3 +257,164 @@ describe("logout without a live session", () => {
     expect((await call(env, "POST", "/api/auth/logout", { headers: { Origin: "https://evil.example" } })).status).toBe(403);
   });
 });
+
+describe("payment and contact details on invoices need a fresh sign-in", () => {
+  async function staleBillingAdmin() {
+    const admin = await sessionAs("admin");
+    const profiles = await json<{ profiles: { id: string }[] }>(admin.env, admin.cookie, "GET", "/api/billing/profiles");
+    await ageSessions(admin.env, admin.user.id);
+    return { ...admin, profileId: profiles.body.profiles[0]!.id };
+  }
+  const bank = (businessId: string) => ({ businessId, currency: "USD", label: "Main", holder: "", bankName: "Main", bankAddress: "", iban: "", swift: "", accountNumber: "123", routingCode: "" });
+
+  it("an old session can't add or change a bank account", async () => {
+    const admin = await staleBillingAdmin();
+    const added = await json<ErrorBody>(admin.env, admin.cookie, "POST", "/api/billing/bank-accounts", bank(admin.profileId));
+    expect(added.body.error.code).toBe("reauth_required");
+
+    const fresh = await signIn(admin.env, admin.sent, admin.user.email);
+    const created = await json<{ id: string }>(admin.env, fresh, "POST", "/api/billing/bank-accounts", bank(admin.profileId));
+    expect(created.status).toBe(201);
+    await ageSessions(admin.env, admin.user.id);
+    const changed = await json<ErrorBody>(admin.env, fresh, "PATCH", `/api/billing/bank-accounts/${created.body.id}`, { accountNumber: "999" });
+    expect(changed.body.error.code).toBe("reauth_required");
+  });
+
+  it("an old session can't add or change a payment link", async () => {
+    const admin = await staleBillingAdmin();
+    const added = await json<ErrorBody>(admin.env, admin.cookie, "POST", "/api/billing/payment-links", { name: "Card", url: "https://pay.acme.example/x" });
+    expect(added.body.error.code).toBe("reauth_required");
+
+    const fresh = await signIn(admin.env, admin.sent, admin.user.email);
+    const created = await json<{ id: string }>(admin.env, fresh, "POST", "/api/billing/payment-links", { name: "Card", url: "https://pay.acme.example/x" });
+    expect(created.status).toBe(201);
+    await ageSessions(admin.env, admin.user.id);
+    const changed = await json<ErrorBody>(admin.env, fresh, "PATCH", `/api/billing/payment-links/${created.body.id}`, { url: "https://pay.acme.example/y" });
+    expect(changed.body.error.code).toBe("reauth_required");
+  });
+
+  it("an old session can't change the billing email, phone or website, but can change other profile fields", async () => {
+    const admin = await staleBillingAdmin();
+    for (const body of [{ billingEmail: "billing@acme.example" }, { phone: "555-0100" }, { website: "https://acme.example" }]) {
+      const res = await json<ErrorBody>(admin.env, admin.cookie, "PUT", `/api/billing/profiles/${admin.profileId}`, body);
+      expect(res.body.error.code).toBe("reauth_required");
+    }
+    expect((await json(admin.env, admin.cookie, "PUT", `/api/billing/profiles/${admin.profileId}`, { tradingName: "Acme" })).status).toBe(200);
+  });
+
+  it("an old session can't add a profile with contact details or make another profile the default", async () => {
+    const admin = await staleBillingAdmin();
+    const withEmail = await json<ErrorBody>(admin.env, admin.cookie, "POST", "/api/billing/profiles", { legalName: "Acme Two LLC", billingEmail: "billing@acme.example" });
+    expect(withEmail.body.error.code).toBe("reauth_required");
+    const plain = await json<{ id: string }>(admin.env, admin.cookie, "POST", "/api/billing/profiles", { legalName: "Acme Two LLC" });
+    expect(plain.status).toBe(201);
+    const makeDefault = await json<ErrorBody>(admin.env, admin.cookie, "PUT", `/api/billing/profiles/${plain.body.id}/default`);
+    expect(makeDefault.body.error.code).toBe("reauth_required");
+  });
+
+  it("an old session can't change where a web form sends visitors after they submit", async () => {
+    const admin = await sessionAs("admin");
+    const site = await json<{ site: { id: string } }>(admin.env, admin.cookie, "POST", "/api/intake/sites", { name: "acme.example", allowedOrigins: ["https://acme.example"], turnstile: false });
+    const form = await json<{ form: { id: string } }>(admin.env, admin.cookie, "POST", "/api/intake/forms", { siteId: site.body.site.id, name: "Contact", redirectUrl: "", fieldMapping: {}, defaultOwnerId: null });
+    await ageSessions(admin.env, admin.user.id);
+
+    const created = await json<ErrorBody>(admin.env, admin.cookie, "POST", "/api/intake/forms", { siteId: site.body.site.id, name: "Other", redirectUrl: "https://attacker.example", fieldMapping: {}, defaultOwnerId: null });
+    expect(created.body.error.code).toBe("reauth_required");
+    const changed = await json<ErrorBody>(admin.env, admin.cookie, "PATCH", `/api/intake/forms/${form.body.form.id}`, { redirectUrl: "https://attacker.example" });
+    expect(changed.body.error.code).toBe("reauth_required");
+    expect((await json(admin.env, admin.cookie, "PATCH", `/api/intake/forms/${form.body.form.id}`, { name: "Contact us" })).status).toBe(200);
+  });
+
+  it("renaming a form keeps its redirect and default owner, and resending the same redirect needs no fresh sign-in", async () => {
+    const admin = await sessionAs("admin");
+    const site = await json<{ site: { id: string } }>(admin.env, admin.cookie, "POST", "/api/intake/sites", { name: "acme.example", allowedOrigins: ["https://acme.example"], turnstile: false });
+    const form = await json<{ form: { id: string } }>(admin.env, admin.cookie, "POST", "/api/intake/forms", {
+      siteId: site.body.site.id,
+      name: "Contact",
+      redirectUrl: "https://acme.example/thanks",
+      fieldMapping: { "your-name": "name" },
+      defaultOwnerId: admin.user.id,
+    });
+    await ageSessions(admin.env, admin.user.id);
+    expect((await json(admin.env, admin.cookie, "PATCH", `/api/intake/forms/${form.body.form.id}`, { name: "Contact us" })).status).toBe(200);
+    expect((await json(admin.env, admin.cookie, "PATCH", `/api/intake/forms/${form.body.form.id}`, { redirectUrl: "https://acme.example/thanks" })).status).toBe(200);
+    const row = await admin.env.DB.prepare("SELECT name, redirect_url, default_owner_id, field_mapping FROM forms WHERE id = ?").bind(form.body.form.id).first();
+    expect(row).toEqual({ name: "Contact us", redirect_url: "https://acme.example/thanks", default_owner_id: admin.user.id, field_mapping: '{"your-name":"name"}' });
+  });
+});
+
+describe("connections an Admin made stop when they stop being an Admin", () => {
+  async function adminWithConnections() {
+    const owner = await sessionAs("admin");
+    const maker = await seedUser(owner.env, { role: "admin" });
+    const makerCookie = await signIn(owner.env, owner.sent, maker.email);
+    const webhook = await json<{ webhook: { id: string } }>(owner.env, makerCookie, "POST", "/api/webhooks", { url: "https://hooks.acme.example/crm", events: ["lead.created"] });
+    const key = await json<{ key: { id: string } }>(owner.env, makerCookie, "POST", "/api/intake/api-keys", { name: "Partner", defaultOwnerId: null });
+    const hook = await json<{ hook: { id: string } }>(owner.env, makerCookie, "POST", "/api/intake/hooks", { name: "Zapier", preset: "generic", fieldMapping: {}, defaultOwnerId: null });
+    expect([webhook.status, key.status, hook.status]).toEqual([201, 201, 201]);
+    const archived = async () => {
+      const rows = await Promise.all(
+        [["webhooks", webhook.body.webhook.id], ["api_keys", key.body.key.id], ["inbound_hooks", hook.body.hook.id]].map(([table, id]) =>
+          owner.env.DB.prepare(`SELECT archived_at FROM ${table} WHERE id = ?`).bind(id).first<{ archived_at: string | null }>(),
+        ),
+      );
+      return rows.map((r) => r!.archived_at !== null);
+    };
+    return { owner, maker, archived };
+  }
+
+  it("archives them when the Admin moves to another role", async () => {
+    const { owner, maker, archived } = await adminWithConnections();
+    expect(await archived()).toEqual([false, false, false]);
+    expect((await json(owner.env, owner.cookie, "PATCH", `/api/users/${maker.id}`, { role: "manager" })).status).toBe(200);
+    expect(await archived()).toEqual([true, true, true]);
+  });
+
+  it("archives them when the Admin is deactivated", async () => {
+    const { owner, maker, archived } = await adminWithConnections();
+    expect((await json(owner.env, owner.cookie, "PATCH", `/api/users/${maker.id}`, { active: false })).status).toBe(200);
+    expect(await archived()).toEqual([true, true, true]);
+  });
+
+  it("archives them when the Admin is deleted", async () => {
+    const { owner, maker, archived } = await adminWithConnections();
+    expect((await json(owner.env, owner.cookie, "DELETE", `/api/users/${maker.id}`, { recipientId: owner.user.id })).status).toBe(200);
+    expect(await archived()).toEqual([true, true, true]);
+  });
+
+  it("an API key of an Admin moved to another role no longer takes leads", async () => {
+    const owner = await sessionAs("admin");
+    const maker = await seedUser(owner.env, { role: "admin" });
+    const makerCookie = await signIn(owner.env, owner.sent, maker.email);
+    const key = await json<{ key: { secret: string } }>(owner.env, makerCookie, "POST", "/api/intake/api-keys", { name: "Partner", defaultOwnerId: null });
+    const post = () => call(owner.env, "POST", "/v1/leads", { body: { name: "Ravi K", email: `ravi-${crypto.randomUUID().slice(0, 6)}@delta.example` }, headers: { Authorization: `Bearer ${key.body.key.secret}` } });
+    expect((await post()).status).toBe(201);
+    expect((await json(owner.env, owner.cookie, "PATCH", `/api/users/${maker.id}`, { role: "manager" })).status).toBe(200);
+    expect((await post()).status).toBe(401);
+  });
+
+  it("leaves them alone when another field of the Admin changes", async () => {
+    const { owner, maker, archived } = await adminWithConnections();
+    expect((await json(owner.env, owner.cookie, "PATCH", `/api/users/${maker.id}`, { canApproveInvoices: true })).status).toBe(200);
+    expect(await archived()).toEqual([false, false, false]);
+    await owner.env.DB.prepare("UPDATE webhooks SET active = 0, archived_at = ? WHERE created_by = ?").bind(new Date().toISOString(), maker.id).run();
+  });
+});
+
+describe("editing one field leaves the others alone", () => {
+  it("renaming an inbound hook keeps its field mapping and default owner", async () => {
+    const admin = await sessionAs("admin");
+    const hook = await json<{ hook: { id: string } }>(admin.env, admin.cookie, "POST", "/api/intake/hooks", { name: "Zapier", preset: "generic", fieldMapping: { full_name: "name" }, defaultOwnerId: admin.user.id });
+    expect((await json(admin.env, admin.cookie, "PATCH", `/api/intake/hooks/${hook.body.hook.id}`, { name: "Zapier leads" })).status).toBe(200);
+    const row = await admin.env.DB.prepare("SELECT field_mapping, default_owner_id FROM inbound_hooks WHERE id = ?").bind(hook.body.hook.id).first();
+    expect(row).toEqual({ field_mapping: '{"full_name":"name"}', default_owner_id: admin.user.id });
+  });
+
+  it("relabelling a tax ID keeps it hidden from invoices when it was", async () => {
+    const admin = await sessionAs("admin");
+    const added = await json<{ id: string }>(admin.env, admin.cookie, "POST", "/api/billing/tax-ids", { label: "EIN", value: "12-3456789", showOnInvoice: false });
+    expect((await json(admin.env, admin.cookie, "PATCH", `/api/billing/tax-ids/${added.body.id}`, { label: "Federal EIN" })).status).toBe(200);
+    const row = await admin.env.DB.prepare("SELECT show_on_invoice FROM tax_ids WHERE id = ?").bind(added.body.id).first<{ show_on_invoice: number }>();
+    expect(row?.show_on_invoice).toBe(0);
+  });
+});

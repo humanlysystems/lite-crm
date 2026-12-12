@@ -93,8 +93,16 @@ export function markDeletedStatement(db: D1Database, s: DeleteStamp, recipientId
 const appliedSql = (first: number) => `EXISTS (SELECT 1 FROM users WHERE id = ?${first} AND deleted_at = ?${first + 1} AND updated_by = ?${first + 2})`;
 
 /**
- * Signs them out, removes their passkeys and unused sign-in links, and takes them off every deal and lead team. Approvals
- * waiting on them by name go to any approver instead, so an invoice or document isn't stuck on someone gone.
+ * Connections an Admin makes that keep working without a session: outgoing webhooks, API keys and inbound hook
+ * secrets. When their maker stops being an Admin (deleted, deactivated or moved to another role) they are
+ * archived, so the secrets that person saw can no longer send leads in or pull events out. Another Admin makes new ones.
+ */
+export const ADMIN_MADE_CONNECTIONS = ["webhooks", "api_keys", "inbound_hooks"] as const;
+
+/**
+ * Signs them out, removes their passkeys and unused sign-in links, archives the webhooks, API keys and inbound hooks
+ * they made, and takes them off every deal and lead team. Approvals waiting on them by name go to any approver
+ * instead, so an invoice or document isn't stuck on someone gone.
  */
 export function cutAccessStatements(db: D1Database, s: DeleteStamp): D1PreparedStatement[] {
   const guarded = (sql: string) => db.prepare(`${sql} AND ${appliedSql(1)}`).bind(s.userId, s.at, s.actorId);
@@ -105,6 +113,7 @@ export function cutAccessStatements(db: D1Database, s: DeleteStamp): D1PreparedS
     guarded("DELETE FROM deal_team WHERE user_id = ?1"),
     guarded("DELETE FROM lead_team WHERE user_id = ?1"),
     guarded("UPDATE route_recipients SET user_id = NULL WHERE user_id = ?1 AND role = 'approve' AND status = 'waiting'"),
+    ...ADMIN_MADE_CONNECTIONS.map((table) => guarded(`UPDATE ${table} SET archived_at = ?2 WHERE created_by = ?1 AND archived_at IS NULL`)),
   ];
 }
 

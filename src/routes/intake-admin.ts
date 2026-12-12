@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
-import { requireRecentSignIn } from "../auth/recent-sign-in";
+import { assertRecentSignIn, requireRecentSignIn } from "../auth/recent-sign-in";
 import { requireRole, requireUser } from "../auth/require-user";
 import { notFound, text } from "../crm/common";
 import { assertActiveOwner } from "../crm/owners";
@@ -30,22 +30,24 @@ const SitePatch = SiteBody.partial();
 // The visitor's browser is sent here after submitting; javascript:, data: and other schemes would run or
 // show content on our origin's say-so, so only web URLs are accepted.
 const RedirectUrl = z.union([z.literal(""), z.url({ protocol: /^https?$/ }).max(1000)]);
-const FormBody = z.object({
+// Edits are built from the fields without their defaults: zod fills a default in for a missing key even inside
+// .partial(), so a rename would otherwise clear the redirect, the mapping and the default owner.
+const FormFields = z.object({ name: text(120).min(1), redirectUrl: RedirectUrl, fieldMapping: Mapping, defaultOwnerId: OwnerId });
+const FormBody = FormFields.extend({
   siteId: z.string().max(64),
-  name: text(120).min(1),
   redirectUrl: RedirectUrl.default(""),
   fieldMapping: Mapping.default({}),
   defaultOwnerId: OwnerId.default(null),
 });
-const FormPatch = FormBody.omit({ siteId: true }).partial();
+const FormPatch = FormFields.partial();
 const KeyBody = z.object({ name: text(120).min(1), defaultOwnerId: OwnerId.default(null) });
-const HookBody = z.object({
-  name: text(120).min(1),
+const HookFields = z.object({ name: text(120).min(1), fieldMapping: Mapping, defaultOwnerId: OwnerId });
+const HookBody = HookFields.extend({
   preset: z.enum(["generic", "google_ads"]),
   fieldMapping: Mapping.default({}),
   defaultOwnerId: OwnerId.default(null),
 });
-const HookPatch = HookBody.omit({ preset: true }).partial();
+const HookPatch = HookFields.partial();
 
 /** Origins must be https (http only for localhost). Each one is reduced to scheme://host[:port]. */
 function cleanOrigins(raw: string[]): string[] {
@@ -178,6 +180,8 @@ export const intakeAdminRoutes = new Hono<AppEnv>()
 
   .post("/forms", async (c) => {
     const body = await parseJson(c, FormBody);
+    // Where visitors land after submitting is outside the app, so setting it needs a fresh sign-in.
+    if (body.redirectUrl) assertRecentSignIn(c);
     const site = await c.env.DB.prepare("SELECT id FROM sites WHERE id = ? AND archived_at IS NULL").bind(body.siteId).first();
     if (!site) throw new AppError(400, "invalid_site", "Pick a website for this form.");
     await assertActiveOwner(c.env.DB, body.defaultOwnerId);
@@ -199,6 +203,7 @@ export const intakeAdminRoutes = new Hono<AppEnv>()
     const body = await parseJson(c, FormPatch);
     const form = await c.env.DB.prepare("SELECT * FROM forms WHERE id = ? AND archived_at IS NULL").bind(c.req.param("id")).first<FormRow>();
     if (!form) throw notFound();
+    if (body.redirectUrl !== undefined && body.redirectUrl !== form.redirect_url) assertRecentSignIn(c);
     if (body.defaultOwnerId !== undefined) await assertActiveOwner(c.env.DB, body.defaultOwnerId);
     const next = {
       name: body.name ?? form.name,

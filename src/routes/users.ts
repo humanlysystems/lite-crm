@@ -25,6 +25,7 @@ import {
   holdingsTotal,
   markDeletedStatement,
   transferStatements,
+  ADMIN_MADE_CONNECTIONS,
 } from "../people/delete-person";
 
 const RoleSchema = z.enum(["admin", "manager", "sales", "accounts", "viewer"]);
@@ -109,6 +110,13 @@ function revokeSessionsIfApplied(db: D1Database, id: string, at: string, actorId
   return db
     .prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL AND ${APPLIED}`)
     .bind(at, id, id, at, actorId);
+}
+
+/** Their webhooks, API keys and inbound hooks stop when they stop being an Admin (see ADMIN_MADE_CONNECTIONS). */
+function archiveConnectionsIfApplied(db: D1Database, id: string, at: string, actorId: string) {
+  return ADMIN_MADE_CONNECTIONS.map((table) =>
+    db.prepare(`UPDATE ${table} SET archived_at = ? WHERE created_by = ? AND archived_at IS NULL AND ${APPLIED}`).bind(at, id, id, at, actorId),
+  );
 }
 
 /** Someone who no longer works records (deactivated, or moved to Accounts or Viewer) leaves every deal and lead team. */
@@ -352,6 +360,7 @@ export const userRoutes = new Hono<AppEnv>()
       }),
     ];
     if (active === 0) statements.push(revokeSessionsIfApplied(c.env.DB, id, at, actor.id));
+    if (removesAdmin) statements.push(...archiveConnectionsIfApplied(c.env.DB, id, at, actor.id));
     if (active === 0 || !worksDeals([role, ...extraRoles])) statements.push(...leaveTeamsIfApplied(c.env.DB, id, at, actor.id));
     const [update] = await c.env.DB.batch(statements);
     if (update!.meta.changes === 0) throw removesAdmin ? lastAdminError() : new AppError(404, "not_found", "Not found.");

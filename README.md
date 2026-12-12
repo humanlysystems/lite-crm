@@ -115,6 +115,8 @@ Four ways in; all end in the same lead, deduplicated by email (a repeat within 2
 - **Inbound webhook** (Settings › Webhooks): a URL with its own secret for tools that post leads, with presets for Google Ads lead forms and a field mapping for anything else.
 - **Email** (Settings › Email to lead): mail to the addresses you choose becomes a lead from its sender.
 
+API keys, inbound webhooks and outgoing webhooks belong to the Admin who made them. When that person is deleted, deactivated or moved to another role, they stop working; another Admin makes new ones. Bank accounts, payment links, the billing email, phone and website, and where a form sends visitors after they submit need a sign-in in the last 15 minutes to change.
+
 ## Email
 
 **Sending** (sign-in links, notifications, reminders, invoices, documents) uses Cloudflare Email Service through the `EMAIL` binding; no API key. Cloudflare adds the SPF and DKIM records when Email Sending is turned on. The deploy offers to add a DMARC record if the domain has none. Look in spam the first time.

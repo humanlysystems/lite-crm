@@ -2,6 +2,7 @@ import { hasAnyRole } from "../auth/roles";
 import { type Context, Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
+import { assertRecentSignIn, requireRecentSignIn } from "../auth/recent-sign-in";
 import { requireRole, requireUser } from "../auth/require-user";
 import { assertEnabledCurrency, getCurrencies } from "../crm/currencies";
 import { isCurrencyCode } from "../crm/money";
@@ -65,6 +66,9 @@ const ProfileBody = z.object({
   phone: text(60),
   website: z.union([z.literal(""), z.url({ protocol: /^https$/ }).max(300)]),
 });
+/** Profile fields that invoices show customers as the way to reach the seller. */
+const CUSTOMER_CONTACT_FIELDS = ["billingEmail", "phone", "website"] as const;
+
 
 // A new profile needs its legal name: it's how the list, deals and invoices name it.
 const NewProfileBody = ProfileBody.partial().extend({ legalName: text(200).min(1) });
@@ -99,7 +103,9 @@ const TaxRateBody = TaxRateFields.refine((b) => b.ratePercent !== undefined || A
   path: ["ratePercent"],
 });
 const TaxPresetBody = z.object({ preset: z.enum(TAX_PRESET_KEYS) });
-const TaxIdBody = z.object({ label: text(60).min(1), value: text(80).min(1), showOnInvoice: z.boolean().default(true) });
+// Edits use the fields without the default: zod fills it in even inside .partial(), which would show a hidden ID.
+const TaxIdFields = z.object({ label: text(60).min(1), value: text(80).min(1), showOnInvoice: z.boolean() });
+const TaxIdBody = TaxIdFields.extend({ showOnInvoice: z.boolean().default(true) });
 const BankAccountBody = z.object({
   currency: z.string().regex(/^[A-Z]{3}$/).refine(isCurrencyCode),
   label: text(80).min(1),
@@ -307,6 +313,7 @@ export const billingRoutes = new Hono<AppEnv>()
   })
   .post("/profiles", ADMIN_ONLY, async (c) => {
     const body = await parseJson(c, NewProfileBody);
+    if (CUSTOMER_CONTACT_FIELDS.some((key) => body[key])) assertRecentSignIn(c);
     const db = c.env.DB;
     // A new entity starts in the workspace's default currency unless it names another one that's turned on.
     const defaultCurrency = body.defaultCurrency ?? (await getCurrencies(db)).default;
@@ -333,6 +340,8 @@ export const billingRoutes = new Hono<AppEnv>()
   })
   .put("/profiles/:id", ADMIN_ONLY, async (c) => {
     const body = await parseJson(c, ProfileBody.partial());
+    // Invoices tell customers to reply to and call these, so they need the same fresh sign-in as bank details.
+    if (CUSTOMER_CONTACT_FIELDS.some((key) => body[key] !== undefined)) assertRecentSignIn(c);
     const db = c.env.DB;
     const id = await liveProfileId(db, c.req.param("id"));
     if (body.defaultCurrency !== undefined) await assertEnabledCurrency(db, body.defaultCurrency);
@@ -358,7 +367,8 @@ export const billingRoutes = new Hono<AppEnv>()
     return c.json({ ok: true });
   })
   // New deals start with the default profile.
-  .put("/profiles/:id/default", ADMIN_ONLY, async (c) => {
+  // Which profile new deals use decides whose contact and bank details their invoices print.
+  .put("/profiles/:id/default", ADMIN_ONLY, requireRecentSignIn(), async (c) => {
     const db = c.env.DB;
     const id = await liveProfileId(db, c.req.param("id"));
     const actor = c.get("user");
@@ -709,7 +719,7 @@ export const billingRoutes = new Hono<AppEnv>()
     return c.json({ id }, 201);
   })
   .patch("/tax-ids/:id", INVOICE_WRITERS, async (c) => {
-    const body = await parseJson(c, TaxIdBody.partial());
+    const body = await parseJson(c, TaxIdFields.partial());
     const id = c.req.param("id");
     const actor = c.get("user");
     const row = await c.env.DB.prepare("SELECT id, owner_type, owner_id, label, value, show_on_invoice FROM tax_ids WHERE id = ?")
@@ -756,7 +766,7 @@ export const billingRoutes = new Hono<AppEnv>()
     const defaultId = (await getBusinessProfile(c.env.DB)).id;
     return c.json({ bankAccounts: results.map((r) => bankAccountOut({ ...r, business_id: r.business_id ?? defaultId })) });
   })
-  .post("/bank-accounts", BILLING_MANAGERS, async (c) => {
+  .post("/bank-accounts", BILLING_MANAGERS, requireRecentSignIn(), async (c) => {
     const body = await parseJson(c, BankAccountBody);
     const db = c.env.DB;
     // Only currencies turned on in Settings › Currencies (the Add sheet offers just those).
@@ -784,7 +794,7 @@ export const billingRoutes = new Hono<AppEnv>()
     await db.batch(statements);
     return c.json({ id }, 201);
   })
-  .patch("/bank-accounts/:id", BILLING_MANAGERS, async (c) => {
+  .patch("/bank-accounts/:id", BILLING_MANAGERS, requireRecentSignIn(), async (c) => {
     // Currency and profile are fixed once an account exists: drafts already point at it.
     const body = await parseJson(c, BankAccountBody.omit({ currency: true, businessId: true }).partial());
     const id = c.req.param("id");
@@ -823,7 +833,7 @@ export const billingRoutes = new Hono<AppEnv>()
     const { results } = await c.env.DB.prepare("SELECT id, name, url, enabled FROM payment_links WHERE archived_at IS NULL ORDER BY name").all<LinkRow>();
     return c.json({ paymentLinks: results.map(linkOut) });
   })
-  .post("/payment-links", BILLING_MANAGERS, async (c) => {
+  .post("/payment-links", BILLING_MANAGERS, requireRecentSignIn(), async (c) => {
     const body = await parseJson(c, PaymentLinkBody);
     const actor = c.get("user");
     const id = newId();
@@ -834,7 +844,7 @@ export const billingRoutes = new Hono<AppEnv>()
     ]);
     return c.json({ id }, 201);
   })
-  .patch("/payment-links/:id", BILLING_MANAGERS, async (c) => {
+  .patch("/payment-links/:id", BILLING_MANAGERS, requireRecentSignIn(), async (c) => {
     const body = await parseJson(c, PaymentLinkBody.partial());
     const id = c.req.param("id");
     const actor = c.get("user");
