@@ -36,6 +36,7 @@ export function isHostLabel(label: string): boolean;
 export function placementOrigin(placement: Placement): { origin: string; route: string | null };
 export function updateEnvFile(text: string, values: Record<string, string | undefined>): string;
 export function firstSignInEmail(input: { appName: string; origin: string; link: string; hours: number }): { subject: string; text: string };
+export function plainTextMime(input: { fromName: string; from: string; to: string; subject: string; text: string; date?: Date }): string;
 
 export const LOCAL_APP_ORIGIN: string;
 export function isPlaceholderAddress(address: string): boolean;

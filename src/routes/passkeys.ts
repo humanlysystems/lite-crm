@@ -15,7 +15,7 @@ import { requireRecentSignIn } from "../auth/recent-sign-in";
 import { requireUser } from "../auth/require-user";
 import { createSession, setSessionCookie } from "../auth/sessions";
 import { BotCheckedEmailBody, appHostnames, verifyTurnstile } from "../auth/turnstile";
-import { findActiveUserByEmail, findActiveUserById } from "../auth/users-repo";
+import { NO_USER_ID, findActiveUserByEmail, findActiveUserById } from "../auth/users-repo";
 import { type PasskeyChange, sendPasskeyChangeEmail } from "../email/passkey-change-email";
 import { base64url, hmacWithAuthSecret, requireAuthSecret } from "../lib/crypto";
 import { AppError } from "../lib/errors";
@@ -90,8 +90,9 @@ export const passkeySignInRoutes = new Hono<AppEnv>()
     // Checked for every email, not just the decoy branch: a 500 for unknown emails only would reveal accounts.
     requireAuthSecret(c.env.AUTH_SECRET);
     const user = await findActiveUserByEmail(c.env.DB, email);
-    const real = user ? await descriptors(c.env.DB, user.id) : [];
-    const allowCredentials = real.length > 0 ? real : [await fakeDescriptor(c.env.AUTH_SECRET, email)];
+    // The descriptor query and the decoy run for every email, so known and unknown ones take the same work.
+    const [real, fake] = await Promise.all([descriptors(c.env.DB, user?.id ?? NO_USER_ID), fakeDescriptor(c.env.AUTH_SECRET, email)]);
+    const allowCredentials = real.length > 0 ? real : [fake];
     const options = await generateAuthenticationOptions({ rpID: c.env.RP_ID, allowCredentials, userVerification: "preferred" });
     const challengeId = await storeChallenge(c.env.DB, options.challenge, user?.id ?? null, "authenticate");
     return c.json({ challengeId, options });

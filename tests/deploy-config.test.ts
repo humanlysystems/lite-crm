@@ -6,6 +6,7 @@ import {
   configVars,
   deploySettings,
   firstSignInEmail,
+  plainTextMime,
   generateConfig,
   isButtonBuild,
   isHostLabel,
@@ -274,5 +275,28 @@ describe("deploy to Cloudflare button", () => {
     const withAdmin = BASE.replace('"APP_NAME": "Lite CRM"', '"APP_NAME": "Lite CRM", "FIRST_ADMIN_EMAIL": ""');
     const config = JSON.parse(stripJsonComments(generateConfig(withAdmin, "production", DB_ID, deploySettings("production", settings))));
     expect(config.vars.FIRST_ADMIN_EMAIL).toBeUndefined();
+  });
+});
+
+describe("plainTextMime", () => {
+  it("carries the text intact as base64 under plain headers", () => {
+    const text = `Open this link to sign in:\n\nhttps://crm.acme.example/auth/link#token=${"a".repeat(43)}\n`;
+    const mime = plainTextMime({ fromName: "Lite CRM", from: "crm@acme.example", to: "sam@acme.example", subject: "Sign in to Lite CRM", text, date: new Date("2026-12-12T00:00:00Z") });
+    const [head, body] = mime.split("\r\n\r\n");
+    expect(head).toContain("From: Lite CRM <crm@acme.example>\r\nTo: <sam@acme.example>\r\nSubject: Sign in to Lite CRM");
+    expect(head).toContain("Content-Transfer-Encoding: base64");
+    expect(body!.split("\r\n").every((line: string) => line.length <= 76)).toBe(true);
+    expect(Buffer.from(body!.replace(/\r\n/g, ""), "base64").toString("utf8")).toBe(text);
+  });
+
+  it("adds a Message-ID on the sender's domain and refuses a line break in a header", () => {
+    const base = { fromName: "Lite CRM", from: "crm@acme.example", to: "sam@acme.example", subject: "Sign in", text: "x" };
+    expect(plainTextMime(base)).toMatch(/\r\nMessage-ID: <[0-9a-f-]{36}@acme\.example>\r\n/);
+    expect(() => plainTextMime({ ...base, subject: "Sign in\r\nBcc: x@acme.example" })).toThrow("line break");
+    expect(() => plainTextMime({ ...base, to: "sam@acme.example\nBcc: x@acme.example" })).toThrow("line break");
+  });
+
+  it("encodes a subject with characters outside ASCII", () => {
+    expect(plainTextMime({ fromName: "Lite CRM", from: "a@acme.example", to: "b@acme.example", subject: "Café", text: "x" })).toContain("Subject: =?UTF-8?B?Q2Fmw6k=?=");
   });
 });

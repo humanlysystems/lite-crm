@@ -486,6 +486,61 @@ describe("the route and the signer", () => {
     expect(html).toContain("ibm-plex-sans-latin-400-normal.woff2");
   });
 
+  it("a signer's link from an earlier round shows only that they signed, nothing of the new round", async () => {
+    const s = await sessionAs("sales");
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const t = await template(s, "## Terms\n\nOne signer.");
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    doc = await saveDraft(s, s.cookie, doc, { route: [{ role: "sign", step: 1, userId: null, email: "g@globex.example", name: "Gil Example" }] });
+    await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version });
+    await runJobs(s.env, s.jobs);
+    const link = linkIn(mailTo(s, "g@globex.example")[0]);
+    // Gil signed; then the document went out again in a new round, with a new signer and a new fingerprint.
+    const later = new Date(Date.now() + 1000).toISOString();
+    await s.env.DB.batch([
+      s.env.DB.prepare("UPDATE route_recipients SET status = 'signed' WHERE subject_id = ?").bind(doc.id),
+      s.env.DB.prepare("UPDATE documents SET sent_at = ?, original_sha256 = 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789' WHERE id = ?").bind(later, doc.id),
+      s.env.DB.prepare("INSERT INTO route_recipients (id, subject_type, subject_id, step, role, email, name, created_at) VALUES (?, 'document', ?, 1, 'sign', 'new.signer@globex.example', 'Nia New', ?)").bind(`rr-${crypto.randomUUID().slice(0, 8)}`, doc.id, later),
+    ]);
+    const html = await page(s.env, `/s/${link}`);
+    expect(html).toContain("You signed an earlier version of this document.");
+    expect(html).not.toContain("Nia New");
+    expect(html).not.toContain("abcdef01");
+    // Nothing on the old link acts: no code goes out, and nothing is signed or declined.
+    const mails = mailTo(s, "g@globex.example").length;
+    await form(s.env, `/s/${link}/code`, {});
+    await form(s.env, `/s/${link}/decline`, { reason: "No" });
+    expect(mailTo(s, "g@globex.example").length).toBe(mails);
+    const events = await s.env.DB.prepare("SELECT kind FROM doc_events WHERE document_id = ? AND kind IN ('code_sent', 'declined')").bind(doc.id).all();
+    expect(events.results).toEqual([]);
+  });
+
+  it("asking for a code twice at once mails one code", async () => {
+    const s = await sessionAs("sales");
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const t = await template(s, "One signer.");
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    doc = await saveDraft(s, s.cookie, doc, { route: [{ role: "sign", step: 1, userId: null, email: "h@globex.example", name: "Hal Example" }] });
+    await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version });
+    await runJobs(s.env, s.jobs);
+    const link = linkIn(mailTo(s, "h@globex.example")[0]);
+    const before = mailTo(s, "h@globex.example").length;
+    await Promise.all([form(s.env, `/s/${link}/code`, {}), form(s.env, `/s/${link}/code`, {})]);
+    expect(mailTo(s, "h@globex.example").length - before).toBe(1);
+  });
+
+  it("only someone who works deals changes the stage a document moves its deal to", async () => {
+    const s = await sessionAs("sales");
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const accounts = await person(s, "accounts");
+    const t = await template(s, "One signer.");
+    const doc = await newDoc(s, accounts.cookie, t.id, dealId);
+    const options = { remindEveryDays: 0, needsSeal: false, onComplete: { stageId: "stage-negotiation", createTask: false, offerInvoice: false } };
+    const save = (cookie: string) => json<Err>(s.env, cookie, "PUT", `/api/documents/${doc.id}`, { version: doc.version, title: "SOW", body: doc.body, route: doc.route, options });
+    expect((await save(accounts.cookie)).body.error.code).toBe("forbidden");
+    expect((await save(s.cookie)).status).toBe(200);
+  });
+
   it("codes expire, allow five tries, and only work on their own link", async () => {
     const s = await sessionAs("sales");
     htmlDependentBrowser(s);
@@ -555,6 +610,8 @@ describe("the route and the signer", () => {
 
     // The sender sends it again (Remind): the same link works once more.
     expect((await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/remind`)).status).toBe(200);
+    // Another reminder within the hour would email every open signer again; it waits.
+    expect((await json<Err>(s.env, s.cookie, "POST", `/api/documents/${doc.id}/remind`)).body.error.code).toBe("reminded_recently");
     expect((await form(s.env, `/s/${link}/code`, {})).location).toBe(`/s/${link}?m=sent`);
     const fresh = codeIn(mailTo(s, "c@globex.example").at(-1));
     expect((await form(s.env, `/s/${link}/verify`, { code: fresh })).location).toBe(`/s/${link}`);
@@ -667,6 +724,23 @@ describe("the route and the signer", () => {
 });
 
 describe("after completion, reminders and expiry", () => {
+  it("completion leaves the stage of a deal archived while the document was out", async () => {
+    const s = await sessionAs("sales");
+    htmlDependentBrowser(s);
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const t = await template(s, "SOW.", { options: { remindEveryDays: 0, needsSeal: false, onComplete: { stageId: "stage-negotiation", createTask: false, offerInvoice: false } } });
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    doc = await saveDraft(s, s.cookie, doc, { route: [{ role: "sign", step: 1, userId: null, email: "ivy@globex.example", name: "Ivy" }] });
+    await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version });
+    await runJobs(s.env, s.jobs);
+    const before = await s.env.DB.prepare("SELECT stage_id FROM deals WHERE id = ?").bind(dealId).first<{ stage_id: string }>();
+    await s.env.DB.prepare("UPDATE deals SET archived_at = ? WHERE id = ?").bind(new Date().toISOString(), dealId).run();
+    await signAs(s, linkIn(mailTo(s, "ivy@globex.example")[0]), "ivy@globex.example", "Ivy Example");
+    await runJobs(s.env, s.jobs);
+    const after = await s.env.DB.prepare("SELECT stage_id FROM deals WHERE id = ?").bind(dealId).first<{ stage_id: string }>();
+    expect(after!.stage_id).toBe(before!.stage_id);
+  });
+
   it("can move the deal, create a task and allow an invoice before the deal is won", async () => {
     const s = await sessionAs("sales");
     htmlDependentBrowser(s);

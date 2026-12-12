@@ -1,5 +1,5 @@
 import { hmacWithAuthSecret, requireAuthSecret } from "../lib/crypto";
-import { findActiveUserByEmail, userHasPasskey } from "./users-repo";
+import { NO_USER_ID, findActiveUserByEmail, userHasPasskey } from "./users-repo";
 
 /**
  * Whether the email-first screen shows "Sign in with passkey".
@@ -11,7 +11,8 @@ export async function passkeyHint(db: D1Database, authSecret: string, email: str
   // reveal which addresses have accounts.
   requireAuthSecret(authSecret);
   const user = await findActiveUserByEmail(db, email);
-  if (user) return userHasPasskey(db, user.id);
-  const mac = await hmacWithAuthSecret(authSecret, `passkey-hint:${email.trim().toLowerCase()}`);
-  return parseInt(mac.slice(0, 2), 16) < 128;
+  // Both branches run the passkey query and the HMAC, so the reply takes the same work for known and unknown
+  // emails and its timing doesn't tell them apart. NO_USER_ID matches no passkey.
+  const [hasPasskey, mac] = await Promise.all([userHasPasskey(db, user?.id ?? NO_USER_ID), hmacWithAuthSecret(authSecret, `passkey-hint:${email.trim().toLowerCase()}`)]);
+  return user ? hasPasskey : parseInt(mac.slice(0, 2), 16) < 128;
 }

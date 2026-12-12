@@ -5,7 +5,7 @@ import { dataUrl } from "../invoices/images";
 import { sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
-import { DAY, nowIso } from "../lib/time";
+import { DAY, HOUR, nowIso } from "../lib/time";
 import { embeddedFontCss, htmlToPdf } from "../pdf/browser";
 import { compactSteps, openRows, routeState } from "../routing/engine";
 import { COMPANY_NAME_KEY, getSetting } from "../settings-repo";
@@ -599,7 +599,7 @@ async function runOnComplete(env: Env, doc: DocumentRow): Promise<void> {
       const before = await env.DB.prepare("SELECT stage_id FROM deals WHERE id = ?").bind(doc.subject_id).first<{ stage_id: string }>();
       const moved = await env.DB.prepare(
         `UPDATE deals SET stage_id = ?, stage_entered_at = ?, version = version + 1, updated_at = ?
-          WHERE id = ? AND outcome = 'open' AND stage_id != ? AND EXISTS (SELECT 1 FROM stages WHERE id = ? AND archived_at IS NULL)`,
+          WHERE id = ? AND outcome = 'open' AND archived_at IS NULL AND stage_id != ? AND EXISTS (SELECT 1 FROM stages WHERE id = ? AND archived_at IS NULL)`,
       )
         .bind(onComplete.stageId, at, at, doc.subject_id, onComplete.stageId, onComplete.stageId)
         .run();
@@ -679,6 +679,16 @@ export async function reopenDeclinedDocument(env: Env, documentId: string, actor
   return loadDocument(env.DB, documentId);
 }
 
+/** How soon after a reminder (sent by hand or on schedule) a person may send another: each one emails every open signer. */
+export const MANUAL_REMIND_GAP = HOUR;
+
+/** Claims a manual reminder in one write, so parallel clicks can't each pass a read of last_reminded_at. */
+async function claimManualReminder(db: D1Database, doc: DocumentRow, at: string): Promise<void> {
+  const cutoff = new Date(Date.parse(at) - MANUAL_REMIND_GAP).toISOString();
+  const claim = await db.prepare("UPDATE documents SET last_reminded_at = ? WHERE id = ? AND (last_reminded_at IS NULL OR last_reminded_at <= ?)").bind(at, doc.id, cutoff).run();
+  if (claim.meta.changes !== 1) throw new AppError(429, "reminded_recently", "A reminder went out in the last hour. Send another after that.");
+}
+
 /** Emails everyone whose step is open again. Signers get the same link as before. */
 export async function remindDocument(env: Env, doc: DocumentRow, actorId: string | null): Promise<number> {
   if (doc.status !== "sent" && doc.status !== "partially_signed") throw new AppError(409, "not_live", "Only a document out for signing can be reminded.");
@@ -687,11 +697,18 @@ export async function remindDocument(env: Env, doc: DocumentRow, actorId: string
     await queue(env, { type: "document.sent", documentId: doc.id });
     return 0;
   }
-  const open = openRows(await loadDocRoute(env.DB, doc.id));
   const at = nowIso();
-  // Unlock before the email goes out, so the signer can ask for a code as soon as it arrives.
-  if (actorId !== null) await unlockSignerCodes(env.DB, open);
-  for (const row of open) await tell(env, doc, row, true);
+  const open = openRows(await loadDocRoute(env.DB, doc.id));
+  if (actorId !== null) await claimManualReminder(env.DB, doc, at);
+  try {
+    // Unlock before the email goes out, so the signer can ask for a code as soon as it arrives.
+    if (actorId !== null) await unlockSignerCodes(env.DB, open);
+    for (const row of open) await tell(env, doc, row, true);
+  } catch (error) {
+    // Nothing went out, so give the claim back: the sender can try again at once rather than in an hour.
+    if (actorId !== null) await env.DB.prepare("UPDATE documents SET last_reminded_at = ? WHERE id = ? AND last_reminded_at = ?").bind(doc.last_reminded_at, doc.id, at).run();
+    throw error;
+  }
   await env.DB.batch([
     env.DB.prepare("UPDATE documents SET last_reminded_at = ? WHERE id = ?").bind(at, doc.id),
     docEventStatement(env.DB, { documentId: doc.id, kind: "reminded", detail: { by: actorId ?? "schedule", recipients: open.length }, at }),

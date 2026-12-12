@@ -535,11 +535,13 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const invoice = await visibleInvoice(c);
     if (invoice.status !== "draft") throw new AppError(409, "not_draft", "Only drafts can be deleted. Issue a credit note instead.");
     const actor = c.get("user");
-    await c.env.DB.batch([
-      c.env.DB.prepare("DELETE FROM invoice_lines WHERE invoice_id = ?").bind(invoice.id),
+    // Each statement holds only while it is still a draft: one sent (or submitted) since the read above keeps its lines.
+    const [, deleted] = await c.env.DB.batch([
+      c.env.DB.prepare("DELETE FROM invoice_lines WHERE invoice_id = ? AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'draft')").bind(invoice.id, invoice.id),
       c.env.DB.prepare("DELETE FROM invoices WHERE id = ? AND status = 'draft'").bind(invoice.id),
-      auditStatement(c.env.DB, { actorId: actor.id, action: "invoice.draft_deleted", objectType: "invoice", objectId: invoice.id }),
+      auditStatementAfterChange(c.env.DB, { actorId: actor.id, action: "invoice.draft_deleted", objectType: "invoice", objectId: invoice.id }),
     ]);
+    if (deleted!.meta.changes !== 1) throw new AppError(409, "not_draft", "Only drafts can be deleted. Issue a credit note instead.");
     return c.json({ ok: true });
   })
 

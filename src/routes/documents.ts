@@ -1,4 +1,4 @@
-import { hasAnyRole } from "../auth/roles";
+import { hasAnyRole, worksDeals } from "../auth/roles";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -104,6 +104,17 @@ async function visibleDocument(c: Context<AppEnv>): Promise<{ doc: DocumentRow; 
 function keepSealUnlessTemplateEditor<T extends { needsSeal: boolean }>(actor: { roles: readonly Role[] }, requested: T, doc: DocumentRow): T {
   if (hasAnyRole(actor, "admin", "manager")) return requested;
   return { ...requested, needsSeal: parseOptions(doc.options).needsSeal };
+}
+
+/**
+ * "Move the deal to" on completion moves a deal as POST /api/deals/:id/stage would, which only people who work deals
+ * may do (requireWriter). Anyone else keeps the stage the copy has, from its template or a deal worker's edit.
+ */
+function assertStageMoveAllowed(actor: { roles: readonly Role[] }, requestedStageId: string | null | undefined, doc: DocumentRow): void {
+  const current = parseOptions(doc.options).onComplete.stageId ?? null;
+  if ((requestedStageId ?? null) !== current && !worksDeals(actor.roles)) {
+    throw new AppError(403, "forbidden", "Only people who work deals can change the stage a document moves its deal to.");
+  }
 }
 
 /** A stage picked for "Move the deal to" must be a live stage; completion checks again before moving. */
@@ -427,6 +438,7 @@ export const documentRoutes = new Hono<AppEnv>()
     if (doc.status !== "draft") throw new AppError(409, "not_draft", "Only a draft can be edited.");
     await assertLiveStage(c.env.DB, body.options?.onComplete.stageId);
     const actor = c.get("user");
+    if (body.options) assertStageMoveAllowed(actor, body.options.onComplete.stageId, doc);
     const options = body.options ? JSON.stringify(keepSealUnlessTemplateEditor(actor, body.options, doc)) : doc.options;
     const update = await c.env.DB.prepare(
       "UPDATE documents SET title = ?, body_markdown = ?, route_draft = ?, options = ?, version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'draft' AND version = ?",

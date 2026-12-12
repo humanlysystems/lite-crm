@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/app";
 import { hmacSha256Hex, sha256Hex } from "../src/lib/crypto";
 import { SendCommittedError, deliverCommittedSend } from "../src/invoices/send";
-import { verifyStripeSignature } from "../src/invoices/stripe";
+import { stripeAmount, verifyStripeSignature } from "../src/invoices/stripe";
 import { FAKE_PDF, ORIGIN, json, sessionAs } from "./helpers";
 import { type Err, type Invoice, draftBody, newInvoice, runJobs, wonDeal } from "./invoice-fixtures";
 
@@ -562,5 +562,15 @@ describe("Stripe", () => {
   it("is off without the secrets", async () => {
     const { env } = await sessionAs("admin");
     expect((await app.request("/hooks/stripe", { method: "POST", body: "{}" }, env)).status).toBe(404);
+  });
+});
+
+describe("Stripe amounts", () => {
+  it("sends ISK and UGX as two-decimal amounts and every other currency as stored", () => {
+    expect(stripeAmount(5, "ISK")).toBe(500);
+    expect(stripeAmount(5, "UGX")).toBe(500);
+    expect(stripeAmount(5, "JPY")).toBe(5);
+    expect(stripeAmount(1000, "USD")).toBe(1000);
+    expect(stripeAmount(1000, "KWD")).toBe(1000);
   });
 });

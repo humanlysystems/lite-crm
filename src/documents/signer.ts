@@ -36,6 +36,11 @@ export interface SignerContext {
   row: DocRouteRow;
   /** Why this link can't be used right now, for the page to say; null when the signer may go ahead. */
   blocked: string | null;
+  /**
+   * The row is from an earlier round: the document was sent again since. Its link still says what this person did
+   * (signed or declined) but shows nothing of the new round, whose signers and fingerprint were never sent to them.
+   */
+  earlierRound: boolean;
 }
 
 export interface RequestFacts {
@@ -57,8 +62,14 @@ export async function signerForToken(env: Env, token: string, now = new Date()):
   // One of our people signing (a countersignature): their link stops working once they're deactivated or deleted.
   if (row.user_id && !(await env.DB.prepare("SELECT 1 AS yes FROM users WHERE id = ? AND active = 1").bind(row.user_id).first())) return null;
   const doc = await loadDocument(env.DB, row.subject_id);
-  return { doc, row, blocked: await blockedReason(env.DB, doc, row, now) };
+  if (row.created_at < (doc.sent_at ?? "")) {
+    return { doc, row, blocked: row.status === "signed" ? EARLIER_ROUND_SIGNED : "This document is no longer out for signing.", earlierRound: true };
+  }
+  return { doc, row, blocked: await blockedReason(env.DB, doc, row, now), earlierRound: false };
 }
+
+/** Shown on an earlier round's link (see SignerContext.earlierRound); a declined row shows its Declined page instead. */
+export const EARLIER_ROUND_SIGNED = "You signed an earlier version of this document. The sender has sent it again since, so this link no longer shows where it stands.";
 
 async function blockedReason(db: D1Database, doc: DocumentRow, row: DocRouteRow, now: Date): Promise<string | null> {
   if (row.status === "signed") return "You've signed this document. Everyone gets the signed PDF by email once all have signed.";
@@ -93,6 +104,8 @@ export async function codeDueOnOpen(env: Env, ctx: SignerContext, now = new Date
   return now.getTime() - Date.parse(existing.created_at) >= CODE_RESEND_GAP;
 }
 
+const codeRecentlySent = () => new AppError(429, "code_recently_sent", "We sent a code less than a minute ago. Check your inbox, or ask again in a minute.");
+
 /**
  * Emails a fresh code and records `code_sent`. Not `viewed`: the code page asks for its first code by itself,
  * and link scanners that run scripts trigger that too, so a code request proves nothing about a person. The
@@ -103,18 +116,22 @@ export async function requestCode(env: Env, ctx: SignerContext, facts: RequestFa
   await assertNotLockedOut(env.DB, ctx.row.id);
   const existing = await env.DB.prepare("SELECT created_at FROM signer_codes WHERE recipient_id = ?").bind(ctx.row.id).first<{ created_at: string }>();
   if (existing && now.getTime() - Date.parse(existing.created_at) < CODE_RESEND_GAP) {
-    throw new AppError(429, "code_recently_sent", "We sent a code less than a minute ago. Check your inbox, or ask again in a minute.");
+    throw codeRecentlySent();
   }
   const code = String(crypto.getRandomValues(new Uint32Array(1))[0]! % 1_000_000).padStart(6, "0");
   const at = now.toISOString();
   const event = { documentId: ctx.doc.id, recipientId: ctx.row.id, email: ctx.row.email, ip: facts.ip, userAgent: facts.userAgent, documentSha256: ctx.doc.original_sha256, at };
-  await env.DB.batch([
+  // The gap is checked again in the write: parallel requests all pass the read above, and only one may replace the code.
+  const resendAfter = new Date(now.getTime() - CODE_RESEND_GAP).toISOString();
+  const [upsert] = await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO signer_codes (recipient_id, code_hash, expires_at, attempts, session_hash, session_expires_at, created_at) VALUES (?, ?, ?, 0, NULL, NULL, ?)
-       ON CONFLICT (recipient_id) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0, created_at = excluded.created_at`,
-    ).bind(ctx.row.id, await codeHash(ctx.row.id, code), new Date(now.getTime() + CODE_LIFETIME).toISOString(), at),
-    docEventStatement(env.DB, { ...event, kind: "code_sent" }),
+       ON CONFLICT (recipient_id) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0, created_at = excluded.created_at
+       WHERE signer_codes.created_at <= ?`,
+    ).bind(ctx.row.id, await codeHash(ctx.row.id, code), new Date(now.getTime() + CODE_LIFETIME).toISOString(), at, resendAfter),
+    docEventStatement(env.DB, { ...event, kind: "code_sent" }, { afterChange: true }),
   ]);
+  if (upsert!.meta.changes !== 1) throw codeRecentlySent();
   await emailSignerCode(env, ctx.row.email, code, ctx.doc.title);
 }
 
