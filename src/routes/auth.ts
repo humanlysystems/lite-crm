@@ -71,11 +71,12 @@ export const authRoutes = new Hono<AppEnv>()
     return c.json({ sent: true }, 202);
   })
 
-  // The landing page's account line (web/src/screens/LinkLanding.tsx). Same limiter as redeem: a token is 256 random
-  // bits, and this answers only for a live one.
+  // The landing page's account line (web/src/screens/LinkLanding.tsx). A token is 256 random bits, and this answers
+  // only for a live one. Its own key, not redeem's: every link sign-in calls both, and sharing one key halved how many
+  // people behind one address could sign in per minute.
   .post("/link-account", async (c) => {
     const { token } = await parseJson(c, TokenBody);
-    await enforceLimit(c.env.AUTH_LIMITER, `redeem:ip:${clientIp(c)}`);
+    await enforceLimit(c.env.AUTH_LIMITER, `link-account:ip:${clientIp(c)}`);
     const email = await loginTokenEmail(c.env.DB, token);
     if (!email) throw new AppError(400, "link_invalid", "This sign-in link has expired or was already used. Request a new one.");
     return c.json({ email });

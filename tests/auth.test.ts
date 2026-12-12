@@ -223,6 +223,19 @@ describe("rate limiting", () => {
     expect(statuses.slice(0, 10).every((s) => s === 202)).toBe(true);
     expect(statuses[10]).toBe(429);
   });
+
+  it("naming the account on the link page doesn't use up the sign-in attempts from that IP", async () => {
+    const { env: fakeEnv } = testEnv();
+    const realEnv = { ...fakeEnv, AUTH_LIMITER: env.AUTH_LIMITER };
+    const headers = { "cf-connecting-ip": "203.0.113.10" };
+    const token = "x".repeat(43);
+    for (let i = 0; i < 10; i++) {
+      expect((await call(realEnv, "POST", "/api/auth/link-account", { body: { token }, headers })).status).toBe(400);
+    }
+    // An unknown link: 400 while attempts remain, 429 once they are used up.
+    expect((await call(realEnv, "POST", "/api/auth/redeem", { body: { token }, headers })).status).toBe(400);
+    expect((await call(realEnv, "POST", "/api/auth/link-account", { body: { token }, headers })).status).toBe(429);
+  });
 });
 
 describe("bot check on sign-in endpoints", () => {
