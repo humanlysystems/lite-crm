@@ -32,7 +32,7 @@ import { newDealCurrency } from "../crm/currencies";
 import { addMemberStatements, ownerChangeTeamStatements, removeMemberStatements } from "../crm/teams";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
-import { assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleFilter, visibleSqlWithParam } from "../crm/visibility";
+import { assertLinkable, assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleFilter, visibleSqlWithParam } from "../crm/visibility";
 import { type ColumnValues, type Guard, changeDetail, changedFields, ifWritten, versionedUpdate } from "../crm/versioned-write";
 import { dealEventData, emitSafely } from "../events";
 import { AppError } from "../lib/errors";
@@ -426,8 +426,8 @@ export const dealRoutes = new Hono<AppEnv>()
       assertEnabledCurrency(db, currency),
       assertLiveRecord(db, "companies", body.companyId),
       assertLiveRecord(db, "contacts", body.primaryContactId),
-      assertVisible(c, "companies", body.companyId),
-      assertVisible(c, "contacts", body.primaryContactId),
+      assertLinkable(c, "companies", body.companyId),
+      assertLinkable(c, "contacts", body.primaryContactId),
     ]);
     const id = newId();
     await db.batch(
@@ -485,14 +485,18 @@ export const dealRoutes = new Hono<AppEnv>()
     // skipping the check for a matching id would let a rep test guesses of which hidden record is linked.
     const related = await relatedScope(c);
     const keepsShownLink = (id: string | null, currentId: string | null, currentOwner: string | null) => id !== null && id === currentId && canSee(related, currentOwner);
+    // The link already on the deal needs only to be visible (a team member sees it through this deal); a new link
+    // must come from the reader's own book (assertLinkable).
+    const assertKeepableOrLinkable = (table: "companies" | "contacts", id: string | null, currentId: string | null) =>
+      id === currentId ? assertVisible(c, table, id) : assertLinkable(c, table, id);
     if (body.companyId !== undefined && !keepsShownLink(body.companyId, current.company_id, current.company_owner_id)) {
       await assertLiveRecord(db, "companies", body.companyId);
-      await assertVisible(c, "companies", body.companyId);
+      await assertKeepableOrLinkable("companies", body.companyId, current.company_id);
       next.company_id = body.companyId;
     }
     if (body.primaryContactId !== undefined && !keepsShownLink(body.primaryContactId, current.primary_contact_id, current.primary_owner_id)) {
       await assertLiveRecord(db, "contacts", body.primaryContactId);
-      await assertVisible(c, "contacts", body.primaryContactId);
+      await assertKeepableOrLinkable("contacts", body.primaryContactId, current.primary_contact_id);
       next.primary_contact_id = body.primaryContactId;
     }
     if (body.ownerId !== undefined) {
@@ -655,10 +659,13 @@ export const dealRoutes = new Hono<AppEnv>()
 
   .put("/:id/contacts/:contactId", requireWriter, async (c) => {
     const { role } = await parseJson(c, DealContactBody);
-    await assertVisible(c, "contacts", c.req.param("contactId"));
     const db = c.env.DB;
     const id = c.req.param("id");
     const contactId = c.req.param("contactId");
+    // Changing the role of someone already on this deal links nothing new; adding someone must be linkable.
+    const onDeal = await db.prepare("SELECT 1 AS yes FROM deal_contacts WHERE deal_id = ? AND contact_id = ?").bind(id, contactId).first();
+    if (onDeal) await assertVisible(c, "contacts", contactId);
+    else await assertLinkable(c, "contacts", contactId);
     const deal = await loadDeal(db, id);
     if (deal.archived_at) throw new AppError(409, "archived", "Restore this deal before changing it.");
     await assertLiveRecord(db, "contacts", contactId);

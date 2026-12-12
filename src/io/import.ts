@@ -6,8 +6,10 @@ import { newDealStatements } from "../crm/deals";
 import { isCurrencyCode } from "../crm/money";
 import { isAllowedLinkedInUrl } from "../crm/linkedin-url";
 import { InvalidDomainError, normaliseDomain, normaliseEmail } from "../crm/normalise";
+import { OWN_RECORDS_KEY, linkableColumn, visibleFilter } from "../crm/visibility";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
+import { getSetting } from "../settings-repo";
 import type { SessionUser } from "../types";
 import { parseCsv } from "./csv";
 import { IMPORT_FIELDS, type ImportKind, autoMapping, detectPreset, parseAmount, parseDate } from "./import-fields";
@@ -48,7 +50,10 @@ interface Lookup {
   usersByKey: Map<string, string>;
   companyByName: Map<string, string>;
   companyDomains: Set<string>;
+  /** Every live contact by email: an email belongs to one contact, so a match is a duplicate whoever owns it. */
   contactByEmail: Map<string, string>;
+  /** The contacts a deal row may name as its contact (canLinkRecord): all of them unless the importer is limited. */
+  linkableContactByEmail: Map<string, string>;
   openLeadEmails: Set<string>;
   dealKeys: Set<string>;
   stagesByName: Map<string, string>;
@@ -60,13 +65,26 @@ interface Lookup {
 
 const lower = (s: string) => s.trim().toLowerCase();
 
+/**
+ * A rep limited to own records sees only their part of the CRM, and the lookups follow: rows link to companies and
+ * contacts of their own book only, and an open lead or a deal they can't see doesn't make a row a duplicate (nothing
+ * stops two of those). A company domain or a contact email is unique across the CRM, so those are checked against
+ * everything, as the forms do.
+ */
 async function loadLookup(db: D1Database, importer: SessionUser): Promise<Lookup> {
+  const scope = isLimitedSalesperson(importer) && (await getSetting(db, OWN_RECORDS_KEY)) === "1" ? importer.id : null;
+  const companyLinkable = linkableColumn(scope, "companies", "c");
+  const contactLinkable = linkableColumn(scope, "contacts", "c");
+  const leadVisible = visibleFilter(scope, "leads", "l");
+  const dealVisible = visibleFilter(scope, "deals", "d");
   const [users, companies, contacts, leads, deals, stages] = await db.batch([
     db.prepare("SELECT id, email, name FROM users WHERE active = 1"),
-    db.prepare("SELECT id, name, domain FROM companies WHERE archived_at IS NULL"),
-    db.prepare("SELECT id, email FROM contacts WHERE email IS NOT NULL AND archived_at IS NULL"),
-    db.prepare("SELECT email FROM leads WHERE email IS NOT NULL AND archived_at IS NULL AND status NOT IN ('converted', 'disqualified')"),
-    db.prepare("SELECT name, company_id FROM deals WHERE archived_at IS NULL"),
+    db.prepare(`SELECT c.id, c.name, c.domain, ${companyLinkable.sql} AS linkable FROM companies c WHERE c.archived_at IS NULL`).bind(...companyLinkable.binds),
+    db.prepare(`SELECT c.id, c.email, ${contactLinkable.sql} AS linkable FROM contacts c WHERE c.email IS NOT NULL AND c.archived_at IS NULL`).bind(...contactLinkable.binds),
+    db
+      .prepare(`SELECT l.email FROM leads l WHERE l.email IS NOT NULL AND l.archived_at IS NULL AND l.status NOT IN ('converted', 'disqualified')${leadVisible.sql}`)
+      .bind(...leadVisible.binds),
+    db.prepare(`SELECT d.name, d.company_id FROM deals d WHERE d.archived_at IS NULL${dealVisible.sql}`).bind(...dealVisible.binds),
     db.prepare("SELECT id, name FROM stages WHERE archived_at IS NULL ORDER BY position"),
   ]);
   const usersByKey = new Map<string, string>();
@@ -74,14 +92,16 @@ async function loadLookup(db: D1Database, importer: SessionUser): Promise<Lookup
     usersByKey.set(lower(u.email), u.id);
     if (u.name) usersByKey.set(lower(u.name), u.id);
   }
-  const companyRows = companies!.results as { id: string; name: string; domain: string | null }[];
+  const companyRows = companies!.results as { id: string; name: string; domain: string | null; linkable: number }[];
+  const contactRows = contacts!.results as { id: string; email: string; linkable: number }[];
   const stageRows = stages!.results as { id: string; name: string }[];
   return {
     importer,
     usersByKey,
-    companyByName: new Map(companyRows.map((c) => [lower(c.name), c.id])),
+    companyByName: new Map(companyRows.filter((c) => c.linkable === 1).map((c) => [lower(c.name), c.id])),
     companyDomains: new Set(companyRows.map((c) => c.domain).filter((d): d is string => !!d)),
-    contactByEmail: new Map((contacts!.results as { id: string; email: string }[]).map((c) => [c.email, c.id])),
+    contactByEmail: new Map(contactRows.map((c) => [c.email, c.id])),
+    linkableContactByEmail: new Map(contactRows.filter((c) => c.linkable === 1).map((c) => [c.email, c.id])),
     openLeadEmails: new Set((leads!.results as { email: string }[]).map((l) => l.email)),
     dealKeys: new Set((deals!.results as { name: string; company_id: string | null }[]).map((d) => `${lower(d.name)}|${d.company_id ?? ""}`)),
     stagesByName: new Map(stageRows.map((s) => [lower(s.name), s.id])),
@@ -164,7 +184,10 @@ function planContact(v: Values, line: number, lookup: Lookup): PlannedRow {
   const company = newCompanyStatement(v.company ?? "", lookup, ownerId);
   const companyId = companyIdFor(v.company ?? "", lookup);
   const id = newId();
-  if (email) lookup.contactByEmail.set(email, id);
+  if (email) {
+    lookup.contactByEmail.set(email, id);
+    lookup.linkableContactByEmail.set(email, id);
+  }
   return {
     line,
     outcome: "create",
@@ -189,7 +212,7 @@ function planLead(v: Values, line: number, lookup: Lookup, fileName: string): Pl
   if (email && lookup.openLeadEmails.has(email)) return { line, outcome: "skip", message: `${email} already has an open lead.` };
   if (email) lookup.openLeadEmails.add(email);
   const ownerId = ownerFor(v.owner ?? "", lookup);
-  const matched = email ? (lookup.contactByEmail.get(email) ?? null) : null;
+  const matched = email ? (lookup.linkableContactByEmail.get(email) ?? null) : null;
   const id = newId();
   return {
     line,
@@ -228,7 +251,7 @@ function planDeal(v: Values, line: number, lookup: Lookup): PlannedRow {
     id: newId(),
     name: name.slice(0, 200),
     companyId,
-    primaryContactId: contactEmail ? (lookup.contactByEmail.get(contactEmail) ?? null) : null,
+    primaryContactId: contactEmail ? (lookup.linkableContactByEmail.get(contactEmail) ?? null) : null,
     ownerId,
     stageId,
     amount,

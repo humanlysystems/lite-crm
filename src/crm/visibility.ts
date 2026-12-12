@@ -88,6 +88,42 @@ export async function canSeeRecord(db: D1Database, scope: string | null, table: 
   return !row || row.visible === 1;
 }
 
+/**
+ * What a limited rep may link to their own records (a deal's company and contacts, a converted lead's targets, an
+ * imported row's company): their own book only, meaning records they own or that sit on a deal they own. Visibility
+ * through someone else's deal team is left out: it ends when they leave that team, but a link from a deal of their
+ * own would keep the record visible after that.
+ */
+const LINKABLE_SQL: Record<"companies" | "contacts", (alias: string) => string> = {
+  companies: (a) => `(${a}.owner_id = ? OR EXISTS (SELECT 1 FROM deals ld WHERE ld.company_id = ${a}.id AND ld.owner_id = ?))`,
+  contacts: (a) =>
+    `(${a}.owner_id = ? OR EXISTS (SELECT 1 FROM deal_contacts lc JOIN deals ld ON ld.id = lc.deal_id WHERE lc.contact_id = ${a}.id AND ld.owner_id = ?)` +
+    ` OR EXISTS (SELECT 1 FROM deals ld WHERE ld.primary_contact_id = ${a}.id AND ld.owner_id = ?))`,
+};
+const LINKABLE_BIND_COUNT = { companies: 2, contacts: 3 } as const;
+
+/** A SELECT expression that is 1 when `scope` may link the row (always 1 with no scope), plus its binds. */
+export function linkableColumn(scope: string | null, table: "companies" | "contacts", alias: string): { sql: string; binds: string[] } {
+  if (!scope) return { sql: "1", binds: [] };
+  return { sql: `COALESCE(${LINKABLE_SQL[table](alias)}, 0)`, binds: Array<string>(LINKABLE_BIND_COUNT[table]).fill(scope) };
+}
+
+/** Whether `scope` may link the row with this id. A missing row answers true: the caller checks that it's live. */
+export async function canLinkRecord(db: D1Database, scope: string | null, table: "companies" | "contacts", id: string): Promise<boolean> {
+  if (!scope) return true;
+  const row = await db
+    .prepare(`SELECT ${LINKABLE_SQL[table]("x")} AS linkable FROM ${table} x WHERE x.id = ?`)
+    .bind(...Array<string>(LINKABLE_BIND_COUNT[table]).fill(scope), id)
+    .first<{ linkable: number | null }>();
+  return !row || row.linkable === 1;
+}
+
+/** For a company or contact a request links to one of the person's records: 404 when they may not (see LINKABLE_SQL). */
+export async function assertLinkable(c: Context<AppEnv>, table: "companies" | "contacts", id: string | null | undefined): Promise<void> {
+  if (!id) return;
+  if (!(await canLinkRecord(c.env.DB, await ownerScope(c), table, id))) throw notFound();
+}
+
 /** True when the scope allows a record with this owner. */
 export const canSee = (scope: string | null, ownerId: string | null) => scope === null || ownerId === scope;
 

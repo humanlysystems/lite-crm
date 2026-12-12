@@ -94,9 +94,10 @@ export const activityRoutes = new Hono<AppEnv>()
   .post("/", async (c) => {
     const body = await parseJson(c, CreateBody, ACTIVITY_JSON_BYTES);
     const actor = c.get("user");
-    await assertWritableTarget(c.env.DB, body);
+    // Visibility first: a record outside the person's scope answers 404 before its archived or converted state can show.
     const [targetType, targetId] = targetOf(body);
     await assertVisible(c, TABLE_OF[targetType], targetId);
+    await assertWritableTarget(c.env.DB, body);
     const id = newId();
     const now = nowIso();
     const [objectType, objectId] = targetOf(body);

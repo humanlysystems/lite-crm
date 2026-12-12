@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { requireUser } from "../auth/require-user";
 import { PAGE_SIZE, firstPageTotal, parseQuery } from "../crm/common";
-import { ownerScope } from "../crm/visibility";
+import { ownerScope, visibleColumn } from "../crm/visibility";
 import { nowIso } from "../lib/time";
 import type { AppEnv } from "../types";
 
@@ -63,6 +63,11 @@ export const taskRoutes = new Hono<AppEnv>()
     const user = c.get("user");
     const scope = await ownerScope(c);
     const owner = params.owner === "me" ? user.id : scope;
+    // A task can outlive its owner's access to its record (the record moved to another rep, or they left its
+    // team): the task stays on their list, but the record's name is shown only while they may still open it.
+    const shown = [visibleColumn(scope, "deals", "d"), visibleColumn(scope, "leads", "l"), visibleColumn(scope, "contacts", "p"), visibleColumn(scope, "companies", "co")];
+    const recordShown = `CASE WHEN t.deal_id IS NOT NULL THEN ${shown[0]!.sql} WHEN t.lead_id IS NOT NULL THEN ${shown[1]!.sql}
+                              WHEN t.contact_id IS NOT NULL THEN ${shown[2]!.sql} ELSE ${shown[3]!.sql} END`;
     const binds: unknown[] = [];
     if (params.view === "overdue") binds.push(nowIso());
     if (owner) binds.push(owner);
@@ -72,7 +77,8 @@ export const taskRoutes = new Hono<AppEnv>()
       c.env.DB.prepare(
         `SELECT t.id, t.subject, t.body, t.due_at, t.done_at, t.owner_id, o.name AS owner_name,
                 t.lead_id, t.contact_id, t.company_id, t.deal_id,
-                COALESCE(d.name, NULLIF(l.name, ''), l.email, TRIM(p.first_name || ' ' || p.last_name), co.name) AS record_name
+                CASE WHEN ${recordShown} = 1
+                     THEN COALESCE(d.name, NULLIF(l.name, ''), l.email, TRIM(p.first_name || ' ' || p.last_name), co.name) END AS record_name
            FROM activities t
            LEFT JOIN users o ON o.id = t.owner_id
            LEFT JOIN deals d ON d.id = t.deal_id
@@ -82,7 +88,7 @@ export const taskRoutes = new Hono<AppEnv>()
           WHERE ${where}
           ORDER BY ${order} LIMIT ${PAGE_SIZE + 1} OFFSET ${params.offset}`,
       )
-        .bind(...binds)
+        .bind(...shown.flatMap((column) => column.binds), ...binds)
         .all<TaskRow>(),
       firstPageTotal(c.env.DB, params.offset === 0, "activities t", where, binds),
     ]);
