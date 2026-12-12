@@ -8,7 +8,7 @@ import { DateOnly, MinorAmount, assertEnabledCurrency, assertLiveRecord, newDeal
 import { type LeadRow, leadJson } from "./leads";
 import { InvalidDomainError, emailDomain, isFreeMailDomain, normaliseDomain } from "./normalise";
 import { type Guard, guardedAuditStatement, ifWritten, versionedUpdate } from "./versioned-write";
-import { canSeeRecord } from "./visibility";
+import { canLinkRecord, canSeeRecord } from "./visibility";
 
 const Id = z.string().max(64);
 
@@ -81,10 +81,9 @@ async function assertExistingTargetUsable(
   id: string,
   converterOwnerScope: string | null,
 ): Promise<void> {
-  if (converterOwnerScope) {
-    // A company or contact on a deal the rep works counts as theirs here too, as on its own page.
-    if (!(await canSeeRecord(db, converterOwnerScope, table, id))) throw notFound();
-  }
+  // Their own book only: a record they see through someone else's deal team would stay visible to them through
+  // this lead's new deal after they leave that team (canLinkRecord).
+  if (!(await canLinkRecord(db, converterOwnerScope, table, id))) throw notFound();
   await assertLiveRecord(db, table, id);
 }
 
@@ -116,8 +115,12 @@ export async function convertLead(
     if (name === "") throw new AppError(400, "invalid_input", "Give the new company a name.");
     const domain = newCompanyDomain(input.company.domain, lead.email);
     if (domain) {
-      const taken = await db.prepare("SELECT name FROM companies WHERE domain = ? AND archived_at IS NULL").bind(domain).first<{ name: string }>();
-      if (taken) throw new AppError(409, "domain_taken", `${taken.name} already uses ${domain}. Pick that company instead.`);
+      const taken = await db.prepare("SELECT id, name FROM companies WHERE domain = ? AND archived_at IS NULL").bind(domain).first<{ id: string; name: string }>();
+      // The name is shown only to someone who may open that company; a domain is unique, so the clash itself shows.
+      if (taken) {
+        const named = await canSeeRecord(db, converterOwnerScope, "companies", taken.id);
+        throw new AppError(409, "domain_taken", named ? `${taken.name} already uses ${domain}. Pick that company instead.` : `Another company already uses ${domain}.`);
+      }
     }
     companyId = newId();
     newCompany = { name, domain };

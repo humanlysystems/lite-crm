@@ -170,3 +170,90 @@ describe("deal teams", () => {
     expect(csv).not.toContain("Hidden Parent Co");
   });
 });
+
+describe("a team member's access ends with the team", () => {
+  /** The rep on the owner's deal team, plus a deal of the rep's own. */
+  async function repOnTeamWithOwnDeal() {
+    const s = await ownerAndRep();
+    expect((await addToTeam(s.admin, s.dealId, s.rep.id)).status).toBe(200);
+    const own = await json<{ deal: { id: string; version: number } }>(s.env, s.rep.cookie, "POST", "/api/deals", { name: "Rep's own deal" });
+    expect(own.status).toBe(201);
+    const contactId = `ct-${s.companyId.slice(3)}`;
+    return { ...s, ownDeal: own.body.deal, contactId };
+  }
+
+  it("can't link the owner's company or contact to a deal of their own", async () => {
+    const { env, rep, ownDeal, companyId, contactId } = await repOnTeamWithOwnDeal();
+    expect((await json(env, rep.cookie, "POST", "/api/deals", { name: "Another", companyId })).status).toBe(404);
+    expect((await json(env, rep.cookie, "POST", "/api/deals", { name: "Another", primaryContactId: contactId })).status).toBe(404);
+    expect((await json(env, rep.cookie, "PATCH", `/api/deals/${ownDeal.id}`, { version: ownDeal.version, companyId })).status).toBe(404);
+    expect((await json(env, rep.cookie, "PUT", `/api/deals/${ownDeal.id}/contacts/${contactId}`, { role: "buyer" })).status).toBe(404);
+  });
+
+  it("loses the owner's company once off the team", async () => {
+    const { env, admin, rep, dealId, companyId } = await repOnTeamWithOwnDeal();
+    expect((await json(env, rep.cookie, "GET", `/api/companies/${companyId}`)).status).toBe(200);
+    expect((await json(env, admin.cookie, "DELETE", `/api/deals/${dealId}/team/${rep.id}`)).status).toBe(200);
+    expect((await json(env, rep.cookie, "GET", `/api/companies/${companyId}`)).status).toBe(404);
+  });
+
+  it("keeps their task but not the name of a deal they no longer work", async () => {
+    const { env, admin, rep, dealId } = await repOnTeamWithOwnDeal();
+    expect((await json(env, rep.cookie, "POST", "/api/activities", { type: "task", subject: "Send pricing", dealId })).status).toBe(201);
+    const names = async () => (await json<{ tasks: { record: { id: string; name: string } }[] }>(env, rep.cookie, "GET", "/api/tasks")).body.tasks.filter((t) => t.record.id === dealId).map((t) => t.record.name);
+    expect((await names())[0]).not.toBe("");
+    expect((await json(env, admin.cookie, "DELETE", `/api/deals/${dealId}/team/${rep.id}`)).status).toBe(200);
+    expect(await names()).toEqual([""]);
+  });
+
+  it("an import links rows only to companies of the rep's own book", async () => {
+    const { env, rep } = await repOnTeamWithOwnDeal();
+    const hidden = await env.DB.prepare("SELECT name FROM companies WHERE id = (SELECT company_id FROM deals WHERE owner_id <> ? AND company_id IS NOT NULL LIMIT 1)").bind(rep.id).first<{ name: string }>();
+    const email = `imp-${crypto.randomUUID().slice(0, 6)}@vis.example`;
+    const run = await json<{ created: number; companiesCreated: number }>(env, rep.cookie, "POST", "/api/import/contacts", { csv: `First Name,Email,Company Name\nPat,${email},${hidden!.name}`, fileName: "people.csv" });
+    expect(run.body).toMatchObject({ created: 1, companiesCreated: 1 });
+    const linked = await env.DB.prepare("SELECT co.owner_id FROM contacts p JOIN companies co ON co.id = p.company_id WHERE p.email = ?").bind(email).first<{ owner_id: string }>();
+    expect(linked?.owner_id).toBe(rep.id);
+  });
+
+  it("a hidden record answers 404 to a new note, archived or not", async () => {
+    const { env, rep, companyId, dealId, admin } = await repOnTeamWithOwnDeal();
+    expect((await json(env, admin.cookie, "DELETE", `/api/deals/${dealId}/team/${rep.id}`)).status).toBe(200);
+    await env.DB.prepare("UPDATE companies SET archived_at = ? WHERE id = ?").bind(new Date().toISOString(), companyId).run();
+    expect((await json(env, rep.cookie, "POST", "/api/activities", { type: "note", body: "x", companyId })).status).toBe(404);
+  });
+
+  it("converting a lead names a company that already uses the domain only when the rep may open it", async () => {
+    const { env, admin, rep, dealId, companyId } = await repOnTeamWithOwnDeal();
+    const domain = `hidden-${crypto.randomUUID().slice(0, 6)}.example`;
+    await env.DB.prepare("UPDATE companies SET domain = ? WHERE id = ?").bind(domain, companyId).run();
+    const lead = await json<{ lead: { id: string; version: number } }>(env, rep.cookie, "POST", "/api/leads", { name: "Ada Lovelace", email: `ada@${domain}` });
+    const convert = () =>
+      json<{ error: { code: string; message: string } }>(env, rep.cookie, "POST", `/api/leads/${lead.body.lead.id}/convert`, {
+        version: lead.body.lead.version,
+        contact: { mode: "new" },
+        company: { mode: "new", name: "Someone Else", domain },
+      });
+    const onTeam = await convert();
+    expect(onTeam.body.error.code).toBe("domain_taken");
+    expect(onTeam.body.error.message).toMatch(/^Globex .* already uses /);
+    expect((await json(env, admin.cookie, "DELETE", `/api/deals/${dealId}/team/${rep.id}`)).status).toBe(200);
+    const offTeam = await convert();
+    expect(offTeam.body.error).toMatchObject({ code: "domain_taken", message: `Another company already uses ${domain}.` });
+  });
+
+  it("a team member saves the owner's deal with its company and contact unchanged", async () => {
+    const { env, rep, dealId, companyId, contactId } = await repOnTeamWithOwnDeal();
+    const deal = await json<{ deal: TeamDeal }>(env, rep.cookie, "GET", `/api/deals/${dealId}`);
+    const save = await json(env, rep.cookie, "PATCH", `/api/deals/${dealId}`, { version: deal.body.deal.version, companyId, primaryContactId: contactId, name: "Renamed" });
+    expect(save.status).toBe(200);
+  });
+
+  it("can't put the owner's company on a contact of their own", async () => {
+    const { env, rep, companyId } = await repOnTeamWithOwnDeal();
+    expect((await json(env, rep.cookie, "POST", "/api/contacts", { firstName: "Pat", companyId })).status).toBe(404);
+    const own = await json<{ contact: { id: string; version: number } }>(env, rep.cookie, "POST", "/api/contacts", { firstName: "Pat" });
+    expect(own.status).toBe(201);
+    expect((await json(env, rep.cookie, "PATCH", `/api/contacts/${own.body.contact.id}`, { version: own.body.contact.version, companyId })).status).toBe(404);
+  });
+});

@@ -4,7 +4,7 @@ import { auditStatement } from "../audit";
 import { requireUser } from "../auth/require-user";
 import { archiveRoutes } from "../crm/archive";
 import { ListQuery, type OwnerColumns, PAGE_SIZE, VersionBody, firstPageTotal, notFound, ownerJson, pageOf, parseQuery, requireWriter, text } from "../crm/common";
-import { assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleColumn, visibleFilter, visibleSqlWithParam } from "../crm/visibility";
+import { assertLinkable, assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleColumn, visibleFilter, visibleSqlWithParam } from "../crm/visibility";
 import { LinkedInUrlSchema } from "../crm/linkedin-url";
 import { normaliseEmail } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
@@ -127,7 +127,7 @@ export const contactRoutes = new Hono<AppEnv>()
     assertOwnerChangeAllowed(actor, null, ownerId);
     await assertActiveOwner(c.env.DB, ownerId);
     await assertLiveCompany(c.env.DB, body.companyId);
-    await assertVisible(c, "companies", body.companyId);
+    await assertLinkable(c, "companies", body.companyId);
     const id = newId();
     const now = nowIso();
     await runMappingUniqueErrors(c.env.DB, [
@@ -189,7 +189,9 @@ export const contactRoutes = new Hono<AppEnv>()
     if (body.linkedinUrl !== undefined) next.linkedin_url = body.linkedinUrl;
     if (body.companyId !== undefined) {
       await assertLiveCompany(c.env.DB, body.companyId);
-    await assertVisible(c, "companies", body.companyId);
+      // The company already on the contact needs only to be visible; a new one must be from the reader's own book.
+      if (body.companyId === current.company_id) await assertVisible(c, "companies", body.companyId);
+      else await assertLinkable(c, "companies", body.companyId);
       next.company_id = body.companyId;
     }
     if (body.ownerId !== undefined) {
