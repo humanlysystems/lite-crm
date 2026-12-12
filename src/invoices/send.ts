@@ -7,7 +7,7 @@ import { MINUTE, iso, nowIso } from "../lib/time";
 import { SERIES, formatNumber, getBusinessProfile, getPrintApproverName, getSealMode, sealApplies, seriesOf } from "./billing-settings";
 import { renderInvoicePdf } from "./pdf";
 import { type ApprovedBy, formatAmount, formatDate } from "./render";
-import { type InvoiceRow, type InvoiceSnapshot, type LineRow, buildSnapshot, invoiceJson, loadInvoice, loadLines, todayInZone } from "./repo";
+import { type InvoiceRow, type InvoiceSnapshot, type LineRow, assertPaymentDetailsUnchangedSinceSubmit, buildSnapshot, invoiceJson, loadInvoice, loadLines, todayInZone } from "./repo";
 import { getTimeZone } from "../settings-repo";
 
 export interface InvoiceDeliverJob {
@@ -42,6 +42,7 @@ export async function sealCheck(env: Env, invoice: Pick<InvoiceRow, "apply_seal"
  * approval is recorded, so a refusal leaves the approval step open instead of approved-but-unsent.
  */
 export async function assertReadyToSend(env: Env, invoice: InvoiceRow, sealUserId: string): Promise<void> {
+  if (invoice.status === "awaiting_approval") await assertPaymentDetailsUnchangedSinceSubmit(env.DB, invoice);
   await sealCheck(env, invoice, sealUserId);
   await buildSnapshot(env, invoice, "send");
 }
@@ -145,6 +146,8 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
     const invoice = await loadInvoice(env.DB, invoiceId);
     if (invoice.status !== from) throw new AppError(409, "not_draft", from === "draft" ? "This invoice has already been sent." : "This invoice isn't waiting for approval.");
     if (invoice.version !== version) throw new AppError(409, "stale", "This invoice changed since you opened it. Reload and try again.");
+    // Again here, on this read: an edit can land between the last approver's check and this send.
+    if (from === "awaiting_approval") await assertPaymentDetailsUnchangedSinceSubmit(env.DB, invoice);
     const lineCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM invoice_lines WHERE invoice_id = ?").bind(invoiceId).first<{ n: number }>();
     if (!lineCount || lineCount.n === 0) throw new AppError(400, "no_lines", "Add at least one line before sending.");
     const billTo = JSON.parse(invoice.bill_to) as { name: string; email: string };

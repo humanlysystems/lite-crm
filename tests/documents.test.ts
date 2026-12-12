@@ -819,6 +819,50 @@ describe("a template's approval steps", () => {
     expect((await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).status).toBe(200);
   });
 
+  it("one person can't meet two \"any approver\" rows of the same send", async () => {
+    const s = await sessionAs("sales");
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const ana = await person(s, "accounts", { approve: true }, "Ana Approver");
+    const ben = await person(s, "accounts", { approve: true }, "Ben Approver");
+    const t = await template(s, "Two people approve.", {
+      defaultRoute: [
+        { role: "approve", step: 1, who: "any_approver" },
+        { role: "approve", step: 1, who: "any_approver" },
+        { role: "sign", step: 2, who: "primary_contact" },
+      ],
+    });
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    const anyone = { role: "approve", step: 1, userId: null, email: "", name: "" };
+    doc = await saveDraft(s, s.cookie, doc, { route: [anyone, anyone, { role: "sign", step: 2, userId: null, email: "hank@globex.example", name: "Hank Scorpio" }] });
+    expect((await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).status).toBe(200);
+    expect((await json(s.env, ana.cookie, "POST", `/api/documents/${doc.id}/approve`, {})).status).toBe(200);
+    expect((await json<Err>(s.env, ana.cookie, "POST", `/api/documents/${doc.id}/approve`, {})).body.error.code).toBe("not_your_step");
+    expect((await json(s.env, ben.cookie, "POST", `/api/documents/${doc.id}/approve`, {})).status).toBe(200);
+  });
+
+  it("two approvals sent at once by one person fill only one \"any approver\" row", async () => {
+    const s = await sessionAs("sales");
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const ana = await person(s, "accounts", { approve: true }, "Ana Approver");
+    const t = await template(s, "Two people approve.", {
+      defaultRoute: [
+        { role: "approve", step: 1, who: "any_approver" },
+        { role: "approve", step: 1, who: "any_approver" },
+        { role: "sign", step: 2, who: "primary_contact" },
+      ],
+    });
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    const anyone = { role: "approve", step: 1, userId: null, email: "", name: "" };
+    doc = await saveDraft(s, s.cookie, doc, { route: [anyone, anyone, { role: "sign", step: 2, userId: null, email: "hank@globex.example", name: "Hank Scorpio" }] });
+    expect((await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).status).toBe(200);
+    const approve = () => json(s.env, ana.cookie, "POST", `/api/documents/${doc.id}/approve`, {});
+    const statuses = (await Promise.all([approve(), approve()])).map((r) => r.status).sort();
+    expect(statuses[0]).toBe(200);
+    expect(statuses[1]).toBeGreaterThanOrEqual(403);
+    const approved = await s.env.DB.prepare("SELECT COUNT(*) AS n FROM route_recipients WHERE subject_id = ? AND status = 'approved'").bind(doc.id).first<{ n: number }>();
+    expect(approved?.n).toBe(1);
+  });
+
   it("the record's owner must approve in person when the template says so", async () => {
     const s = await sessionAs("sales");
     await s.env.DB.prepare("UPDATE users SET can_approve_documents = 1 WHERE id = ?").bind(s.user.id).run();

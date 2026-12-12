@@ -4,7 +4,7 @@ import { hmacSha256Hex, sha256Hex } from "../src/lib/crypto";
 import { SendCommittedError, deliverCommittedSend } from "../src/invoices/send";
 import { verifyStripeSignature } from "../src/invoices/stripe";
 import { FAKE_PDF, ORIGIN, json, sessionAs } from "./helpers";
-import { type Err, type Invoice, newInvoice, runJobs, wonDeal } from "./invoice-fixtures";
+import { type Err, type Invoice, draftBody, newInvoice, runJobs, wonDeal } from "./invoice-fixtures";
 
 type Full = Invoice & {
   approval: { step: number; who: string; status: string; actedBy: string | null; note: string }[];
@@ -421,6 +421,77 @@ describe("approval before delivery", () => {
     const again = (await send(env, cookie, back.body.invoice)).body.invoice;
     expect(again.approval.map((a) => a.status)).toEqual(["waiting", "waiting"]);
     expect(jobs.length).toBeGreaterThan(0);
+  });
+
+  it("needs a different person for each step that is open to any approver", async () => {
+    const { env, cookie, user } = await sessionAs("sales");
+    const ana = await sessionAs("accounts", { name: "Ana Approver" });
+    const ben = await sessionAs("manager", { name: "Ben Approver" });
+    await grant(env, ana.user.id, "can_approve_invoices");
+    await grant(env, ben.user.id, "can_approve_invoices");
+    await setting(env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [[], []] }));
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    expect((await json(ana.env, ana.cookie, "POST", `/api/invoices/${inv.id}/approve`, {})).body).toMatchObject({ invoice: { status: "awaiting_approval" } });
+    expect((await json<Err>(ana.env, ana.cookie, "POST", `/api/invoices/${inv.id}/approve`, {})).body.error.code).toBe("not_your_step");
+    expect((await json<{ invoice: Full }>(ben.env, ben.cookie, "POST", `/api/invoices/${inv.id}/approve`, {})).body.invoice.status).toBe("sent");
+  });
+
+  it("someone named on a later step can't take the earlier \"any approver\" step", async () => {
+    const { env, cookie, user } = await sessionAs("sales");
+    const ana = await sessionAs("accounts", { name: "Ana Approver" });
+    const ben = await sessionAs("manager", { name: "Ben Approver" });
+    await grant(env, ana.user.id, "can_approve_invoices");
+    await grant(env, ben.user.id, "can_approve_invoices");
+    await setting(env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [[], [ana.user.id]] }));
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    expect((await json<Err>(ana.env, ana.cookie, "POST", `/api/invoices/${inv.id}/approve`, {})).body.error.code).toBe("not_your_step");
+    expect((await json(ben.env, ben.cookie, "POST", `/api/invoices/${inv.id}/approve`, {})).status).toBe(200);
+    expect((await json<{ invoice: Full }>(ana.env, ana.cookie, "POST", `/api/invoices/${inv.id}/approve`, {})).body.invoice.status).toBe("sent");
+  });
+
+  it("decides approval on the version the client names: an older page's Send is refused, not sent", async () => {
+    const { env, cookie, user } = await sessionAs("sales");
+    await setting(env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [] }));
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    expect((await send(env, cookie, { id: inv.id, version: inv.version + 1 })).body.error.code).toBe("stale");
+    const row = await env.DB.prepare("SELECT status, (SELECT COUNT(*) FROM route_recipients WHERE subject_id = invoices.id) AS rows FROM invoices WHERE id = ?").bind(inv.id).first();
+    expect(row).toEqual({ status: "draft", rows: 0 });
+  });
+
+  it("asks for approval again when a ticked bank account changed after the invoice was sent for approval", async () => {
+    const { env, cookie, user } = await sessionAs("sales");
+    const admin = await sessionAs("admin");
+    const approver = await sessionAs("accounts");
+    await grant(env, approver.user.id, "can_approve_invoices");
+    await setting(env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [] }));
+    let inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    const bank = await json<{ id: string }>(admin.env, admin.cookie, "POST", "/api/billing/bank-accounts", {
+      businessId: inv.businessId,
+      currency: inv.currency,
+      label: "Operating",
+      holder: "Acme LLC",
+      bankName: "First Bank",
+      bankAddress: "",
+      iban: "",
+      swift: "",
+      accountNumber: "123456",
+      routingCode: "021000021",
+    });
+    expect(bank.status).toBe(201);
+    inv = (await json<{ invoice: Invoice }>(env, cookie, "PUT", `/api/invoices/${inv.id}`, draftBody(inv, { paymentMethods: { bankAccountIds: [bank.body.id], paymentLinkIds: [] } }))).body.invoice;
+    expect((await send(env, cookie, inv)).body.invoice.status).toBe("awaiting_approval");
+    // Making it the default changes nothing the invoice prints, so it doesn't count as a change.
+    const stamp = () => env.DB.prepare("SELECT updated_at FROM bank_accounts WHERE id = ?").bind(bank.body.id).first<{ updated_at: string }>();
+    const before = await stamp();
+    expect((await json(admin.env, admin.cookie, "PATCH", `/api/billing/bank-accounts/${bank.body.id}`, { isDefault: true })).status).toBe(200);
+    expect(await stamp()).toEqual(before);
+    await env.DB.prepare("UPDATE bank_accounts SET account_number = '999', updated_at = ? WHERE id = ?").bind(new Date(Date.now() + 1000).toISOString(), bank.body.id).run();
+    const refused = await json<Err>(approver.env, approver.cookie, "POST", `/api/invoices/${inv.id}/approve`, {});
+    expect(refused.body.error.code).toBe("payment_details_changed");
+    // Still waiting, as for a changed tax rate: the approver returns it, and the submitter sends it again.
+    expect((await env.DB.prepare("SELECT status FROM invoices WHERE id = ?").bind(inv.id).first())?.status).toBe("awaiting_approval");
   });
 
   it("applies the threshold per currency", async () => {

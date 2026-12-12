@@ -386,6 +386,31 @@ const sameJson = (a: string, b: string) => JSON.stringify(JSON.parse(a)) === JSO
 
 export type TaxLabelPurpose = "send" | "preview";
 
+export const paymentDetailsChangedSinceSubmit = () =>
+  new AppError(409, "payment_details_changed", "A bank account or payment link on this invoice changed after it was sent for approval, so it needs approving again.");
+
+/**
+ * For an invoice awaiting approval: refuses when a ticked bank account or payment link was edited or archived after
+ * the invoice was sent for approval. Send reads them live, so without this an edit made after the approvers looked
+ * would go out on the invoice unapproved.
+ */
+export async function assertPaymentDetailsUnchangedSinceSubmit(db: D1Database, invoice: InvoiceRow): Promise<void> {
+  const choice = JSON.parse(invoice.payment_methods) as PaymentMethodChoice;
+  if (!choice.bankAccountIds.length && !choice.paymentLinkIds.length) return;
+  // The route of this version was written in the batch that submitted it, so its rows carry the submit time.
+  const changedSince = (table: "bank_accounts" | "payment_links") =>
+    `SELECT 1 FROM ${table} WHERE id IN (SELECT value FROM json_each(?)) AND (updated_at > s.at OR archived_at > s.at)`;
+  const row = await db
+    .prepare(
+      `WITH s AS (SELECT MIN(created_at) AS at FROM route_recipients WHERE subject_type = 'invoice' AND subject_id = ? AND route_version = ?)
+       SELECT s.at, EXISTS (${changedSince("bank_accounts")}) OR EXISTS (${changedSince("payment_links")}) AS changed FROM s`,
+    )
+    .bind(invoice.id, invoice.version, JSON.stringify(choice.bankAccountIds), JSON.stringify(choice.paymentLinkIds))
+    .first<{ at: string | null; changed: number }>();
+  // No route for this version means no submit time to compare with: refuse rather than send unchecked details.
+  if (!row?.at || row.changed === 1) throw paymentDetailsChangedSinceSubmit();
+}
+
 export const taxRatesChangedSinceSave = () =>
   new AppError(409, "tax_rates_changed", "A tax rate on this invoice changed after it was last saved. Open the draft and save it again to update its taxes, then send.");
 
