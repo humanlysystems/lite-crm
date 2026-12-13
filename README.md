@@ -14,6 +14,7 @@ One organisation per install. Sign-in by passkey (required for Admins by default
 - **Outgoing webhooks** (signed, retried, replayable) and notification email
 - **CSV import** (HubSpot and Pipedrive exports recognised; checked before anything is written) and **export**
 - **Reports** (win rate, days to win or lose, cost per won and lost deal, open pipeline) and an **audit log**
+- **Privacy requests**: find everything held about an email address, download it as one JSON file, or erase it (sent invoices and signed documents are kept)
 
 Free and open source under MIT or Apache-2.0, at your choice. Developed by [Humanly Systems LLC](https://humanly.is).
 

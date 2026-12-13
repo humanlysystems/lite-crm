@@ -194,6 +194,10 @@ dialog.sheet p.sub { margin: 0 0 16px; color: var(--ink-2); font-size: .8125rem;
 .dlg-field input { border: 1px solid var(--line-strong); border-radius: 8px; padding: 8px 10px; background: var(--surface); }
 /* The mock's sheets have no selects; this keeps one the same height as an input beside it. */
 .dlg-field select { height: 36px; border: 1px solid var(--line-strong); border-radius: 8px; padding: 0 10px; background: var(--surface); }
+/* Settings › Privacy requests: an address field with its Find button level with the input (the input is 37px tall). */
+.find-row { display: flex; gap: 8px; align-items: flex-end; margin: 0 0 18px; }
+.find-row .dlg-field { flex: 1; margin: 0; }
+.find-row .btn { height: 37px; }
 fieldset.dlg-field.plain { border: 0; padding: 0; min-inline-size: 0; gap: 2px; }
 fieldset.dlg-field.plain legend { padding: 0; margin-bottom: 6px; }
 .sheet-body .list + .section-title { margin-top: 16px; }

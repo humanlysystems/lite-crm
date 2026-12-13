@@ -5,6 +5,7 @@ import { announceLeadsChanged } from "../../lib/crm";
 import { errorMessage } from "../../lib/errors";
 import { plural } from "../../lib/intake";
 import { PaneHead } from "./pane-bits";
+import { PrivacyPane } from "./PrivacyPane";
 
 type Kind = "companies" | "contacts" | "leads" | "deals";
 const KINDS: { kind: Kind; label: string }[] = [
@@ -44,17 +45,17 @@ const PRESET_NOTE: Record<Preview["preset"], string> = {
 
 const MAX_BYTES = 5 * 1024 * 1024;
 
-export type DataTab = "import" | "export";
+export type DataTab = "import" | "export" | "privacy";
 
 /**
- * Settings › Import and export (Admin, Manager, Sales), a tab each. Import is upload → check → import;
+ * Settings › Import and export (Admin, Manager, Sales), a tab each; Privacy requests is for Admins. Import is upload → check → import;
  * nothing is written before the last step.
  */
 export function DataPane({ tab }: { tab: DataTab }) {
   return (
     <div className="pane">
       <PaneHead />
-      {tab === "import" ? <ImportSection /> : <ExportList />}
+      {tab === "import" ? <ImportSection /> : tab === "privacy" ? <PrivacyPane /> : <ExportList />}
     </div>
   );
 }
