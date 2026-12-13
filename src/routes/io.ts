@@ -6,7 +6,8 @@ import { requireWriter } from "../crm/common";
 import { ownerScope } from "../crm/visibility";
 import { EXPORT_KINDS, type ExportKind, exportCsv } from "../io/export";
 import { ImportFileError, MAX_IMPORT_BYTES, analyseImport, runImport } from "../io/import";
-import { IMPORT_FIELDS, IMPORT_KINDS, type ImportKind } from "../io/import-fields";
+import { loadAllCustomFields } from "../crm/custom-fields";
+import { IMPORT_KINDS, type ImportKind, importFieldsOf } from "../io/import-fields";
 import { AppError } from "../lib/errors";
 import { DEFAULT_JSON_BODY_BYTES } from "../lib/body";
 import { parseJson } from "../lib/validate";
@@ -45,9 +46,10 @@ async function withFileErrors<T>(run: () => Promise<T>): Promise<T> {
 export const importRoutes = new Hono<AppEnv>()
   .use("*", requireUser, requireWriter)
 
-  .get("/fields", (c) =>
-    c.json(Object.fromEntries(IMPORT_KINDS.map((kind) => [kind, IMPORT_FIELDS[kind].map((f) => ({ key: f.key, label: f.label }))]))),
-  )
+  .get("/fields", async (c) => {
+    const customFields = await loadAllCustomFields(c.env.DB);
+    return c.json(Object.fromEntries(IMPORT_KINDS.map((kind) => [kind, importFieldsOf(kind, customFields.filter((f) => f.recordType === kind))])));
+  })
 
   /** The dry run. With no mapping, the columns are matched automatically and the result says how. */
   .post("/:kind/preview", async (c) => {

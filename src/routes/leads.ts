@@ -6,6 +6,7 @@ import { archiveRoutes } from "../crm/archive";
 import { ConvertBody, convertLead } from "../crm/convert";
 import { PAGE_SIZE, VersionBody, firstPageTotal, notFound, pageOf, parseQuery, requireWriter, text } from "../crm/common";
 import { LEAD_SELECT, type LeadRow, OPEN_STATUS_SQL, createLead, leadJson, suggestedCompanyFor } from "../crm/leads";
+import { CustomChangesBody, customUpdate, withCustomFieldNames } from "../crm/custom-fields";
 import { normaliseEmail } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
@@ -32,6 +33,7 @@ const LeadFields = z.object({
   title: text(120).optional(),
   message: text(5000).optional(),
   ownerId: z.string().max(64).nullable().optional(),
+  custom: CustomChangesBody,
 });
 const CreateBody = LeadFields.refine((b) => (b.name ?? "") !== "" || (b.email ?? "") !== "", { message: "name or email required" });
 const UpdateBody = LeadFields.extend({ status: EditableStatus.optional(), ...VersionBody.shape });
@@ -111,6 +113,7 @@ export const leadRoutes = new Hono<AppEnv>()
     const ownerId = body.ownerId === undefined ? actor.id : body.ownerId;
     assertOwnerChangeAllowed(actor, null, ownerId);
     await assertActiveOwner(c.env.DB, ownerId);
+    const custom = await customUpdate(c.env.DB, "leads", "{}", body.custom);
     const result = await createLead(
       c.env.DB,
       {
@@ -123,6 +126,7 @@ export const leadRoutes = new Hono<AppEnv>()
         ownerId,
         source: {},
         consent: "",
+        customValues: custom ? JSON.parse(custom.json) : {},
       },
       actor.id,
     );
@@ -180,6 +184,8 @@ export const leadRoutes = new Hono<AppEnv>()
     if (body.title !== undefined) next.title = body.title;
     if (body.message !== undefined) next.message = body.message;
     if (body.status !== undefined) next.status = body.status;
+    const custom = await customUpdate(c.env.DB, "leads", current.custom_values, body.custom);
+    if (custom) next.custom_values = custom.json;
     if (body.ownerId !== undefined) {
       assertOwnerChangeAllowed(actor, current.owner_id, body.ownerId);
       await assertActiveOwner(c.env.DB, body.ownerId);
@@ -204,7 +210,7 @@ export const leadRoutes = new Hono<AppEnv>()
       expectedVersion: body.version,
       set: changed,
       actorId: actor.id,
-      audit: { action: "lead.updated", objectType: "lead", detail: changeDetail(current.owner_id, changed, current.status) },
+      audit: { action: "lead.updated", objectType: "lead", detail: withCustomFieldNames(changeDetail(current.owner_id, changed, current.status), custom?.changedNames ?? []) },
       extraWhere: "status != 'converted' AND archived_at IS NULL",
       // A new owner leaves the team (the owner is never a team row) and the previous owner joins it, so no one
       // loses a lead they were working.

@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { CustomFieldProps } from "../../components/CustomFields";
+import { useCustomFields } from "../../lib/custom-fields";
 import { Composer } from "../../components/Composer";
 import { Icon } from "../../components/Icon";
 import { OwnerSelect } from "../../components/OwnerSelect";
@@ -21,6 +23,7 @@ interface CompanyDetail {
 }
 
 export function CompanyPanel({ id, me, onClose, onChanged }: { id: string; me: SessionUser; onClose: () => void; onChanged: (c: Company) => void }) {
+  const customFields = useCustomFields("companies");
   const detail = useLoad(() => api<CompanyDetail>("GET", `/api/companies/${id}`), [id]);
   const actions = useRecordActions<Company>("company", detail.reload, onChanged);
   const [editing, setEditing] = useState(false);
@@ -78,6 +81,7 @@ export function CompanyPanel({ id, me, onClose, onChanged }: { id: string; me: S
           ))}
         </dl>
       )}
+      <CustomFieldProps fields={customFields} values={company.custom} />
 
       <p className="section-title">
         <span className="grow">People</span>

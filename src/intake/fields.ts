@@ -73,6 +73,9 @@ const AUTO_MATCH: Record<string, LeadField> = {
 };
 
 /** "Email Address", "email-address" and "EMAIL_ADDRESS" all become "email_address". */
+/** True when a submitted key with this name fills a built-in lead field, so a lead custom field can't use it. */
+export const isBuiltInLeadKey = (name: string) => normaliseKey(name) in AUTO_MATCH;
+
 export function normaliseKey(key: string): string {
   return key.trim().toLowerCase().replace(/[\s-]+/g, "_");
 }

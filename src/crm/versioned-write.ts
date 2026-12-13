@@ -116,10 +116,11 @@ export function changedFields(before: ColumnValues, after: ColumnValues): Column
 
 /**
  * Audit detail for an edit: which fields changed, plus owner and status moves in full so the timeline can
- * say "Owner changed from Sam to Alex". Field values stay out: the audit log is not a copy of the record.
+ * say "Owner changed from Sam to Alex". Field values stay out: the audit log is not a copy of the record. Custom fields
+ * are named by withCustomFieldNames (src/crm/custom-fields.ts), not as the one custom_values column.
  */
 export function changeDetail(previousOwnerId: string | null, changed: ColumnValues, previousStatus?: string): Record<string, unknown> {
-  const detail: Record<string, unknown> = { fields: Object.keys(changed).filter((k) => k !== "owner_id" && k !== "status") };
+  const detail: Record<string, unknown> = { fields: Object.keys(changed).filter((k) => k !== "owner_id" && k !== "status" && k !== "custom_values") };
   if ("owner_id" in changed) detail.owner = { from: previousOwnerId, to: changed.owner_id };
   if ("status" in changed) detail.status = { from: previousStatus, to: changed.status };
   return detail;

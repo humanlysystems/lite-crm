@@ -52,12 +52,16 @@ async function authenticateKey(c: Context<AppEnv>): Promise<ApiKeyRow> {
   return row;
 }
 
-/** `form` (a label like "partner referral") and `extra` (an object) are API-only fields; the rest is mapped like a form. */
+/**
+ * `form` (a label like "partner referral"), `extra` and `fields` (objects) are API-only; the rest is mapped like a
+ * form. `fields` holds custom field values keyed by field name; it joins `extra`, where intakeLead picks them out.
+ */
 function mapApiBody(body: Record<string, unknown>): { mapped: MappedSubmission; formLabel: string; siteLabel: string } {
-  const { form, site, extra, ...rest } = body;
+  const { form, site, extra, fields, ...rest } = body;
   const mapped = mapFields(rest);
-  if (extra && typeof extra === "object" && !Array.isArray(extra)) {
-    for (const [k, v] of Object.entries(extra).slice(0, 50)) {
+  for (const object of [fields, extra]) {
+    if (!object || typeof object !== "object" || Array.isArray(object)) continue;
+    for (const [k, v] of Object.entries(object).slice(0, 50)) {
       const value = flatValue(v).trim().slice(0, 2000);
       if (value) mapped.extra[k.slice(0, 100)] = value;
     }

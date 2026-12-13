@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { CustomFieldProps } from "../../components/CustomFields";
+import { useCustomFields } from "../../lib/custom-fields";
 import { Composer } from "../../components/Composer";
 import { Icon } from "../../components/Icon";
 import { OwnerSelect } from "../../components/OwnerSelect";
@@ -79,6 +81,7 @@ function DuplicateNotice({ contact }: { contact: MatchedContact }) {
 }
 
 export function LeadPanel({ id, me, flash, onClose, onChanged, onLeft }: LeadPanelProps) {
+  const customFields = useCustomFields("leads");
   const detail = useLoad(() => api<LeadDetail>("GET", `/api/leads/${id}`), [id]);
   const [editing, setEditing] = useState(false);
   const [converting, setConverting] = useState(false);
@@ -195,6 +198,7 @@ export function LeadPanel({ id, me, flash, onClose, onChanged, onLeft }: LeadPan
           </>
         )}
       </dl>
+      <CustomFieldProps fields={customFields} values={lead.custom} />
 
       <p className="section-title">Where it came from</p>
       <div className="box">

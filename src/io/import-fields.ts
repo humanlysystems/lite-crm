@@ -1,3 +1,4 @@
+import type { CustomField } from "../crm/custom-fields";
 import { minorDigits } from "../crm/money";
 
 export const IMPORT_KINDS = ["companies", "contacts", "leads", "deals"] as const;
@@ -63,6 +64,14 @@ export const IMPORT_FIELDS: Record<ImportKind, ImportField[]> = {
   ],
 };
 
+/** The mapping key of a custom field: "custom:<field id>". */
+export const customFieldKey = (field: CustomField) => `custom:${field.id}`;
+
+/** The built-in fields of a kind, then its custom fields under their names, as the mapping step lists them. */
+export function importFieldsOf(kind: ImportKind, customFields: CustomField[]): { key: string; label: string }[] {
+  return [...IMPORT_FIELDS[kind].map((f) => ({ key: f.key, label: f.label })), ...customFields.map((f) => ({ key: customFieldKey(f), label: f.name }))];
+}
+
 /** "Person - Email - Work" → "personemailwork": case, spaces and punctuation don't matter when matching. */
 export const normaliseHeader = (header: string) => header.toLowerCase().replace(/[^a-z0-9]/g, "");
 
@@ -75,7 +84,7 @@ export function detectPreset(headers: string[]): "pipedrive" | "hubspot" | "gene
 }
 
 /** header → field key ("" = not imported). Each field is taken by the first header that matches it. */
-export function autoMapping(kind: ImportKind, headers: string[]): Record<string, string> {
+export function autoMapping(kind: ImportKind, headers: string[], customFields: CustomField[] = []): Record<string, string> {
   const taken = new Set<string>();
   const mapping: Record<string, string> = {};
   for (const header of headers) {
@@ -83,8 +92,11 @@ export function autoMapping(kind: ImportKind, headers: string[]): Record<string,
     const field = IMPORT_FIELDS[kind].find(
       (f) => !taken.has(f.key) && (f.aliases.includes(key) || (f.prefixes ?? []).some((p) => key.startsWith(p))),
     );
-    mapping[header] = field?.key ?? "";
-    if (field) taken.add(field.key);
+    // A header no built-in field takes matches a custom field of the same name: our own export reads back.
+    const custom = field ? undefined : customFields.find((f) => !taken.has(customFieldKey(f)) && normaliseHeader(f.name) === key);
+    const mapped = field?.key ?? (custom ? customFieldKey(custom) : "");
+    mapping[header] = mapped;
+    if (mapped) taken.add(mapped);
   }
   return mapping;
 }

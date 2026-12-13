@@ -1,7 +1,9 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { CompanyPicker } from "../../components/CompanyPicker";
+import { CustomFieldInputs } from "../../components/CustomFields";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
+import { useCustomFieldForm } from "../../lib/custom-fields";
 import { type Deal, type Stage, useCurrencies } from "../../lib/deals";
 import { errorMessage } from "../../lib/errors";
 import { parseMoney, toInputValue } from "../../lib/money";
@@ -33,6 +35,9 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
   const [stageId, setStageId] = useState("");
   const [company, setCompany] = useState<Pick | null>(null);
   const [contact, setContact] = useState<Pick | null>(null);
+  const customForm = useCustomFieldForm("deals", deal?.custom);
+  // The setter alone: stable across renders, so the refill below needs no new dependency.
+  const resetCustom = () => customForm.setDraft(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -60,6 +65,7 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
     setStageId(initialStageId ?? stages?.[0]?.id ?? "");
     setCompany(deal?.company ?? null);
     setContact(deal?.primaryContact ?? null);
+    resetCustom();
     setError("");
   }, [open, deal, defaultCurrency, initialStageId, stages]);
   // A new deal's starting currency can arrive after the sheet opened (it waits for the business profiles): it's
@@ -86,6 +92,11 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
       setError(`Enter the amount in ${currency}, like 48000 or 48,000.50.`);
       return;
     }
+    const custom = customForm.changes();
+    if ("error" in custom) {
+      setError(custom.error);
+      return;
+    }
     setBusy(true);
     setError("");
     const fields = {
@@ -94,6 +105,7 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
       currency,
       expectedClose: expectedClose || null,
       nextStep: nextStep.trim(),
+      custom: custom.changes,
       // On an edit, a link is sent only when the person changed it: the deal may be linked to another rep's
       // company or contact that is hidden from them (shown as empty), which must not go back as "none".
       ...(linkChanged(deal?.company, deal?.companyHidden, company) ? { companyId: company?.id ?? null } : {}),
@@ -172,6 +184,7 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
             <input value={nextStep} onChange={(e) => setNextStep(e.target.value)} maxLength={500} placeholder="Optional" />
           </label>
         </div>
+        <CustomFieldInputs fields={customForm.fields} draft={customForm.draft} onChange={customForm.setDraft} />
         {error && (
           <p className="err" role="alert">
             {error}

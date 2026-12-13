@@ -17,6 +17,7 @@ import {
   text,
 } from "../crm/common";
 import { guardRecord, ownerScope, relatedScope, visibleColumn, visibleFilter } from "../crm/visibility";
+import { CustomChangesBody, customUpdate, parseCustomValues, withCustomFieldNames } from "../crm/custom-fields";
 import { InvalidDomainError, normaliseDomain } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
@@ -34,6 +35,7 @@ const CompanyFields = z.object({
   size: text(40).optional(),
   country: text(80).optional(),
   ownerId: z.string().max(64).nullable().optional(),
+  custom: CustomChangesBody,
 });
 const CreateBody = CompanyFields;
 const UpdateBody = CompanyFields.partial().extend(VersionBody.shape);
@@ -45,6 +47,7 @@ interface CompanyRow extends OwnerColumns {
   industry: string;
   size: string;
   country: string;
+  custom_values?: string;
   version: number;
   created_at: string;
   updated_at: string;
@@ -63,6 +66,7 @@ export function companyJson(row: CompanyRow) {
     size: row.size,
     country: row.country,
     owner: ownerJson(row),
+    custom: parseCustomValues(row.custom_values),
     version: row.version,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -117,13 +121,14 @@ export const companyRoutes = new Hono<AppEnv>()
     const ownerId = body.ownerId === undefined ? actor.id : body.ownerId;
     assertOwnerChangeAllowed(actor, null, ownerId);
     await assertActiveOwner(c.env.DB, ownerId);
+    const custom = await customUpdate(c.env.DB, "companies", "{}", body.custom);
     const id = newId();
     const now = nowIso();
     await runMappingUniqueErrors(c.env.DB, [
       c.env.DB.prepare(
-        `INSERT INTO companies (id, name, domain, industry, size, country, owner_id, created_at, updated_at, created_by, updated_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).bind(id, body.name, domainOrThrow(body.domain), body.industry ?? "", body.size ?? "", body.country ?? "", ownerId, now, now, actor.id, actor.id),
+        `INSERT INTO companies (id, name, domain, industry, size, country, owner_id, custom_values, created_at, updated_at, created_by, updated_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(id, body.name, domainOrThrow(body.domain), body.industry ?? "", body.size ?? "", body.country ?? "", ownerId, custom?.json ?? "{}", now, now, actor.id, actor.id),
       auditStatement(c.env.DB, { actorId: actor.id, action: "company.created", objectType: "company", objectId: id }),
     ]);
     return c.json({ company: companyJson(await loadCompany(c.env.DB, id)) }, 201);
@@ -164,6 +169,8 @@ export const companyRoutes = new Hono<AppEnv>()
     if (body.industry !== undefined) next.industry = body.industry;
     if (body.size !== undefined) next.size = body.size;
     if (body.country !== undefined) next.country = body.country;
+    const custom = await customUpdate(c.env.DB, "companies", current.custom_values ?? "{}", body.custom);
+    if (custom) next.custom_values = custom.json;
     if (body.ownerId !== undefined) {
       assertOwnerChangeAllowed(actor, current.owner_id, body.ownerId);
       await assertActiveOwner(c.env.DB, body.ownerId);
@@ -178,7 +185,7 @@ export const companyRoutes = new Hono<AppEnv>()
       expectedVersion: body.version,
       set: changed,
       actorId: actor.id,
-      audit: { action: "company.updated", objectType: "company", detail: changeDetail(current.owner_id, changed) },
+      audit: { action: "company.updated", objectType: "company", detail: withCustomFieldNames(changeDetail(current.owner_id, changed), custom?.changedNames ?? []) },
       extraWhere: "archived_at IS NULL",
     });
     return c.json({ company: companyJson(await loadCompany(c.env.DB, id)) });

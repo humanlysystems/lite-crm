@@ -2,6 +2,7 @@ import { auditStatement } from "../audit";
 import { newId } from "../lib/ids";
 import { DAY, iso, nowIso } from "../lib/time";
 import { type OwnerColumns, ownerJson } from "./common";
+import { type CustomValues, parseCustomValues, serialiseCustomValues } from "./custom-fields";
 import { parseTeam, teamJsonColumn } from "./teams";
 import { emailDomain, isFreeMailDomain, normaliseEmail } from "./normalise";
 
@@ -29,6 +30,7 @@ export interface LeadRow extends OwnerColumns {
   landing_page: string;
   consent: string;
   extra: string;
+  custom_values: string;
   matched_contact_id: string | null;
   version: number;
   created_at: string;
@@ -72,6 +74,8 @@ export function leadJson(row: LeadRow) {
     consent: row.consent,
     // Unmapped fields from intake (Plan 5). `raw` stays server-side: it can be large and is for support, not the UI.
     extra: JSON.parse(row.extra || "{}") as Record<string, string>,
+    /** Custom field values by field id (src/crm/custom-fields.ts). */
+    custom: parseCustomValues(row.custom_values),
     matchedContactId: row.matched_contact_id,
     version: row.version,
     createdAt: row.created_at,
@@ -93,6 +97,10 @@ export interface NewLead {
   consent: string;
   /** Submitted fields no lead column took (Plan 5 intake). */
   extra?: Record<string, string>;
+  /** Custom field values by field id, already checked. */
+  customValues?: CustomValues;
+  /** Intake: everything submitted beyond the lead columns, custom field values included, for a resubmission's note. */
+  submittedExtra?: Record<string, string>;
   /** The original submission, kept as received so nothing a source sent is ever lost. */
   raw?: unknown;
   /** Id of the form, API key or hook it came through (Plan 5), for per-source counts. */
@@ -141,8 +149,8 @@ export async function createLead(db: D1Database, input: NewLead, actorId: string
       .prepare(
         `INSERT INTO leads (id, name, email, phone, company_name, title, message, owner_id,
            source_site, source_form, source_channel, utm_source, utm_medium, utm_campaign, utm_term, utm_content,
-           referrer, landing_page, consent, extra, raw, intake_ref, matched_contact_id, created_at, updated_at, created_by, updated_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           referrer, landing_page, consent, extra, custom_values, raw, intake_ref, matched_contact_id, created_at, updated_at, created_by, updated_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         id,
@@ -165,6 +173,7 @@ export async function createLead(db: D1Database, input: NewLead, actorId: string
         s.landingPage ?? "",
         input.consent,
         JSON.stringify(input.extra ?? {}),
+        serialiseCustomValues(input.customValues ?? {}),
         JSON.stringify(input.raw ?? {}),
         input.intakeRef ?? null,
         matched?.id ?? null,
@@ -203,7 +212,7 @@ async function appendResubmission(db: D1Database, leadId: string, input: NewLead
 
 /** The repeat's message, then its extra fields (a form's subject, say), so a second enquiry loses nothing. */
 function resubmissionBody(input: NewLead): string {
-  const extras = Object.entries(input.extra ?? {}).map(([key, value]) => `${key}: ${value}`);
+  const extras = Object.entries(input.submittedExtra ?? input.extra ?? {}).map(([key, value]) => `${key}: ${value}`);
   return [input.message, ...extras].filter(Boolean).join("\n");
 }
 

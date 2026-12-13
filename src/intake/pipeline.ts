@@ -1,3 +1,4 @@
+import { loadCustomFields, valuesFromNamed } from "../crm/custom-fields";
 import { type CreateLeadResult, createLead } from "../crm/leads";
 import { emitSafely, leadEventData } from "../events";
 import { AppError } from "../lib/errors";
@@ -39,7 +40,9 @@ export async function intakeLead(env: Env, mapped: MappedSubmission, source: Int
   const channel = mapped.fields.channel || source.channel || deriveChannel(mapped.fields, source.ownHosts);
   const input = leadInputFrom(mapped, channel);
   const ownerId = await activeOwnerOrNull(env.DB, source.defaultOwnerId);
-  const result = await createLead(env.DB, { ...input, ownerId, raw, intakeRef: source.ref, source: { ...input.source, site: source.site, form: source.form } }, null);
+  // Submitted keys that name a lead custom field fill it; the rest stay in extra as before.
+  const { values: customValues, rest: extra } = valuesFromNamed(await loadCustomFields(env.DB, "leads"), mapped.extra);
+  const result = await createLead(env.DB, { ...input, extra, customValues, submittedExtra: mapped.extra, ownerId, raw, intakeRef: source.ref, source: { ...input.source, site: source.site, form: source.form } }, null);
   if (!result.deduped) await announceNewLead(env, result.leadId, ownerId, source.actorId ?? null);
   return result;
 }

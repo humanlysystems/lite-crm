@@ -1,3 +1,4 @@
+import { parseCustomValues } from "./custom-fields";
 import { z } from "zod";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
@@ -39,6 +40,7 @@ export interface DealRow extends OwnerColumns {
   close_reason_label: string | null;
   close_note: string;
   lost_to: string;
+  custom_values?: string;
   version: number;
   created_at: string;
   updated_at: string;
@@ -128,6 +130,8 @@ export function dealJson(row: DealRow, related: string | null = null) {
     closeReason: row.close_reason_id ? { id: row.close_reason_id, label: row.close_reason_label ?? "" } : null,
     closeNote: row.close_note,
     lostTo: row.lost_to,
+    /** Custom field values by field id (src/crm/custom-fields.ts). */
+    custom: parseCustomValues(row.custom_values),
     version: row.version,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -187,6 +191,8 @@ export interface NewDeal {
   nextStep: string;
   sourceLeadId: string | null;
   source: Record<string, string>;
+  /** The `custom_values` cell, already checked (src/crm/custom-fields.ts). Omitted: none. */
+  customValues?: string;
 }
 
 const ALWAYS: Guard = { sql: "1 = 1", binds: [] };
@@ -201,8 +207,8 @@ export function newDealStatements(db: D1Database, deal: NewDeal, actorId: string
     db
       .prepare(
         `INSERT INTO deals (id, name, company_id, primary_contact_id, owner_id, stage_id, stage_entered_at, amount, currency, business_id,
-           expected_close, next_step, source_lead_id, source_json, created_at, updated_at, created_by, updated_by)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ${DEFAULT_PROFILE_ID_SQL}), ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`,
+           expected_close, next_step, source_lead_id, source_json, custom_values, created_at, updated_at, created_by, updated_by)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ${DEFAULT_PROFILE_ID_SQL}), ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`,
       )
       .bind(
         deal.id,
@@ -219,6 +225,7 @@ export function newDealStatements(db: D1Database, deal: NewDeal, actorId: string
         deal.nextStep,
         deal.sourceLeadId,
         JSON.stringify(deal.source),
+        deal.customValues ?? "{}",
         at,
         at,
         actorId,

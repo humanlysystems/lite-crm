@@ -1,3 +1,4 @@
+import { type CustomField, loadCustomFields, parseCustomValues } from "../crm/custom-fields";
 import { minorDigits } from "../crm/money";
 import { visibleColumn, visibleFilter } from "../crm/visibility";
 import { toCsv } from "./csv";
@@ -84,7 +85,16 @@ const SPECS: Record<ExportKind, ExportSpec> = {
   },
 };
 
-/** The CSV and its row count. Newest records first. */
+/** One cell per custom field, in their order. A ticked checkbox reads "Yes", as the import reads it back. */
+function customCells(fields: CustomField[], cell: unknown): string[] {
+  const values = parseCustomValues(typeof cell === "string" ? cell : "{}");
+  return fields.map((f) => {
+    const value = values[f.id];
+    return value === undefined ? "" : value === true ? "Yes" : String(value);
+  });
+}
+
+/** The CSV and its row count. Newest records first. Custom fields follow the built-in columns, named as in Settings. */
 export async function exportCsv(db: D1Database, kind: ExportKind, scope: string | null): Promise<{ csv: string; rows: number }> {
   const spec = SPECS[kind];
   const filter = visibleFilter(scope, kind, spec.alias);
@@ -94,5 +104,7 @@ export async function exportCsv(db: D1Database, kind: ExportKind, scope: string 
     .prepare(`${sql}${filter.sql} ORDER BY ${spec.alias}.id DESC LIMIT ${MAX_EXPORT_ROWS}`)
     .bind(...companyVisible.binds, ...filter.binds)
     .all<Record<string, unknown>>();
-  return { csv: toCsv(spec.header, results.map(spec.row)), rows: results.length };
+  const customFields = await loadCustomFields(db, kind);
+  const header = [...spec.header, ...customFields.map((f) => f.name)];
+  return { csv: toCsv(header, results.map((r) => [...spec.row(r), ...customCells(customFields, r.custom_values)])), rows: results.length };
 }
