@@ -180,6 +180,7 @@ const PAGES: PageDef[] = [
     tabs: [
       { slug: "import", label: "Import", roles: WRITERS },
       { slug: "export", label: "Export", roles: WRITERS },
+      { slug: "privacy", label: "Privacy requests", roles: ADMIN },
     ],
     body: ({ tab }) => <DataPane tab={tab as DataTab} />,
   },
