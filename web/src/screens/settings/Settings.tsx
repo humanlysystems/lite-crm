@@ -16,6 +16,7 @@ import { type PeopleTab, PeoplePane } from "./PeoplePane";
 import { type ProfileTab, ProfilePane } from "./ProfilePane";
 import { LegalTab, SessionLimitsTab, SigningInTab } from "./SecurityPane";
 import { type SitesTab, SitesPane } from "./SitesPane";
+import { CustomFieldsPane } from "./CustomFieldsPane";
 import { type StagesTab, StagesPane } from "./StagesPane";
 import { type WebhooksTab, WebhooksPane } from "./WebhooksPane";
 import { type SettingsPageInfo, SettingsPageContext } from "./pane-bits";
@@ -110,8 +111,9 @@ const PAGES: PageDef[] = [
     tabs: [
       { slug: "stages", label: "Pipeline stages", roles: ADMIN },
       { slug: "close-reasons", label: "Close reasons", roles: ADMIN },
+      { slug: "custom-fields", label: "Custom fields", roles: ADMIN },
     ],
-    body: ({ tab }) => <StagesPane tab={tab as StagesTab} />,
+    body: ({ tab }) => (tab === "custom-fields" ? <CustomFieldsPane /> : <StagesPane tab={tab as StagesTab} />),
   },
   {
     slug: "sites",

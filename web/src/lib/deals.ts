@@ -1,4 +1,5 @@
 // Shapes the Worker's deal routes return (src/routes/deals.ts, stages.ts, settings.ts). Kept by hand.
+import type { CustomValues } from "./custom-fields";
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import type { Owner, TeamMember, TimelineEntry } from "./crm";
@@ -46,6 +47,8 @@ export interface Deal {
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
+  /** Custom field values by field id (lib/custom-fields.ts). */
+  custom: CustomValues;
   /** Board only. */
   nextTask?: { subject: string; dueAt: string | null } | null;
   /** Board only: why the deal needs attention, by the rule Reports › Pipeline counts. */

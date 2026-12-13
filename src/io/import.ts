@@ -2,6 +2,7 @@ import { isLimitedSalesperson } from "../auth/roles";
 import { auditStatement } from "../audit";
 import { splitName } from "../crm/convert";
 import { getCurrencies } from "../crm/currencies";
+import { type CustomField, type CustomValues, InvalidCustomValue, loadCustomFields, parseTextValue, serialiseCustomValues } from "../crm/custom-fields";
 import { newDealStatements } from "../crm/deals";
 import { isCurrencyCode } from "../crm/money";
 import { isAllowedLinkedInUrl } from "../crm/linkedin-url";
@@ -12,7 +13,7 @@ import { nowIso } from "../lib/time";
 import { getSetting } from "../settings-repo";
 import type { SessionUser } from "../types";
 import { parseCsv } from "./csv";
-import { IMPORT_FIELDS, type ImportKind, autoMapping, detectPreset, parseAmount, parseDate } from "./import-fields";
+import { type ImportKind, autoMapping, customFieldKey, detectPreset, importFieldsOf, parseAmount, parseDate } from "./import-fields";
 
 export const MAX_IMPORT_ROWS = 5_000;
 export const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
@@ -61,6 +62,8 @@ interface Lookup {
   currencies: { enabled: string[]; default: string };
   /** Companies this import will create, by lower-cased name, so later rows link to them. */
   newCompanies: Map<string, { id: string; name: string }>;
+  /** The custom fields of the kind being imported. */
+  customFields: CustomField[];
 }
 
 const lower = (s: string) => s.trim().toLowerCase();
@@ -71,7 +74,7 @@ const lower = (s: string) => s.trim().toLowerCase();
  * stops two of those). A company domain or a contact email is unique across the CRM, so those are checked against
  * everything, as the forms do.
  */
-async function loadLookup(db: D1Database, importer: SessionUser): Promise<Lookup> {
+async function loadLookup(db: D1Database, importer: SessionUser, customFields: CustomField[]): Promise<Lookup> {
   const scope = isLimitedSalesperson(importer) && (await getSetting(db, OWN_RECORDS_KEY)) === "1" ? importer.id : null;
   const companyLinkable = linkableColumn(scope, "companies", "c");
   const contactLinkable = linkableColumn(scope, "contacts", "c");
@@ -108,6 +111,7 @@ async function loadLookup(db: D1Database, importer: SessionUser): Promise<Lookup
     firstStageId: stageRows[0]!.id,
     currencies: await getCurrencies(db),
     newCompanies: new Map(),
+    customFields,
   };
 }
 
@@ -117,13 +121,30 @@ function ownerFor(value: string, lookup: Lookup): string {
   return lookup.usersByKey.get(lower(value)) ?? lookup.importer.id;
 }
 
-function companyInsert(db: D1Database, id: string, name: string, domain: string | null, extra: Record<string, string>, ownerId: string, actorId: string, at: string) {
+function companyInsert(db: D1Database, id: string, name: string, domain: string | null, extra: Record<string, string>, ownerId: string, actorId: string, at: string, customValues = "{}") {
   return db
     .prepare(
-      `INSERT INTO companies (id, name, domain, industry, size, country, owner_id, created_at, updated_at, created_by, updated_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO companies (id, name, domain, industry, size, country, owner_id, custom_values, created_at, updated_at, created_by, updated_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .bind(id, name.slice(0, 200), domain, (extra.industry ?? "").slice(0, 120), (extra.size ?? "").slice(0, 60), (extra.country ?? "").slice(0, 120), ownerId, at, at, actorId, actorId);
+    .bind(id, name.slice(0, 200), domain, (extra.industry ?? "").slice(0, 120), (extra.size ?? "").slice(0, 60), (extra.country ?? "").slice(0, 120), ownerId, customValues, at, at, actorId, actorId);
+}
+
+/** The row's custom field cells as a custom_values cell, or the message for the first cell that doesn't fit its field. */
+function customCells(v: Values, fields: CustomField[]): { json: string } | { error: string } {
+  const values: CustomValues = {};
+  for (const field of fields) {
+    const cell = v[customFieldKey(field)];
+    if (cell === undefined) continue;
+    try {
+      const value = parseTextValue(field, cell);
+      if (value !== null) values[field.id] = value;
+    } catch (error) {
+      if (error instanceof InvalidCustomValue) return { error: `${field.name}: “${cell}” ${error.message}.` };
+      throw error;
+    }
+  }
+  return { json: serialiseCustomValues(values) };
 }
 
 /**
@@ -155,6 +176,8 @@ function planCompany(v: Values, line: number, lookup: Lookup): PlannedRow {
     if (!(e instanceof InvalidDomainError)) throw e;
     return { line, outcome: "error", message: `“${v.domain}” isn't a website address.` };
   }
+  const custom = customCells(v, lookup.customFields);
+  if ("error" in custom) return { line, outcome: "error", message: custom.error };
   if ((domain && lookup.companyDomains.has(domain)) || lookup.companyByName.has(lower(name)) || lookup.newCompanies.has(lower(name))) {
     return { line, outcome: "skip", message: `${name} is already in the CRM.` };
   }
@@ -162,7 +185,7 @@ function planCompany(v: Values, line: number, lookup: Lookup): PlannedRow {
   if (domain) lookup.companyDomains.add(domain);
   lookup.newCompanies.set(lower(name), { id, name });
   const ownerId = ownerFor(v.owner ?? "", lookup);
-  return { line, outcome: "create", statements: (db, at) => [companyInsert(db, id, name, domain, v, ownerId, lookup.importer.id, at)] };
+  return { line, outcome: "create", statements: (db, at) => [companyInsert(db, id, name, domain, v, ownerId, lookup.importer.id, at, custom.json)] };
 }
 
 function personName(v: Values): { first: string; last: string } {
@@ -179,6 +202,8 @@ function planContact(v: Values, line: number, lookup: Lookup): PlannedRow {
   // A bad cell fails the row, like a bad email does, rather than being silently dropped.
   const linkedinUrl = (v.linkedin ?? "").trim();
   if (!isAllowedLinkedInUrl(linkedinUrl)) return { line, outcome: "error", message: `“${linkedinUrl}” isn't an https LinkedIn link.` };
+  const custom = customCells(v, lookup.customFields);
+  if ("error" in custom) return { line, outcome: "error", message: custom.error };
   if (email && lookup.contactByEmail.has(email)) return { line, outcome: "skip", message: `${email} is already a contact.` };
   const ownerId = ownerFor(v.owner ?? "", lookup);
   const company = newCompanyStatement(v.company ?? "", lookup, ownerId);
@@ -195,10 +220,10 @@ function planContact(v: Values, line: number, lookup: Lookup): PlannedRow {
       ...(company ? [company(db, at)] : []),
       db
         .prepare(
-          `INSERT INTO contacts (id, first_name, last_name, email, phone, title, linkedin_url, company_id, owner_id, created_at, updated_at, created_by, updated_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO contacts (id, first_name, last_name, email, phone, title, linkedin_url, company_id, owner_id, custom_values, created_at, updated_at, created_by, updated_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(id, first.slice(0, 100), last.slice(0, 100), email, (v.phone ?? "").trim().slice(0, 50), (v.title ?? "").trim().slice(0, 120), linkedinUrl, companyId, ownerId, at, at, lookup.importer.id, lookup.importer.id),
+        .bind(id, first.slice(0, 100), last.slice(0, 100), email, (v.phone ?? "").trim().slice(0, 50), (v.title ?? "").trim().slice(0, 120), linkedinUrl, companyId, ownerId, custom.json, at, at, lookup.importer.id, lookup.importer.id),
     ],
   };
 }
@@ -209,6 +234,8 @@ function planLead(v: Values, line: number, lookup: Lookup, fileName: string): Pl
   const email = normaliseEmail(v.email);
   if (!name && !email) return { line, outcome: "error", message: "No name or email." };
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { line, outcome: "error", message: `“${v.email}” isn't an email address.` };
+  const custom = customCells(v, lookup.customFields);
+  if ("error" in custom) return { line, outcome: "error", message: custom.error };
   if (email && lookup.openLeadEmails.has(email)) return { line, outcome: "skip", message: `${email} already has an open lead.` };
   if (email) lookup.openLeadEmails.add(email);
   const ownerId = ownerFor(v.owner ?? "", lookup);
@@ -221,10 +248,10 @@ function planLead(v: Values, line: number, lookup: Lookup, fileName: string): Pl
       db
         .prepare(
           `INSERT INTO leads (id, name, email, phone, company_name, title, message, owner_id, source_site, source_form, source_channel,
-             matched_contact_id, created_at, updated_at, created_by, updated_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Import', ?, 'Import', ?, ?, ?, ?, ?)`,
+             matched_contact_id, custom_values, created_at, updated_at, created_by, updated_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Import', ?, 'Import', ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(id, name.slice(0, 200), email, (v.phone ?? "").trim().slice(0, 50), (v.company ?? "").trim().slice(0, 200), (v.title ?? "").trim().slice(0, 120), (v.message ?? "").slice(0, 10_000), ownerId, fileName.slice(0, 120), matched, at, at, lookup.importer.id, lookup.importer.id),
+        .bind(id, name.slice(0, 200), email, (v.phone ?? "").trim().slice(0, 50), (v.company ?? "").trim().slice(0, 200), (v.title ?? "").trim().slice(0, 120), (v.message ?? "").slice(0, 10_000), ownerId, fileName.slice(0, 120), matched, custom.json, at, at, lookup.importer.id, lookup.importer.id),
     ],
   };
 }
@@ -239,6 +266,8 @@ function planDeal(v: Values, line: number, lookup: Lookup): PlannedRow {
   if (amount === null) return { line, outcome: "error", message: `“${v.amount}” isn't an amount.` };
   const expectedClose = parseDate(v.expectedClose ?? "");
   if (expectedClose === undefined) return { line, outcome: "error", message: `“${v.expectedClose}” isn't a date.` };
+  const custom = customCells(v, lookup.customFields);
+  if ("error" in custom) return { line, outcome: "error", message: custom.error };
   const ownerId = ownerFor(v.owner ?? "", lookup);
   const existingCompanyId = companyIdFor(v.company ?? "", lookup);
   if (lookup.dealKeys.has(`${lower(name)}|${existingCompanyId ?? ""}`)) return { line, outcome: "skip", message: `${name} is already a deal.` };
@@ -260,13 +289,14 @@ function planDeal(v: Values, line: number, lookup: Lookup): PlannedRow {
     nextStep: (v.nextStep ?? "").trim().slice(0, 300),
     sourceLeadId: null,
     source: { site: "Import" },
+    customValues: custom.json,
   };
   return { line, outcome: "create", statements: (db, at) => [...(company ? [company(db, at)] : []), ...newDealStatements(db, deal, lookup.importer.id, at)] };
 }
 
 export class ImportFileError extends Error {}
 
-function readFile(csv: string, kind: ImportKind, mapping: Record<string, string> | undefined) {
+function readFile(csv: string, kind: ImportKind, mapping: Record<string, string> | undefined, customFields: CustomField[]) {
   if (csv.length > MAX_IMPORT_BYTES) throw new ImportFileError("The file is over 5 MB. Split it and import each part.");
   // Blank rows are kept until here so each row's line number is the one a spreadsheet shows; then dropped.
   const all = parseCsv(csv, { keepBlankRows: true });
@@ -275,8 +305,8 @@ function readFile(csv: string, kind: ImportKind, mapping: Record<string, string>
   if (rows.filter((r) => r.some((cell) => cell.trim() !== "")).length < 2) throw new ImportFileError("The file needs a header row and at least one row of data.");
   const headers = rows[0]!.map((h) => h.trim());
   if (rows.length - 1 > MAX_IMPORT_ROWS) throw new ImportFileError(`The file has ${rows.length - 1} rows. Import up to ${MAX_IMPORT_ROWS} at a time.`);
-  const fieldKeys = new Set(IMPORT_FIELDS[kind].map((f) => f.key));
-  const map = mapping ?? autoMapping(kind, headers);
+  const fieldKeys = new Set(importFieldsOf(kind, customFields).map((f) => f.key));
+  const map = mapping ?? autoMapping(kind, headers, customFields);
   for (const field of Object.values(map)) if (field && !fieldKeys.has(field)) throw new ImportFileError(`Unknown field “${field}”.`);
   const valuesOf = (row: string[]): Values => {
     const values: Values = {};
@@ -295,8 +325,9 @@ function readFile(csv: string, kind: ImportKind, mapping: Record<string, string>
 }
 
 async function plan(db: D1Database, importer: SessionUser, kind: ImportKind, csv: string, mapping: Record<string, string> | undefined, fileName: string) {
-  const file = readFile(csv, kind, mapping);
-  const lookup = await loadLookup(db, importer);
+  const customFields = await loadCustomFields(db, kind);
+  const file = readFile(csv, kind, mapping, customFields);
+  const lookup = await loadLookup(db, importer, customFields);
   const companiesBefore = lookup.newCompanies.size;
   const rows = file.data.map(({ line, values: v }) => {
     if (kind === "companies") return planCompany(v, line, lookup);

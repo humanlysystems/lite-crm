@@ -1,3 +1,4 @@
+import { CustomChangesBody, customUpdate, withCustomFieldNames } from "../crm/custom-fields";
 import { type Context, Hono } from "hono";
 import { dealAttention, usualStageDays } from "../crm/deal-attention";
 import { z } from "zod";
@@ -34,7 +35,7 @@ import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
 import { assertLinkable, assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleFilter, visibleSqlWithParam } from "../crm/visibility";
 import { type ColumnValues, type Guard, changeDetail, changedFields, ifWritten, versionedUpdate } from "../crm/versioned-write";
-import { dealEventData, emitSafely } from "../events";
+import { dealEventData, dealEventJson, emitSafely } from "../events";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
@@ -54,6 +55,7 @@ const DealFields = z.object({
   businessId: Id.optional(),
   expectedClose: DateOnly.nullable().optional(),
   nextStep: text(500).optional(),
+  custom: CustomChangesBody,
 });
 const CreateBody = DealFields.extend({ name: text(200).min(1), stageId: Id.optional() });
 const UpdateBody = DealFields.extend(VersionBody.shape);
@@ -429,6 +431,7 @@ export const dealRoutes = new Hono<AppEnv>()
       assertLinkable(c, "companies", body.companyId),
       assertLinkable(c, "contacts", body.primaryContactId),
     ]);
+    const custom = await customUpdate(db, "deals", "{}", body.custom);
     const id = newId();
     await db.batch(
       newDealStatements(
@@ -447,6 +450,7 @@ export const dealRoutes = new Hono<AppEnv>()
           nextStep: body.nextStep ?? "",
           sourceLeadId: null,
           source: {},
+          customValues: custom?.json,
         },
         actor.id,
         nowIso(),
@@ -471,6 +475,8 @@ export const dealRoutes = new Hono<AppEnv>()
     if (body.amount !== undefined) next.amount = body.amount;
     if (body.expectedClose !== undefined) next.expected_close = body.expectedClose;
     if (body.nextStep !== undefined) next.next_step = body.nextStep;
+    const custom = await customUpdate(db, "deals", current.custom_values ?? "{}", body.custom);
+    if (custom) next.custom_values = custom.json;
     if (body.currency !== undefined) {
       await assertEnabledCurrency(db, body.currency);
       next.currency = body.currency;
@@ -514,7 +520,7 @@ export const dealRoutes = new Hono<AppEnv>()
       expectedVersion: body.version,
       set: changed,
       actorId: actor.id,
-      audit: { action: "deal.updated", objectType: "deal", detail: changeDetail(current.owner_id, changed) },
+      audit: { action: "deal.updated", objectType: "deal", detail: withCustomFieldNames(changeDetail(current.owner_id, changed), custom?.changedNames ?? []) },
       extraWhere: "outcome = 'open' AND archived_at IS NULL",
       // The primary contact is always one of the deal's people. A new owner leaves the team (the owner is never a
       // team row) and the previous owner joins it, so no one loses a deal they were working.
@@ -570,8 +576,8 @@ export const dealRoutes = new Hono<AppEnv>()
     });
     // The audit detail stores stage names, not ids, so the timeline still reads right after a rename.
     const moved = await loadDeal(db, id);
-    await emitSafely(c.env, "deal.stage_changed", () => ({
-      deal: dealJson(moved),
+    await emitSafely(c.env, "deal.stage_changed", async () => ({
+      deal: await dealEventJson(db, moved),
       from: { id: current.stage_id, name: current.stage_name },
       to: { id: stageId, name: target?.name ?? "" },
     }));
@@ -582,7 +588,7 @@ export const dealRoutes = new Hono<AppEnv>()
     const body = await parseJson(c, WonBody);
     if (body.reasonId) await assertCloseReason(c.env.DB, body.reasonId, "won");
     const closed = await closeDeal(c.env.DB, c.req.param("id"), c.get("user").id, { outcome: "won", ...body, lostTo: "" });
-    await emitSafely(c.env, "deal.won", () => ({ deal: dealJson(closed) }));
+    await emitSafely(c.env, "deal.won", async () => ({ deal: await dealEventJson(c.env.DB, closed) }));
     return c.json({ deal: dealJson(closed, await relatedScope(c)) });
   })
 
@@ -590,7 +596,7 @@ export const dealRoutes = new Hono<AppEnv>()
     const body = await parseJson(c, LostBody);
     await assertCloseReason(c.env.DB, body.reasonId, "lost");
     const closed = await closeDeal(c.env.DB, c.req.param("id"), c.get("user").id, { outcome: "lost", ...body, amount: undefined });
-    await emitSafely(c.env, "deal.lost", () => ({ deal: dealJson(closed) }));
+    await emitSafely(c.env, "deal.lost", async () => ({ deal: await dealEventJson(c.env.DB, closed) }));
     return c.json({ deal: dealJson(closed, await relatedScope(c)) });
   })
 

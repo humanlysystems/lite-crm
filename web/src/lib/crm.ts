@@ -1,4 +1,5 @@
 // Shapes the Worker's CRM routes return (src/crm/*, src/routes/*). Kept by hand: small and stable.
+import type { CustomValues } from "./custom-fields";
 import type { Role } from "./types";
 
 export interface Owner {
@@ -70,6 +71,8 @@ export interface Lead {
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
+  /** Custom field values by field id (lib/custom-fields.ts). */
+  custom: CustomValues;
 }
 
 export interface Contact {
@@ -87,6 +90,8 @@ export interface Contact {
   version: number;
   createdAt: string;
   archivedAt: string | null;
+  /** Custom field values by field id (lib/custom-fields.ts). */
+  custom: CustomValues;
 }
 
 export interface Company {
@@ -100,6 +105,8 @@ export interface Company {
   version: number;
   createdAt: string;
   archivedAt: string | null;
+  /** Custom field values by field id (lib/custom-fields.ts). */
+  custom: CustomValues;
   contactCount?: number;
 }
 

@@ -1,8 +1,10 @@
 import { type FormEvent, useState } from "react";
 import { CompanyPicker } from "../../components/CompanyPicker";
+import { CustomFieldInputs } from "../../components/CustomFields";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import type { Contact } from "../../lib/crm";
+import { useCustomFieldForm } from "../../lib/custom-fields";
 import { errorMessage } from "../../lib/errors";
 
 interface ContactFormProps {
@@ -23,6 +25,7 @@ export function ContactForm({ open, contact, company, onClose, onSaved }: Contac
       : blank,
   );
   const [pick, setPick] = useState(contact?.company ?? company ?? null);
+  const customForm = useCustomFieldForm("contacts", contact?.custom);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const set = (key: keyof typeof blank) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value });
@@ -33,6 +36,11 @@ export function ContactForm({ open, contact, company, onClose, onSaved }: Contac
       setError("Add a name or an email.");
       return;
     }
+    const custom = customForm.changes();
+    if ("error" in custom) {
+      setError(custom.error);
+      return;
+    }
     setBusy(true);
     setError("");
     // On an edit, the company is sent only when the person changed it. The current link may be to a company they
@@ -41,7 +49,7 @@ export function ContactForm({ open, contact, company, onClose, onSaved }: Contac
     const originalCompanyId = contact ? (contact.companyHidden ? undefined : (contact.company?.id ?? null)) : undefined;
     const pickedCompanyId = pick?.id ?? null;
     const companyChanged = !contact || (contact.companyHidden ? pick !== null : pickedCompanyId !== originalCompanyId);
-    const body = companyChanged ? { ...form, companyId: pickedCompanyId } : form;
+    const body = { ...form, custom: custom.changes, ...(companyChanged ? { companyId: pickedCompanyId } : {}) };
     try {
       const { contact: saved } = contact
         ? await api<{ contact: Contact }>("PATCH", `/api/contacts/${contact.id}`, { ...body, version: contact.version })
@@ -50,6 +58,7 @@ export function ContactForm({ open, contact, company, onClose, onSaved }: Contac
         setForm(blank);
         setPick(company ?? null);
       }
+      customForm.reset();
       onSaved(saved);
     } catch (e) {
       setError(errorMessage(e));
@@ -91,6 +100,7 @@ export function ContactForm({ open, contact, company, onClose, onSaved }: Contac
             <input type="url" placeholder="https://www.linkedin.com/in/…" value={form.linkedinUrl} onChange={set("linkedinUrl")} maxLength={300} />
           </label>
         </div>
+        <CustomFieldInputs fields={customForm.fields} draft={customForm.draft} onChange={customForm.setDraft} />
         {error && (
           <p className="err" role="alert">
             {error}

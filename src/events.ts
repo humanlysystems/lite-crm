@@ -1,4 +1,5 @@
-import { dealJson, loadDeal } from "./crm/deals";
+import { loadCustomFields, withNamedFields } from "./crm/custom-fields";
+import { type DealRow, dealJson, loadDeal } from "./crm/deals";
 import { LEAD_SELECT, type LeadRow, leadJson } from "./crm/leads";
 import { newId } from "./lib/ids";
 import { nowIso } from "./lib/time";
@@ -7,11 +8,16 @@ import { nowIso } from "./lib/time";
 export async function leadEventData(db: D1Database, leadId: string) {
   const row = await db.prepare(`${LEAD_SELECT} WHERE l.id = ?`).bind(leadId).first<LeadRow>();
   if (!row) throw new Error("lead vanished before its event was sent");
-  return { lead: leadJson(row) };
+  return { lead: withNamedFields(leadJson(row), await loadCustomFields(db, "leads"), row.custom_values) };
+}
+
+/** A deal as events carry it: custom field values keyed by field name, as for leads. */
+export async function dealEventJson(db: D1Database, row: DealRow) {
+  return withNamedFields(dealJson(row), await loadCustomFields(db, "deals"), row.custom_values ?? "{}");
 }
 
 export async function dealEventData(db: D1Database, dealId: string) {
-  return { deal: dealJson(await loadDeal(db, dealId)) };
+  return { deal: await dealEventJson(db, await loadDeal(db, dealId)) };
 }
 
 /** Events a webhook can subscribe to (design §5). `webhook.test` is sent only on request, to one webhook. */

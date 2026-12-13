@@ -1,4 +1,6 @@
 import { type FormEvent, useEffect, useState } from "react";
+import { CustomFieldProps } from "../../components/CustomFields";
+import { useCustomFields } from "../../lib/custom-fields";
 import { Composer } from "../../components/Composer";
 import { Icon } from "../../components/Icon";
 import { OwnerSelect } from "../../components/OwnerSelect";
@@ -30,6 +32,7 @@ function ownershipLine(deal: Deal): string {
 }
 
 export function DealPage({ me, id }: { me: Me; id: string }) {
+  const customFields = useCustomFields("deals");
   const detail = useLoad(() => api<DealDetail>("GET", `/api/deals/${id}`), [id]);
   const [stages, setStages] = useState<Stage[]>([]);
   const [closing, setClosing] = useState<"won" | "lost" | null>(null);
@@ -242,6 +245,7 @@ export function DealPage({ me, id }: { me: Me; id: string }) {
                 </>
               )}
             </dl>
+            <CustomFieldProps fields={customFields} values={deal.custom} />
             {detail.data.closures.length > 0 && (
               <>
                 <p className="section-title">Close history</p>

@@ -1,7 +1,9 @@
 import { type FormEvent, useState } from "react";
+import { CustomFieldInputs } from "../../components/CustomFields";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import type { Company } from "../../lib/crm";
+import { useCustomFieldForm } from "../../lib/custom-fields";
 import { errorMessage } from "../../lib/errors";
 
 interface CompanyFormProps {
@@ -17,19 +19,26 @@ export function CompanyForm({ open, company, onClose, onSaved }: CompanyFormProp
   const [form, setForm] = useState(() =>
     company ? { name: company.name, domain: company.domain ?? "", industry: company.industry, size: company.size, country: company.country } : blank,
   );
+  const customForm = useCustomFieldForm("companies", company?.custom);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const set = (key: keyof typeof blank) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value });
 
   async function save(event: FormEvent) {
     event.preventDefault();
+    const custom = customForm.changes();
+    if ("error" in custom) {
+      setError(custom.error);
+      return;
+    }
     setBusy(true);
     setError("");
     try {
       const { company: saved } = company
-        ? await api<{ company: Company }>("PATCH", `/api/companies/${company.id}`, { ...form, version: company.version })
-        : await api<{ company: Company }>("POST", "/api/companies", form);
+        ? await api<{ company: Company }>("PATCH", `/api/companies/${company.id}`, { ...form, custom: custom.changes, version: company.version })
+        : await api<{ company: Company }>("POST", "/api/companies", { ...form, custom: custom.changes });
       if (!company) setForm(blank);
+      customForm.reset();
       onSaved(saved);
     } catch (e) {
       setError(errorMessage(e));
@@ -63,6 +72,7 @@ export function CompanyForm({ open, company, onClose, onSaved }: CompanyFormProp
             <input value={form.country} onChange={set("country")} maxLength={80} />
           </label>
         </div>
+        <CustomFieldInputs fields={customForm.fields} draft={customForm.draft} onChange={customForm.setDraft} />
         {error && (
           <p className="err" role="alert">
             {error}

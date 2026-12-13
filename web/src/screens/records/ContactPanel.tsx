@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { CustomFieldProps } from "../../components/CustomFields";
+import { useCustomFields } from "../../lib/custom-fields";
 import { Composer } from "../../components/Composer";
 import { Icon } from "../../components/Icon";
 import { OwnerSelect } from "../../components/OwnerSelect";
@@ -21,6 +23,7 @@ interface ContactDetail {
 }
 
 export function ContactPanel({ id, me, onClose, onChanged }: { id: string; me: SessionUser; onClose: () => void; onChanged: (c: Contact) => void }) {
+  const customFields = useCustomFields("contacts");
   const detail = useLoad(() => api<ContactDetail>("GET", `/api/contacts/${id}`), [id]);
   const actions = useRecordActions<Contact>("contact", detail.reload, onChanged);
   const [editing, setEditing] = useState(false);
@@ -85,6 +88,7 @@ export function ContactPanel({ id, me, onClose, onChanged }: { id: string; me: S
           </>
         )}
       </dl>
+      <CustomFieldProps fields={customFields} values={contact.custom} />
 
       {leads.length > 0 && (
         <>

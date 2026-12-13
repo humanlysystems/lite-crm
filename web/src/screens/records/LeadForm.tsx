@@ -1,7 +1,9 @@
 import { type FormEvent, useState } from "react";
+import { CustomFieldInputs } from "../../components/CustomFields";
 import { Sheet } from "../../components/Sheet";
 import { api } from "../../lib/api";
 import type { Lead } from "../../lib/crm";
+import { useCustomFieldForm } from "../../lib/custom-fields";
 import { errorMessage } from "../../lib/errors";
 
 interface LeadFormProps {
@@ -22,6 +24,7 @@ export function LeadForm({ open, lead, onClose, onSaved }: LeadFormProps) {
   const [form, setForm] = useState(() =>
     lead ? { name: lead.name, email: lead.email ?? "", phone: lead.phone, companyName: lead.companyName, title: lead.title, message: lead.message } : blank,
   );
+  const customForm = useCustomFieldForm("leads", lead?.custom);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const set = (key: keyof typeof blank) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value });
@@ -32,13 +35,20 @@ export function LeadForm({ open, lead, onClose, onSaved }: LeadFormProps) {
       setError("Add a name or an email.");
       return;
     }
+    const custom = customForm.changes();
+    if ("error" in custom) {
+      setError(custom.error);
+      return;
+    }
     setBusy(true);
     setError("");
     try {
+      const body = { ...form, custom: custom.changes };
       const result = lead
-        ? await api<{ lead: Lead }>("PATCH", `/api/leads/${lead.id}`, { ...form, version: lead.version })
-        : await api<{ lead?: Lead; deduped: boolean }>("POST", "/api/leads", form);
+        ? await api<{ lead: Lead }>("PATCH", `/api/leads/${lead.id}`, { ...body, version: lead.version })
+        : await api<{ lead?: Lead; deduped: boolean }>("POST", "/api/leads", body);
       if (!lead) setForm(blank);
+      customForm.reset();
       onSaved(result);
     } catch (e) {
       setError(errorMessage(e));
@@ -76,6 +86,7 @@ export function LeadForm({ open, lead, onClose, onSaved }: LeadFormProps) {
             <textarea value={form.message} onChange={set("message")} maxLength={5000} />
           </label>
         </div>
+        <CustomFieldInputs fields={customForm.fields} draft={customForm.draft} onChange={customForm.setDraft} />
         {error && (
           <p className="err" role="alert">
             {error}

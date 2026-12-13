@@ -5,6 +5,7 @@ import { requireUser } from "../auth/require-user";
 import { archiveRoutes } from "../crm/archive";
 import { ListQuery, type OwnerColumns, PAGE_SIZE, VersionBody, firstPageTotal, notFound, ownerJson, pageOf, parseQuery, requireWriter, text } from "../crm/common";
 import { assertLinkable, assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleColumn, visibleFilter, visibleSqlWithParam } from "../crm/visibility";
+import { CustomChangesBody, customUpdate, parseCustomValues, withCustomFieldNames } from "../crm/custom-fields";
 import { LinkedInUrlSchema } from "../crm/linkedin-url";
 import { normaliseEmail } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
@@ -25,6 +26,7 @@ const ContactFields = z.object({
   linkedinUrl: LinkedInUrlSchema.optional(),
   companyId: z.string().max(64).nullable().optional(),
   ownerId: z.string().max(64).nullable().optional(),
+  custom: CustomChangesBody,
 });
 const CreateBody = ContactFields.refine((b) => (b.firstName ?? "") !== "" || (b.lastName ?? "") !== "" || (b.email ?? "") !== "", {
   message: "name or email required",
@@ -42,6 +44,7 @@ interface ContactRow extends OwnerColumns {
   company_id: string | null;
   company_name: string | null;
   company_owner_id: string | null;
+  custom_values?: string;
   version: number;
   created_at: string;
   updated_at: string;
@@ -71,6 +74,7 @@ export function contactJson(row: ContactRow, related: string | null = null, comp
     company: row.company_id && !companyHidden ? { id: row.company_id, name: row.company_name ?? "" } : null,
     companyHidden,
     owner: ownerJson(row),
+    custom: parseCustomValues(row.custom_values),
     version: row.version,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -128,12 +132,13 @@ export const contactRoutes = new Hono<AppEnv>()
     await assertActiveOwner(c.env.DB, ownerId);
     await assertLiveCompany(c.env.DB, body.companyId);
     await assertLinkable(c, "companies", body.companyId);
+    const custom = await customUpdate(c.env.DB, "contacts", "{}", body.custom);
     const id = newId();
     const now = nowIso();
     await runMappingUniqueErrors(c.env.DB, [
       c.env.DB.prepare(
-        `INSERT INTO contacts (id, first_name, last_name, email, phone, title, linkedin_url, company_id, owner_id, created_at, updated_at, created_by, updated_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO contacts (id, first_name, last_name, email, phone, title, linkedin_url, company_id, owner_id, custom_values, created_at, updated_at, created_by, updated_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).bind(
         id,
         body.firstName ?? "",
@@ -144,6 +149,7 @@ export const contactRoutes = new Hono<AppEnv>()
         body.linkedinUrl ?? "",
         body.companyId ?? null,
         ownerId,
+        custom?.json ?? "{}",
         now,
         now,
         actor.id,
@@ -194,6 +200,8 @@ export const contactRoutes = new Hono<AppEnv>()
       else await assertLinkable(c, "companies", body.companyId);
       next.company_id = body.companyId;
     }
+    const custom = await customUpdate(c.env.DB, "contacts", current.custom_values ?? "{}", body.custom);
+    if (custom) next.custom_values = custom.json;
     if (body.ownerId !== undefined) {
       assertOwnerChangeAllowed(actor, current.owner_id, body.ownerId);
       await assertActiveOwner(c.env.DB, body.ownerId);
@@ -212,7 +220,7 @@ export const contactRoutes = new Hono<AppEnv>()
       expectedVersion: body.version,
       set: changed,
       actorId: actor.id,
-      audit: { action: "contact.updated", objectType: "contact", detail: changeDetail(current.owner_id, changed) },
+      audit: { action: "contact.updated", objectType: "contact", detail: withCustomFieldNames(changeDetail(current.owner_id, changed), custom?.changedNames ?? []) },
       extraWhere: "archived_at IS NULL",
     });
     return c.json({ contact: contactJson(await loadContact(c.env.DB, id), await relatedScope(c)) });
