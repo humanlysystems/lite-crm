@@ -1,6 +1,7 @@
 import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "../../components/Icon";
+import { useBulk } from "../../components/BulkActions";
 import { useListView, useViewControls } from "../../components/ListViews";
 import { PeopleAvatars } from "../../components/PeopleAvatars";
 import { api } from "../../lib/api";
@@ -149,6 +150,8 @@ export function PipelineView({ me }: { me: Me }) {
   const drag = useRef<DragState | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const canWrite = canWriteCrm(me.user);
+  // Select mode (mock bulk-actions, frame 7): tick boxes on the cards, and no dragging until Done.
+  const [selecting, setSelecting] = useState(false);
 
   const allStages = board.data?.stages ?? [];
   const controls = useViewControls(saved, me.user, { stages: allStages });
@@ -156,6 +159,12 @@ export function PipelineView({ me }: { me: Me }) {
   const stages = saved.filters.stage ? allStages.filter((s) => s.id === saved.filters.stage) : allStages;
   const deals = board.data?.deals ?? [];
   const columns = board.data?.columns ?? {};
+  const bulk = useBulk({ list: "deals", me: me.user, loadedIds: deals.map((d) => d.id), total: null, query, onDone: () => void board.reload(), stages: allStages });
+  const ticked = bulk.selection?.picked;
+  function finishSelecting() {
+    bulk.clear();
+    setSelecting(false);
+  }
   // Show more answers after a wait: it adds to the board as it is then, and is dropped if the filters changed.
   const latest = useRef({ data: board.data, query });
   latest.current = { data: board.data, query };
@@ -223,6 +232,8 @@ export function PipelineView({ me }: { me: Me }) {
     const target = event.target as HTMLElement;
     const card = target.closest<HTMLElement>(".card");
     if (!card || target.closest(".more") || event.button !== 0) return;
+    // In select mode a card is ticked on click (onBoardClick), so a touch that starts a scroll ticks nothing.
+    if (selecting) return;
     const rect = card.getBoundingClientRect();
     drag.current = {
       dealId: card.dataset.id!,
@@ -236,6 +247,14 @@ export function PipelineView({ me }: { me: Me }) {
       overStageId: null,
     };
     if (canWrite) card.setPointerCapture(event.pointerId);
+  }
+
+  function onBoardClick(event: React.MouseEvent<HTMLDivElement>) {
+    if (!selecting) return;
+    const target = event.target as HTMLElement;
+    const card = target.closest<HTMLElement>(".card");
+    // The box ticks through its own change event.
+    if (card && !target.closest(".pick")) bulk.selection?.toggle(card.dataset.id!);
   }
 
   function onPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
@@ -328,7 +347,15 @@ export function PipelineView({ me }: { me: Me }) {
    */
   function onBoardKey(event: React.KeyboardEvent<HTMLDivElement>) {
     const card = (event.target as HTMLElement).closest<HTMLElement>(".card");
-    if (!card || event.target !== card || event.key !== "Enter") return;
+    if (!card || event.target !== card) return;
+    if (selecting) {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        bulk.selection?.toggle(card.dataset.id!);
+      }
+      return;
+    }
+    if (event.key !== "Enter") return;
     const moreButton = card.querySelector<HTMLButtonElement>(".more");
     if (moreButton) moreButton.click();
     else navigate(`/deals/${card.dataset.id}`);
@@ -355,13 +382,18 @@ export function PipelineView({ me }: { me: Me }) {
           <option value={ALL}>All currencies</option>
         </select>
         {canWrite && (
+          <button className="btn" type="button" aria-pressed={selecting} onClick={() => (selecting ? finishSelecting() : setSelecting(true))}>
+            {selecting ? "Done" : "Select"}
+          </button>
+        )}
+        {canWrite && (
           <button className="btn primary" type="button" onClick={() => setCreating({})} aria-label="New deal">
             <Icon name="plus" />
             <span className="hide-m">New deal</span>
           </button>
         )}
       </div>
-      {controls.line}
+      {bulk.line ?? controls.line}
       <div className="content board-wrap">
         {(board.error || error) && (
           <p className="err" role="alert" style={{ margin: "12px 20px 0" }}>
@@ -375,6 +407,7 @@ export function PipelineView({ me }: { me: Me }) {
           onPointerUp={() => endDrag(false)}
           onPointerCancel={() => endDrag(true)}
           onKeyDown={onBoardKey}
+          onClick={onBoardClick}
         >
           {stages.map((stage) => {
             const list = deals.filter((d) => d.stage.id === stage.id);
@@ -390,7 +423,13 @@ export function PipelineView({ me }: { me: Me }) {
                   </div>
                 </div>
                 {list.map((deal) => (
-                  <DealCard key={deal.id} deal={deal} canWrite={canWrite} onMenu={openMenu} />
+                  <DealCard
+                    key={deal.id}
+                    deal={deal}
+                    canWrite={canWrite}
+                    onMenu={openMenu}
+                    tick={selecting && ticked ? { ticked: ticked.has(deal.id), toggle: () => bulk.selection?.toggle(deal.id) } : null}
+                  />
                 ))}
                 {column.nextCursor && (
                   <button className="btn show-more" type="button" onClick={() => void showMore(stage.id)} disabled={loadingStage === stage.id}>
@@ -446,6 +485,7 @@ export function PipelineView({ me }: { me: Me }) {
           document.body,
         )}
       {controls.sheets}
+      {bulk.sheets}
       <DealForm
         open={creating !== null}
         stages={stages}
@@ -476,11 +516,22 @@ export function PipelineView({ me }: { me: Me }) {
 /** The card's left edge: red for an overdue task, amber for no next step or a long stay. A passed close date has none. */
 const EDGE_COLOR: Partial<Record<DealAttention, string>> = { task_overdue: "var(--bad)", stalled: "var(--warn)" };
 
-function DealCard({ deal, canWrite, onMenu }: { deal: Deal; canWrite: boolean; onMenu: (deal: Deal, trigger: HTMLElement) => void }) {
+interface CardTick {
+  ticked: boolean;
+  toggle: () => void;
+}
+
+function DealCard({ deal, canWrite, onMenu, tick }: { deal: Deal; canWrite: boolean; onMenu: (deal: Deal, trigger: HTMLElement) => void; tick: CardTick | null }) {
   const edge = deal.attention ? EDGE_COLOR[deal.attention] : undefined;
+  const className = ["card", edge ? "edge" : "", tick?.ticked ? "ticked" : ""].filter(Boolean).join(" ");
   return (
-    <article className={edge ? "card edge" : "card"} style={edge ? ({ "--c": edge } as CSSProperties) : undefined} data-id={deal.id} tabIndex={0} aria-label={deal.name}>
-      {canWrite && (
+    <article className={className} style={edge ? ({ "--c": edge } as CSSProperties) : undefined} data-id={deal.id} tabIndex={0} aria-label={deal.name}>
+      {tick && (
+        <label className="pick">
+          <input type="checkbox" aria-label={`Select ${deal.name}`} checked={tick.ticked} onChange={tick.toggle} />
+        </label>
+      )}
+      {canWrite && !tick && (
         <button className="more" type="button" aria-label={`Move ${deal.name}`} aria-haspopup="menu" onClick={(e) => onMenu(deal, e.currentTarget)}>
           <Icon name="dots" />
         </button>

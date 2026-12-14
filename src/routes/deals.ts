@@ -5,7 +5,7 @@ import { z } from "zod";
 import { auditStatement } from "../audit";
 import { requireUser } from "../auth/require-user";
 import { worksDealsSql } from "../auth/roles";
-import { archiveRoutes } from "../crm/archive";
+import { ARCHIVE_CONFIG, archiveRoutes } from "../crm/archive";
 import { ListPaging, VersionBody, notFound, pageOf, parseQuery, requireWriter, text, updatedSinceBinds, updatedSinceSql } from "../crm/common";
 import {
   BOARD_RANKED_SELECT,
@@ -342,6 +342,129 @@ async function dealDetail(db: D1Database, row: DealRow, access: { scope: string 
   };
 }
 
+export type DealUpdate = z.infer<typeof UpdateBody>;
+
+/** Applies one edit to an open deal with every rule the deal page's Save has. Shared by PATCH /:id and bulk actions. */
+export async function updateDeal(c: Context<AppEnv>, id: string, body: DealUpdate): Promise<DealRow> {
+  const actor = c.get("user");
+  const db = c.env.DB;
+  const current = await loadDeal(db, id);
+  assertOpenAndLive(current);
+
+  const next: ColumnValues = {};
+  if (body.name !== undefined) next.name = body.name;
+  if (body.amount !== undefined) next.amount = body.amount;
+  if (body.expectedClose !== undefined) next.expected_close = body.expectedClose;
+  if (body.nextStep !== undefined) next.next_step = body.nextStep;
+  const custom = await customUpdate(db, "deals", current.custom_values ?? "{}", body.custom);
+  if (custom) next.custom_values = custom.json;
+  if (body.currency !== undefined) {
+    await assertEnabledCurrency(db, body.currency);
+    next.currency = body.currency;
+  }
+  if (body.businessId !== undefined) {
+    await assertLiveProfile(db, body.businessId);
+    next.business_id = body.businessId;
+  }
+  // An Admin may have linked another rep's company or contact, which the rep can't pick themselves. With other
+  // reps' records visible, the form sends that link back unchanged on every save, so an unchanged link the
+  // reader is shown passes. Anything else is checked: with them hidden the form leaves the link out, and
+  // skipping the check for a matching id would let a rep test guesses of which hidden record is linked.
+  const related = await relatedScope(c);
+  const keepsShownLink = (id: string | null, currentId: string | null, currentOwner: string | null) => id !== null && id === currentId && canSee(related, currentOwner);
+  // The link already on the deal needs only to be visible (a team member sees it through this deal); a new link
+  // must come from the reader's own book (assertLinkable).
+  const assertKeepableOrLinkable = (table: "companies" | "contacts", id: string | null, currentId: string | null) =>
+    id === currentId ? assertVisible(c, table, id) : assertLinkable(c, table, id);
+  if (body.companyId !== undefined && !keepsShownLink(body.companyId, current.company_id, current.company_owner_id)) {
+    await assertLiveRecord(db, "companies", body.companyId);
+    await assertKeepableOrLinkable("companies", body.companyId, current.company_id);
+    next.company_id = body.companyId;
+  }
+  if (body.primaryContactId !== undefined && !keepsShownLink(body.primaryContactId, current.primary_contact_id, current.primary_owner_id)) {
+    await assertLiveRecord(db, "contacts", body.primaryContactId);
+    await assertKeepableOrLinkable("contacts", body.primaryContactId, current.primary_contact_id);
+    next.primary_contact_id = body.primaryContactId;
+  }
+  if (body.ownerId !== undefined) {
+    assertOwnerChangeAllowed(actor, current.owner_id, body.ownerId);
+    await assertActiveOwner(db, body.ownerId);
+    next.owner_id = body.ownerId;
+  }
+  const changed = changedFields(current as unknown as ColumnValues, next);
+  if (Object.keys(changed).length === 0) return current;
+
+  const newPrimary = typeof changed.primary_contact_id === "string" ? changed.primary_contact_id : null;
+  await versionedUpdate(db, {
+    table: "deals",
+    id,
+    expectedVersion: body.version,
+    set: changed,
+    actorId: actor.id,
+    audit: { action: "deal.updated", objectType: "deal", detail: withCustomFieldNames(changeDetail(current.owner_id, changed), custom?.changedNames ?? []) },
+    extraWhere: "outcome = 'open' AND archived_at IS NULL",
+    // The primary contact is always one of the deal's people. A new owner leaves the team (the owner is never a
+    // team row) and the previous owner joins it, so no one loses a deal they were working.
+    followUps: (writeId, at) => {
+      const guard = ifWritten("deals", id, writeId);
+      const statements: D1PreparedStatement[] = [];
+      if (newPrimary) {
+        statements.push(
+          db
+            .prepare(`INSERT OR IGNORE INTO deal_contacts (deal_id, contact_id, role, created_at) SELECT ?, ?, 'other', ? WHERE ${guard.sql}`)
+            .bind(id, newPrimary, at, ...guard.binds),
+        );
+      }
+      if ("owner_id" in changed) statements.push(...ownerChangeTeamStatements(db, "deals", id, { previousOwner: current.owner_id, nextOwner: body.ownerId ?? null }, actor.id, at, guard));
+      return statements;
+    },
+  });
+  return loadDeal(db, id);
+}
+
+export type StageMove = z.infer<typeof StageBody>;
+
+/** Moves an open deal to another stage and records the move in stage history, in one guarded batch. Shared by POST /:id/stage and bulk actions. */
+export async function moveDealStage(c: Context<AppEnv>, id: string, body: StageMove): Promise<DealRow> {
+  const db = c.env.DB;
+  const current = await loadDeal(db, id);
+  assertOpenAndLive(current);
+  const stageId = await resolveStage(db, body.stageId);
+  if (stageId === current.stage_id) return current;
+  const target = await db.prepare("SELECT name FROM stages WHERE id = ?").bind(stageId).first<{ name: string }>();
+  const actorId = c.get("user").id;
+  await versionedUpdate(db, {
+    table: "deals",
+    id,
+    expectedVersion: body.version,
+    set: { stage_id: stageId },
+    actorId,
+    audit: { action: "deal.stage_changed", objectType: "deal", detail: { stage: { from: current.stage_name, to: target?.name ?? "" } } },
+    extraWhere: "outcome = 'open' AND archived_at IS NULL",
+    followUps: (writeId, at) => {
+      const guard = ifWritten("deals", id, writeId);
+      return [
+        db.prepare("UPDATE deals SET stage_entered_at = ? WHERE id = ? AND last_write_id = ?").bind(at, id, writeId),
+        // The history row's key is the write id, so the same write can never be recorded twice.
+        db
+          .prepare(
+            `INSERT INTO deal_stage_history (write_id, deal_id, from_stage_id, to_stage_id, actor_id, at)
+             SELECT ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`,
+          )
+          .bind(writeId, id, current.stage_id, stageId, actorId, at, ...guard.binds),
+      ];
+    },
+  });
+  // The audit detail stores stage names, not ids, so the timeline still reads right after a rename.
+  const moved = await loadDeal(db, id);
+  await emitSafely(c.env, "deal.stage_changed", async () => ({
+    deal: await dealEventJson(db, moved),
+    from: { id: current.stage_id, name: current.stage_name },
+    to: { id: stageId, name: target?.name ?? "" },
+  }));
+  return moved;
+}
+
 export const dealRoutes = new Hono<AppEnv>()
   .use("*", requireUser)
   .use("/:id", guardRecord("deals"))
@@ -478,127 +601,10 @@ export const dealRoutes = new Hono<AppEnv>()
 
   .get("/:id", async (c) => c.json(await dealDetail(c.env.DB, await loadDeal(c.env.DB, c.req.param("id")), { scope: await ownerScope(c), related: await relatedScope(c) })))
 
-  .patch("/:id", requireWriter, async (c) => {
-    const body = await parseJson(c, UpdateBody);
-    const actor = c.get("user");
-    const db = c.env.DB;
-    const id = c.req.param("id");
-    const current = await loadDeal(db, id);
-    assertOpenAndLive(current);
-
-    const next: ColumnValues = {};
-    if (body.name !== undefined) next.name = body.name;
-    if (body.amount !== undefined) next.amount = body.amount;
-    if (body.expectedClose !== undefined) next.expected_close = body.expectedClose;
-    if (body.nextStep !== undefined) next.next_step = body.nextStep;
-    const custom = await customUpdate(db, "deals", current.custom_values ?? "{}", body.custom);
-    if (custom) next.custom_values = custom.json;
-    if (body.currency !== undefined) {
-      await assertEnabledCurrency(db, body.currency);
-      next.currency = body.currency;
-    }
-    if (body.businessId !== undefined) {
-      await assertLiveProfile(db, body.businessId);
-      next.business_id = body.businessId;
-    }
-    // An Admin may have linked another rep's company or contact, which the rep can't pick themselves. With other
-    // reps' records visible, the form sends that link back unchanged on every save, so an unchanged link the
-    // reader is shown passes. Anything else is checked: with them hidden the form leaves the link out, and
-    // skipping the check for a matching id would let a rep test guesses of which hidden record is linked.
-    const related = await relatedScope(c);
-    const keepsShownLink = (id: string | null, currentId: string | null, currentOwner: string | null) => id !== null && id === currentId && canSee(related, currentOwner);
-    // The link already on the deal needs only to be visible (a team member sees it through this deal); a new link
-    // must come from the reader's own book (assertLinkable).
-    const assertKeepableOrLinkable = (table: "companies" | "contacts", id: string | null, currentId: string | null) =>
-      id === currentId ? assertVisible(c, table, id) : assertLinkable(c, table, id);
-    if (body.companyId !== undefined && !keepsShownLink(body.companyId, current.company_id, current.company_owner_id)) {
-      await assertLiveRecord(db, "companies", body.companyId);
-      await assertKeepableOrLinkable("companies", body.companyId, current.company_id);
-      next.company_id = body.companyId;
-    }
-    if (body.primaryContactId !== undefined && !keepsShownLink(body.primaryContactId, current.primary_contact_id, current.primary_owner_id)) {
-      await assertLiveRecord(db, "contacts", body.primaryContactId);
-      await assertKeepableOrLinkable("contacts", body.primaryContactId, current.primary_contact_id);
-      next.primary_contact_id = body.primaryContactId;
-    }
-    if (body.ownerId !== undefined) {
-      assertOwnerChangeAllowed(actor, current.owner_id, body.ownerId);
-      await assertActiveOwner(db, body.ownerId);
-      next.owner_id = body.ownerId;
-    }
-    const changed = changedFields(current as unknown as ColumnValues, next);
-    if (Object.keys(changed).length === 0) return c.json({ deal: dealJson(current, await relatedScope(c)) });
-
-    const newPrimary = typeof changed.primary_contact_id === "string" ? changed.primary_contact_id : null;
-    await versionedUpdate(db, {
-      table: "deals",
-      id,
-      expectedVersion: body.version,
-      set: changed,
-      actorId: actor.id,
-      audit: { action: "deal.updated", objectType: "deal", detail: withCustomFieldNames(changeDetail(current.owner_id, changed), custom?.changedNames ?? []) },
-      extraWhere: "outcome = 'open' AND archived_at IS NULL",
-      // The primary contact is always one of the deal's people. A new owner leaves the team (the owner is never a
-      // team row) and the previous owner joins it, so no one loses a deal they were working.
-      followUps: (writeId, at) => {
-        const guard = ifWritten("deals", id, writeId);
-        const statements: D1PreparedStatement[] = [];
-        if (newPrimary) {
-          statements.push(
-            db
-              .prepare(`INSERT OR IGNORE INTO deal_contacts (deal_id, contact_id, role, created_at) SELECT ?, ?, 'other', ? WHERE ${guard.sql}`)
-              .bind(id, newPrimary, at, ...guard.binds),
-          );
-        }
-        if ("owner_id" in changed) statements.push(...ownerChangeTeamStatements(db, "deals", id, { previousOwner: current.owner_id, nextOwner: body.ownerId ?? null }, actor.id, at, guard));
-        return statements;
-      },
-    });
-    return c.json({ deal: dealJson(await loadDeal(db, id), await relatedScope(c)) });
-  })
+  .patch("/:id", requireWriter, async (c) => c.json({ deal: dealJson(await updateDeal(c, c.req.param("id"), await parseJson(c, UpdateBody)), await relatedScope(c)) }))
 
   /** Moves an open deal to another stage and records the move in stage history, in one guarded batch. */
-  .post("/:id/stage", requireWriter, async (c) => {
-    const body = await parseJson(c, StageBody);
-    const db = c.env.DB;
-    const id = c.req.param("id");
-    const current = await loadDeal(db, id);
-    assertOpenAndLive(current);
-    const stageId = await resolveStage(db, body.stageId);
-    if (stageId === current.stage_id) return c.json({ deal: dealJson(current, await relatedScope(c)) });
-    const target = await db.prepare("SELECT name FROM stages WHERE id = ?").bind(stageId).first<{ name: string }>();
-    const actorId = c.get("user").id;
-    await versionedUpdate(db, {
-      table: "deals",
-      id,
-      expectedVersion: body.version,
-      set: { stage_id: stageId },
-      actorId,
-      audit: { action: "deal.stage_changed", objectType: "deal", detail: { stage: { from: current.stage_name, to: target?.name ?? "" } } },
-      extraWhere: "outcome = 'open' AND archived_at IS NULL",
-      followUps: (writeId, at) => {
-        const guard = ifWritten("deals", id, writeId);
-        return [
-          db.prepare("UPDATE deals SET stage_entered_at = ? WHERE id = ? AND last_write_id = ?").bind(at, id, writeId),
-          // The history row's key is the write id, so the same write can never be recorded twice.
-          db
-            .prepare(
-              `INSERT INTO deal_stage_history (write_id, deal_id, from_stage_id, to_stage_id, actor_id, at)
-               SELECT ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`,
-            )
-            .bind(writeId, id, current.stage_id, stageId, actorId, at, ...guard.binds),
-        ];
-      },
-    });
-    // The audit detail stores stage names, not ids, so the timeline still reads right after a rename.
-    const moved = await loadDeal(db, id);
-    await emitSafely(c.env, "deal.stage_changed", async () => ({
-      deal: await dealEventJson(db, moved),
-      from: { id: current.stage_id, name: current.stage_name },
-      to: { id: stageId, name: target?.name ?? "" },
-    }));
-    return c.json({ deal: dealJson(moved, await relatedScope(c)) });
-  })
+  .post("/:id/stage", requireWriter, async (c) => c.json({ deal: dealJson(await moveDealStage(c, c.req.param("id"), await parseJson(c, StageBody)), await relatedScope(c)) }))
 
   .post("/:id/won", requireWriter, async (c) => {
     const body = await parseJson(c, WonBody);
@@ -795,7 +801,7 @@ export const dealRoutes = new Hono<AppEnv>()
     return c.json({ ok: true });
   })
 
-  .route("/", archiveRoutes({ table: "deals", objectType: "deal" }));
+  .route("/", archiveRoutes(ARCHIVE_CONFIG.deals));
 
 interface CloseInput {
   outcome: "won" | "lost";

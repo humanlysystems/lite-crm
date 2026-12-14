@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { Icon } from "../../components/Icon";
+import { useBulk } from "../../components/BulkActions";
 import { useListView, useViewControls } from "../../components/ListViews";
 import { OwnerAvatar } from "../../components/OwnerAvatar";
 import { type Column, RecordList } from "../../components/RecordList";
@@ -38,6 +39,16 @@ export function CompaniesView({ me, selectedId }: { me: SessionUser; selectedId:
   const saved = useListView("companies");
   const controls = useViewControls(saved, me, {});
   const list = usePaged<Company>(saved.query === null ? null : `/api/companies?${saved.query}`, "companies");
+  const bulk = useBulk({
+    list: "companies",
+    me,
+    loadedIds: list.rows?.map((row) => row.id) ?? [],
+    total: list.total,
+    query: saved.query,
+    onDone: () => {
+      void list.reload();
+    },
+  });
   const close = useCallback(() => navigate("/companies"), []);
   const canWrite = canWriteCrm(me);
 
@@ -55,7 +66,7 @@ export function CompaniesView({ me, selectedId }: { me: SessionUser; selectedId:
           </button>
         )}
       </div>
-      {controls.line}
+      {bulk.line ?? controls.line}
       <div className="content">
         {list.error && <p className="err" role="alert" style={{ padding: "0 20px" }}>{list.error}</p>}
         {list.rows && (
@@ -68,6 +79,8 @@ export function CompaniesView({ me, selectedId }: { me: SessionUser; selectedId:
             onClose={close}
             more={list.more}
             total={list.total}
+            selection={bulk.selection}
+            rowLabel={(c) => c.name}
             empty={
               hasFilters(saved.filters) ? (
                 <span>No companies match these filters.</span>
@@ -94,6 +107,7 @@ export function CompaniesView({ me, selectedId }: { me: SessionUser; selectedId:
         )}
       </div>
       {controls.sheets}
+      {bulk.sheets}
       <CompanyForm
         open={creating}
         onClose={() => setCreating(false)}

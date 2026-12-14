@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Icon } from "../../components/Icon";
+import { useBulk } from "../../components/BulkActions";
 import { useListView, useViewControls } from "../../components/ListViews";
 import { api } from "../../lib/api";
 import { PeopleAvatars } from "../../components/PeopleAvatars";
@@ -61,6 +62,17 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
   const [creating, setCreating] = useState(false);
   const [flash, setFlash] = useState("");
   const list = usePaged<Lead>(saved.query === null ? null : `/api/leads?${saved.query}`, "leads");
+  const bulk = useBulk({
+    list: "leads",
+    me,
+    loadedIds: list.rows?.map((row) => row.id) ?? [],
+    total: list.total,
+    query: saved.query,
+    onDone: () => {
+      announceLeadsChanged();
+          void list.reload();
+    },
+  });
   const counts = useLeadCounts();
   const close = useCallback(() => navigate("/leads"), []);
   const canWrite = canWriteCrm(me);
@@ -92,7 +104,7 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
           </button>
         )}
       </div>
-      {controls.line}
+      {bulk.line ?? controls.line}
       <div className="content">
         {list.error && <p className="err" role="alert" style={{ padding: "0 20px" }}>{list.error}</p>}
         {list.rows && (
@@ -108,6 +120,8 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
             onClose={close}
             more={list.more}
             total={list.total}
+            selection={bulk.selection}
+            rowLabel={(l) => l.name || l.email || "lead"}
             empty={
               hasFilters(saved.filters) ? (
                 <span>No leads match these filters.</span>
@@ -144,6 +158,7 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
         )}
       </div>
       {controls.sheets}
+      {bulk.sheets}
       <LeadForm
         open={creating}
         onClose={() => setCreating(false)}
