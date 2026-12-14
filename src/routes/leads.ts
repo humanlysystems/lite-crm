@@ -7,6 +7,7 @@ import { ConvertBody, convertLead } from "../crm/convert";
 import { ListPaging, VersionBody, firstPageTotal, notFound, pageOf, parseQuery, requireWriter, text, updatedSinceBinds, updatedSinceSql } from "../crm/common";
 import { LEAD_SELECT, type LeadRow, OPEN_STATUS_SQL, createLead, leadJson, suggestedCompanyFor } from "../crm/leads";
 import { CustomChangesBody, customUpdate, withCustomFieldNames } from "../crm/custom-fields";
+import { CommonFilterParams, createdSql, customFiltersSql, joinSql, ownerSql } from "../crm/list-filters";
 import { normaliseEmail } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
@@ -39,8 +40,17 @@ const CreateBody = LeadFields.refine((b) => (b.name ?? "") !== "" || (b.email ??
 const UpdateBody = LeadFields.extend({ status: EditableStatus.optional(), ...VersionBody.shape });
 
 const ListParams = ListPaging.extend({
+  ...CommonFilterParams.shape,
   view: z.enum(["open", "unassigned", "all"]).default("open"),
-  owner: z.enum(["me", "anyone"]).default("anyone"),
+  // Comma-separated statuses, from the Filter sheet: "new,working" is "New or Working".
+  status: z
+    .string()
+    .max(80)
+    .transform((text) => text.split(","))
+    .pipe(z.array(z.enum(["new", "working", "qualified", "disqualified", "converted"])).max(5))
+    .optional(),
+  // A lead's source site as the list shows it; "" is a lead added by hand (shown as Manual).
+  site: z.string().max(200).optional(),
 });
 
 const VIEW_SQL = {
@@ -77,12 +87,18 @@ export const leadRoutes = new Hono<AppEnv>()
   .use("/:id/*", guardRecord("leads"))
 
   .get("/", async (c) => {
-    const params = parseQuery(ListParams, c.req.query());
-    // "Mine": leads the reader owns or is on the team of, the same test as what a limited rep may see.
-    const mine = visibleFilter(params.owner === "me" ? c.get("user").id : null, "leads", "l");
+    const query = c.req.query();
+    const params = parseQuery(ListParams, query);
     const scope = visibleFilter(await ownerScope(c), "leads", "l");
-    const where = `l.archived_at IS NULL AND ${VIEW_SQL[params.view]}${mine.sql}${scope.sql}${updatedSinceSql("l")}`;
-    const filterBinds = [...mine.binds, ...scope.binds, ...updatedSinceBinds(params.updatedSince)];
+    const filters = joinSql(
+      ownerSql(params.owner, c.get("user").id, "leads", "l"),
+      params.status ? { sql: ` AND l.status IN (${params.status.map(() => "?").join(",")})`, binds: params.status } : { sql: "", binds: [] },
+      params.site === undefined ? { sql: "", binds: [] } : { sql: " AND l.source_site = ?", binds: [params.site] },
+      createdSql("l", params.createdFrom, params.createdTo),
+      await customFiltersSql(c.env.DB, "leads", query, "l"),
+    );
+    const where = `l.archived_at IS NULL AND ${VIEW_SQL[params.view]}${filters.sql}${scope.sql}${updatedSinceSql("l")}`;
+    const filterBinds = [...filters.binds, ...scope.binds, ...updatedSinceBinds(params.updatedSince)];
     const [{ results }, total] = await Promise.all([
       c.env.DB.prepare(`${LEAD_SELECT} WHERE ${where} AND (? IS NULL OR l.id < ?) ORDER BY l.id DESC LIMIT ${params.limit + 1}`)
         .bind(...filterBinds, params.cursor ?? null, params.cursor ?? null)
@@ -91,6 +107,18 @@ export const leadRoutes = new Hono<AppEnv>()
     ]);
     const page = pageOf(results, params.limit);
     return c.json({ leads: page.items.map(leadJson), nextCursor: page.nextCursor, total });
+  })
+
+  // The Filter sheet's Source choices: the sites the person's leads came from, most leads first.
+  .get("/sources", async (c) => {
+    const scope = visibleFilter(await ownerScope(c), "leads", "l");
+    const { results } = await c.env.DB.prepare(
+      `SELECT l.source_site AS site FROM leads l WHERE l.archived_at IS NULL AND l.source_site <> ''${scope.sql}
+        GROUP BY l.source_site ORDER BY COUNT(*) DESC, l.source_site LIMIT 50`,
+    )
+      .bind(...scope.binds)
+      .all<{ site: string }>();
+    return c.json({ sites: results.map((r) => r.site) });
   })
 
   // For the sidebar badge and the filter labels, within the person's scope.

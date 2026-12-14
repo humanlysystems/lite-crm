@@ -19,6 +19,7 @@ import {
 } from "../crm/common";
 import { guardRecord, ownerScope, relatedScope, visibleColumn, visibleFilter } from "../crm/visibility";
 import { CustomChangesBody, customUpdate, parseCustomValues, withCustomFieldNames } from "../crm/custom-fields";
+import { CommonFilterParams, createdSql, customFiltersSql, joinSql, ownerSql } from "../crm/list-filters";
 import { InvalidDomainError, normaliseDomain } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
@@ -97,10 +98,16 @@ export const companyRoutes = new Hono<AppEnv>()
   .use("/:id/*", guardRecord("companies"))
 
   .get("/", async (c) => {
-    const { cursor, limit, updatedSince } = parseQuery(ListQuery, c.req.query());
+    const query = c.req.query();
+    const { cursor, limit, updatedSince, owner, createdFrom, createdTo } = parseQuery(ListQuery.extend(CommonFilterParams.shape), query);
     const scope = visibleFilter(await ownerScope(c), "companies", "c");
-    const where = `c.archived_at IS NULL${scope.sql}${updatedSinceSql("c")}`;
-    const filterBinds = [...scope.binds, ...updatedSinceBinds(updatedSince)];
+    const filters = joinSql(
+      ownerSql(owner, c.get("user").id, "companies", "c"),
+      createdSql("c", createdFrom, createdTo),
+      await customFiltersSql(c.env.DB, "companies", query, "c"),
+    );
+    const where = `c.archived_at IS NULL${filters.sql}${scope.sql}${updatedSinceSql("c")}`;
+    const filterBinds = [...filters.binds, ...scope.binds, ...updatedSinceBinds(updatedSince)];
     const [{ results }, total] = await Promise.all([
       c.env.DB.prepare(
         `SELECT c.*, o.name AS owner_name, o.email AS owner_email,

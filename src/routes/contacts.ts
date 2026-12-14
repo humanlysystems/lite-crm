@@ -7,6 +7,7 @@ import { ListQuery, type OwnerColumns, VersionBody, firstPageTotal, notFound, ow
 import { assertLinkable, assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleColumn, visibleFilter, visibleSqlWithParam } from "../crm/visibility";
 import { CustomChangesBody, customUpdate, parseCustomValues, withCustomFieldNames } from "../crm/custom-fields";
 import { LinkedInUrlSchema } from "../crm/linkedin-url";
+import { CommonFilterParams, createdSql, customFiltersSql, joinSql, ownerSql } from "../crm/list-filters";
 import { normaliseEmail } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
@@ -32,6 +33,8 @@ const CreateBody = ContactFields.refine((b) => (b.firstName ?? "") !== "" || (b.
   message: "name or email required",
 });
 const UpdateBody = ContactFields.extend(VersionBody.shape);
+
+const ContactListParams = ListQuery.extend({ ...CommonFilterParams.shape, company: z.string().max(64).optional() });
 
 interface ContactRow extends OwnerColumns {
   id: string;
@@ -100,13 +103,20 @@ export const contactRoutes = new Hono<AppEnv>()
   .use("/:id/*", guardRecord("contacts"))
 
   .get("/", async (c) => {
-    const { cursor, limit, updatedSince } = parseQuery(ListQuery, c.req.query());
+    const query = c.req.query();
+    const { cursor, limit, updatedSince, owner, createdFrom, createdTo, company } = parseQuery(ContactListParams, query);
     const ownScope = await ownerScope(c);
+    const filters = joinSql(
+      ownerSql(owner, c.get("user").id, "contacts", "p"),
+      company ? { sql: " AND p.company_id = ?", binds: [company] } : { sql: "", binds: [] },
+      createdSql("p", createdFrom, createdTo),
+      await customFiltersSql(c.env.DB, "contacts", query, "p"),
+    );
     const scope = visibleFilter(ownScope, "contacts", "p");
     // Whether the reader may see each contact's company another way (a deal they work), as the detail page asks.
     const companyVisible = visibleColumn(ownScope, "companies", "co");
-    const where = `p.archived_at IS NULL${scope.sql}${updatedSinceSql("p")}`;
-    const filterBinds = [...scope.binds, ...updatedSinceBinds(updatedSince)];
+    const where = `p.archived_at IS NULL${filters.sql}${scope.sql}${updatedSinceSql("p")}`;
+    const filterBinds = [...filters.binds, ...scope.binds, ...updatedSinceBinds(updatedSince)];
     const [{ results }, total] = await Promise.all([
       c.env.DB.prepare(
         `${selectContacts(`, ${companyVisible.sql} AS company_visible`)}

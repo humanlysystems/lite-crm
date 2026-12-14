@@ -1,11 +1,13 @@
 import { useCallback, useState } from "react";
 import { Icon } from "../../components/Icon";
+import { useListView, useViewControls } from "../../components/ListViews";
 import { OwnerAvatar } from "../../components/OwnerAvatar";
 import { type Column, RecordList } from "../../components/RecordList";
 import type { Company } from "../../lib/crm";
 import { navigate } from "../../lib/router";
 import { canWriteCrm, type SessionUser } from "../../lib/types";
 import { usePaged } from "../../lib/use-paged";
+import { hasFilters } from "../../lib/views";
 import { CompanyForm } from "./CompanyForm";
 import { CompanyPanel } from "./CompanyPanel";
 
@@ -33,7 +35,9 @@ const COLUMNS: Column<Company>[] = [
 
 export function CompaniesView({ me, selectedId }: { me: SessionUser; selectedId: string | null }) {
   const [creating, setCreating] = useState(false);
-  const list = usePaged<Company>("/api/companies", "companies");
+  const saved = useListView("companies");
+  const controls = useViewControls(saved, me, {});
+  const list = usePaged<Company>(saved.query === null ? null : `/api/companies?${saved.query}`, "companies");
   const close = useCallback(() => navigate("/companies"), []);
   const canWrite = canWriteCrm(me);
 
@@ -41,6 +45,8 @@ export function CompaniesView({ me, selectedId }: { me: SessionUser; selectedId:
     <>
       <div className="toolbar">
         <h2>Companies</h2>
+        {controls.viewsButton}
+        {controls.filterButton}
         <div className="spacer" />
         {canWrite && (
           <button className="btn primary" type="button" onClick={() => setCreating(true)} aria-label="New company">
@@ -49,6 +55,7 @@ export function CompaniesView({ me, selectedId }: { me: SessionUser; selectedId:
           </button>
         )}
       </div>
+      {controls.line}
       <div className="content">
         {list.error && <p className="err" role="alert" style={{ padding: "0 20px" }}>{list.error}</p>}
         {list.rows && (
@@ -62,10 +69,14 @@ export function CompaniesView({ me, selectedId }: { me: SessionUser; selectedId:
             more={list.more}
             total={list.total}
             empty={
+              hasFilters(saved.filters) ? (
+                <span>No companies match these filters.</span>
+              ) : (
               <>
                 <b>No companies yet</b>
                 <span>The companies you sell to will show here.</span>
               </>
+              )
             }
             panel={
               selectedId && (
@@ -82,6 +93,7 @@ export function CompaniesView({ me, selectedId }: { me: SessionUser; selectedId:
           />
         )}
       </div>
+      {controls.sheets}
       <CompanyForm
         open={creating}
         onClose={() => setCreating(false)}

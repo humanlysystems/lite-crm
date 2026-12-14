@@ -30,6 +30,7 @@ import {
   todayUtc,
 } from "../crm/deals";
 import { newDealCurrency } from "../crm/currencies";
+import { CommonFilterParams, createdSql, customFiltersSql, dealAmountSql, expectedCloseSql, joinSql, ownerSql } from "../crm/list-filters";
 import { addMemberStatements, ownerChangeTeamStatements, removeMemberStatements } from "../crm/teams";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
@@ -65,8 +66,10 @@ const ListParams = ListPaging.extend({
   owner: z.enum(["me", "anyone"]).default("anyone"),
   cursor: Id.optional(),
 });
-const BoardParams = z.object({ owner: z.enum(["me", "anyone"]).default("anyone") });
+/** The board's filters (mock saved-views, frame 6). `amount` and `close` are list-filters ranges. */
+const BoardParams = CommonFilterParams.extend({ stage: Id.optional(), amount: z.string().max(80).optional(), close: z.string().max(80).optional() });
 const BoardColumnParams = BoardParams.extend({ stage: Id, cursor: z.string().max(128).optional() });
+type BoardFilterParams = z.infer<typeof BoardParams>;
 
 /** How many cards each Pipeline column loads at a time (mock external-and-paging, frame 4). */
 const BOARD_COLUMN_PAGE = 50;
@@ -133,11 +136,18 @@ const OWNER_ME_SQL = " AND (d.owner_id = ? OR EXISTS (SELECT 1 FROM deal_team mt
 
 const VIEW_SQL = { open: "d.outcome = 'open'", won: "d.outcome = 'won'", lost: "d.outcome = 'lost'", all: "1 = 1" } as const;
 
-/** The board's open, live deals the reader may see; "Mine" narrows it to deals they own or are on the team of. */
-function boardFilter(c: Context<AppEnv>, mine: boolean, owner: string | null): { sql: string; binds: string[] } {
+/** The board's open, live deals the reader may see, narrowed by the board's filters. */
+async function boardFilter(c: Context<AppEnv>, params: BoardFilterParams, owner: string | null): Promise<{ sql: string; binds: unknown[] }> {
   const scope = visibleFilter(owner, "deals", "d");
-  const me = c.get("user").id;
-  return { sql: `d.archived_at IS NULL AND d.outcome = 'open'${mine ? OWNER_ME_SQL : ""}${scope.sql}`, binds: [...(mine ? [me, me] : []), ...scope.binds] };
+  const filters = joinSql(
+    ownerSql(params.owner, c.get("user").id, "deals", "d"),
+    params.stage ? { sql: " AND d.stage_id = ?", binds: [params.stage] } : { sql: "", binds: [] },
+    dealAmountSql(params.amount),
+    expectedCloseSql("d", params.close),
+    createdSql("d", params.createdFrom, params.createdTo),
+    await customFiltersSql(c.env.DB, "deals", c.req.query(), "d"),
+  );
+  return { sql: `d.archived_at IS NULL AND d.outcome = 'open'${filters.sql}${scope.sql}`, binds: [...filters.binds, ...scope.binds] };
 }
 
 /** Board rows as cards: the deal, plus whether it needs attention (an overdue task, a long stay). */
@@ -366,7 +376,7 @@ export const dealRoutes = new Hono<AppEnv>()
   .get("/board", async (c) => {
     const params = parseQuery(BoardParams, c.req.query());
     const owner = await ownerScope(c);
-    const filter = boardFilter(c, params.owner === "me", owner);
+    const filter = await boardFilter(c, params, owner);
     const [stages, ranked, sums] = await c.env.DB.batch([
       c.env.DB.prepare("SELECT id, name, probability FROM stages WHERE archived_at IS NULL ORDER BY position"),
       c.env.DB.prepare(
@@ -397,7 +407,7 @@ export const dealRoutes = new Hono<AppEnv>()
   .get("/board/column", async (c) => {
     const params = parseQuery(BoardColumnParams, c.req.query());
     const owner = await ownerScope(c);
-    const filter = boardFilter(c, params.owner === "me", owner);
+    const filter = await boardFilter(c, params, owner);
     const after = params.cursor ? parseBoardCursor(params.cursor) : null;
     const { results } = await c.env.DB.prepare(
       `${BOARD_SELECT} WHERE ${filter.sql} AND d.stage_id = ?${after ? " AND (d.stage_entered_at > ? OR (d.stage_entered_at = ? AND d.id > ?))" : ""}
