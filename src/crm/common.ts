@@ -12,7 +12,24 @@ export const VersionBody = z.object({ version: z.number().int().positive() });
 /** Optional text field: trimmed, capped, absent stays absent. */
 export const text = (max: number) => z.string().trim().max(max);
 
-export const ListQuery = z.object({ cursor: z.string().max(64).optional() });
+/**
+ * Paging every record list shares. `limit` and `updatedSince` are for the records API (docs/api.md): the app always
+ * asks for the default page, and `updatedSince` lets a sync fetch only what changed.
+ */
+export const ListPaging = z.object({
+  cursor: z.string().max(64).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(PAGE_SIZE),
+  updatedSince: z.iso.datetime({ offset: true }).optional(),
+});
+
+export const ListQuery = ListPaging;
+
+/** The list's filter on `updated_at`, bound as two copies of the same value (null matches everything). */
+export const updatedSinceSql = (alias: string) => ` AND (? IS NULL OR ${alias}.updated_at >= ?)`;
+export const updatedSinceBinds = (since: string | undefined) => {
+  const iso = since ? new Date(since).toISOString() : null;
+  return [iso, iso];
+};
 
 export interface OwnerJson {
   id: string;
@@ -31,10 +48,10 @@ export function ownerJson(row: OwnerColumns): OwnerJson | null {
   return row.owner_id ? { id: row.owner_id, name: row.owner_name ?? "", email: row.owner_email ?? "" } : null;
 }
 
-/** Splits a fetched page (PAGE_SIZE + 1 rows) into the page and the cursor for the next one. */
-export function pageOf<T extends { id: string }>(rows: T[]): { items: T[]; nextCursor: string | null } {
-  const items = rows.slice(0, PAGE_SIZE);
-  return { items, nextCursor: rows.length > PAGE_SIZE ? items.at(-1)!.id : null };
+/** Splits a fetched page (size + 1 rows) into the page and the cursor for the next one. */
+export function pageOf<T extends { id: string }>(rows: T[], size = PAGE_SIZE): { items: T[]; nextCursor: string | null } {
+  const items = rows.slice(0, size);
+  return { items, nextCursor: rows.length > size ? items.at(-1)!.id : null };
 }
 
 /**

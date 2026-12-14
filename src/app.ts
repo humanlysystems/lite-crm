@@ -12,6 +12,7 @@ import { directoryRoutes } from "./routes/directory";
 import { embedRoutes } from "./intake/embed";
 import { formRoutes } from "./intake/form-route";
 import { v1Routes } from "./intake/v1-routes";
+import { recordApiRoutes } from "./api/records";
 import { intakeAdminRoutes } from "./routes/intake-admin";
 import { webhookRoutes } from "./routes/webhooks";
 import { taskRoutes } from "./routes/tasks";
@@ -83,6 +84,8 @@ app.route("/", legalRoutes);
 app.route("/f", formRoutes);
 app.route("/", embedRoutes);
 app.route("/v1", v1Routes);
+// Records API (docs/api.md): keys only, no session; POST /v1/leads above stays lead intake.
+app.route("/v1", recordApiRoutes);
 // Public invoice view by token (design §7): no session.
 app.route("/i", invoiceViewRoutes);
 // Payment provider webhooks: signed by the provider, never a session or the CSRF guard.

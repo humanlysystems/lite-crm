@@ -1,4 +1,6 @@
 import { type Context, Hono } from "hono";
+import { allows } from "../api/access";
+import { type ApiKeyRecord, authenticateApiKey } from "../api/keys";
 import type { CreateLeadResult } from "../crm/leads";
 import { sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
@@ -12,7 +14,6 @@ import { parseMapping } from "./repo";
 import { readBodyCapped } from "../lib/body";
 import { MAX_INTAKE_BYTES, readSubmission } from "./form-route";
 
-const invalidKey = () => new AppError(401, "invalid_key", "Send a valid API key as `Authorization: Bearer <key>`.");
 const invalidSecret = () => new AppError(401, "invalid_secret", "The hook secret is missing or wrong.");
 
 function bearer(c: Context<AppEnv>): string | null {
@@ -32,24 +33,10 @@ const leadAnswer = (c: Context<AppEnv>, result: CreateLeadResult) =>
 
 // ---------- POST /v1/leads ----------
 
-interface ApiKeyRow {
-  id: string;
-  name: string;
-  scopes: string;
-  default_owner_id: string | null;
-}
-
-async function authenticateKey(c: Context<AppEnv>): Promise<ApiKeyRow> {
-  const key = bearer(c);
-  if (!key || !key.startsWith("lcrm_") || key.length > 100) throw invalidKey();
-  const row = await c.env.DB.prepare("SELECT id, name, scopes, default_owner_id FROM api_keys WHERE key_hash = ? AND archived_at IS NULL")
-    .bind(await sha256Hex(key))
-    .first<ApiKeyRow>();
-  if (!row) throw invalidKey();
-  if (!(JSON.parse(row.scopes) as string[]).includes("leads:write")) {
-    throw new AppError(403, "forbidden", "This key can't create leads.");
-  }
-  return row;
+async function authenticateKey(c: Context<AppEnv>): Promise<ApiKeyRecord> {
+  const key = await authenticateApiKey(c);
+  if (!allows(key.access, "leads", "create")) throw new AppError(403, "forbidden", "This key can't create leads.");
+  return key;
 }
 
 /**
@@ -122,7 +109,7 @@ async function postLead(c: Context<AppEnv>): Promise<Response> {
     const { mapped, formLabel, siteLabel } = mapApiBody(body);
     // `site` lets a website's server name itself ("criuslogic.com") instead of the generic "API". It is only a
     // label from an authenticated key: the lead's channel still comes from referrer and UTM fields.
-    const source = { site: siteLabel || "API", form: formLabel || apiKey.name, defaultOwnerId: apiKey.default_owner_id, ref: apiKey.id };
+    const source = { site: siteLabel || "API", form: formLabel || apiKey.name, defaultOwnerId: apiKey.defaultOwnerId, ref: apiKey.id };
     const result = await intakeLead(c.env, mapped, source, body);
     const statements = [c.env.DB.prepare("UPDATE api_keys SET last_used_at = ? WHERE id = ?").bind(nowIso(), apiKey.id)];
     if (idempotencyKey) {

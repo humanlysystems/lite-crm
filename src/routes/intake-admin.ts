@@ -3,6 +3,7 @@ import { z } from "zod";
 import { auditStatement } from "../audit";
 import { assertRecentSignIn, requireRecentSignIn } from "../auth/recent-sign-in";
 import { requireRole, requireUser } from "../auth/require-user";
+import { AccessBody, allows, hasAnyAccess, needsActor, parseAccess } from "../api/access";
 import { notFound, text } from "../crm/common";
 import { assertActiveOwner } from "../crm/owners";
 import { isLeadField } from "../intake/fields";
@@ -40,7 +41,13 @@ const FormBody = FormFields.extend({
   defaultOwnerId: OwnerId.default(null),
 });
 const FormPatch = FormFields.partial();
-const KeyBody = z.object({ name: text(120).min(1), defaultOwnerId: OwnerId.default(null) });
+const KeyBody = z.object({
+  name: text(120).min(1),
+  defaultOwnerId: OwnerId.default(null),
+  // A key made without saying otherwise does what every key did before the records API: create leads only.
+  access: AccessBody.default({ leads: "create" }),
+  actsAsUserId: OwnerId.default(null),
+});
 const HookFields = z.object({ name: text(120).min(1), fieldMapping: Mapping, defaultOwnerId: OwnerId });
 const HookBody = HookFields.extend({
   preset: z.enum(["generic", "google_ads"]),
@@ -70,6 +77,12 @@ async function leadsThisMonth(db: D1Database): Promise<Map<string, number>> {
     .bind(monthStart())
     .all<{ ref: string; n: number }>();
   return new Map(results.map((r) => [r.ref, r.n]));
+}
+
+async function assertActivePerson(db: D1Database, userId: string | null): Promise<void> {
+  if (userId === null) return;
+  const row = await db.prepare("SELECT 1 AS yes FROM users WHERE id = ? AND active = 1").bind(userId).first();
+  if (!row) throw new AppError(400, "invalid_person", "Pick an active person for the key to act as.");
 }
 
 interface OwnedRow {
@@ -257,10 +270,22 @@ export const intakeAdminRoutes = new Hono<AppEnv>()
   .get("/api-keys", async (c) => {
     const [{ results }, counts] = await Promise.all([
       c.env.DB.prepare(
-        `SELECT k.id, k.name, k.key_prefix, k.scopes, k.last_used_at, k.created_at, k.default_owner_id, o.name AS owner_name, o.email AS owner_email
-           FROM api_keys k LEFT JOIN users o ON o.id = k.default_owner_id
+        `SELECT k.id, k.name, k.key_prefix, k.access, k.acts_as_user_id, a.name AS acts_as_name, k.last_used_at, k.created_at, k.default_owner_id,
+                o.name AS owner_name, o.email AS owner_email
+           FROM api_keys k LEFT JOIN users o ON o.id = k.default_owner_id LEFT JOIN users a ON a.id = k.acts_as_user_id
           WHERE k.archived_at IS NULL ORDER BY k.created_at DESC`,
-      ).all<{ id: string; name: string; key_prefix: string; scopes: string; last_used_at: string | null; created_at: string } & OwnedRow>(),
+      ).all<
+        {
+          id: string;
+          name: string;
+          key_prefix: string;
+          access: string;
+          acts_as_user_id: string | null;
+          acts_as_name: string | null;
+          last_used_at: string | null;
+          created_at: string;
+        } & OwnedRow
+      >(),
       leadsThisMonth(c.env.DB),
     ]);
     return c.json({
@@ -268,28 +293,36 @@ export const intakeAdminRoutes = new Hono<AppEnv>()
         id: k.id,
         name: k.name,
         prefix: k.key_prefix,
-        scopes: JSON.parse(k.scopes) as string[],
+        access: parseAccess(k.access),
+        actsAs: k.acts_as_user_id ? { id: k.acts_as_user_id, name: k.acts_as_name ?? "" } : null,
         defaultOwner: ownerOf(k),
         lastUsedAt: k.last_used_at,
         createdAt: k.created_at,
         leadsThisMonth: counts.get(k.id) ?? 0,
       })),
-      endpoint: `${c.env.APP_ORIGIN}/v1/leads`,
+      endpoint: `${c.env.APP_ORIGIN}/v1`,
     });
   })
 
   // A new key reaches outside the app and outlives every session, so it needs a fresh sign-in.
   .post("/api-keys", requireRecentSignIn(), async (c) => {
     const body = await parseJson(c, KeyBody);
-    await assertActiveOwner(c.env.DB, body.defaultOwnerId);
+    if (!hasAnyAccess(body.access)) throw new AppError(400, "invalid_input", "Give the key access to at least one kind of record.");
+    // Only access past creating leads acts as a person, and only creating leads sends new leads to an owner.
+    const actsAsUserId = needsActor(body.access) ? body.actsAsUserId : null;
+    if (needsActor(body.access) && !actsAsUserId) throw new AppError(400, "acts_as_required", "Pick the person this key acts as.");
+    const defaultOwnerId = allows(body.access, "leads", "create") ? body.defaultOwnerId : null;
+    await assertActiveOwner(c.env.DB, defaultOwnerId);
+    await assertActivePerson(c.env.DB, actsAsUserId);
     const actor = c.get("user");
     const id = newId();
     const key = `lcrm_${randomToken(32)}`;
     await c.env.DB.batch([
       c.env.DB.prepare(
-        "INSERT INTO api_keys (id, name, key_hash, key_prefix, default_owner_id, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
-      ).bind(id, body.name, await sha256Hex(key), key.slice(0, 12), body.defaultOwnerId, nowIso(), actor.id),
-      audit(c.env.DB, actor.id, "api_key.created", "api_key", id, { name: body.name }),
+        `INSERT INTO api_keys (id, name, key_hash, key_prefix, default_owner_id, access, acts_as_user_id, scopes, created_at, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)`,
+      ).bind(id, body.name, await sha256Hex(key), key.slice(0, 12), defaultOwnerId, JSON.stringify(body.access), actsAsUserId, nowIso(), actor.id),
+      audit(c.env.DB, actor.id, "api_key.created", "api_key", id, { name: body.name, access: body.access, actsAsUserId }),
     ]);
     // The only time the key leaves the server. It is stored as a hash and can't be shown again.
     return c.json({ key: { id, name: body.name, secret: key } }, 201);

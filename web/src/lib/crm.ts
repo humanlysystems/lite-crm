@@ -2,6 +2,12 @@
 import type { CustomValues } from "./custom-fields";
 import type { Role } from "./types";
 
+/** The API key an audited change came through (src/audit.ts), as " via Accounting sync"; "" for changes in the app. */
+export function viaApiKey(detail: Record<string, unknown> | undefined): string {
+  const key = detail?.apiKey;
+  return key && typeof key === "object" && "name" in key && typeof key.name === "string" ? ` via ${key.name}` : "";
+}
+
 export interface Owner {
   id: string;
   name: string;

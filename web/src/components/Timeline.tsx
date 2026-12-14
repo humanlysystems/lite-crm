@@ -1,6 +1,6 @@
 import { type ReactNode, useState } from "react";
 import { api } from "../lib/api";
-import { type ActivityEntry, type EventEntry, LEAD_STATUS_LABEL, type TimelineEntry } from "../lib/crm";
+import { type ActivityEntry, type EventEntry, LEAD_STATUS_LABEL, type TimelineEntry, viaApiKey } from "../lib/crm";
 import { POC_LABEL, type PocOutcome } from "../lib/deals";
 import { dayOnly, dueDay, longWhen, overdueText } from "../lib/format";
 import { formatMoney } from "../lib/money";
@@ -9,7 +9,7 @@ import { Icon, type IconName } from "./Icon";
 const ACTIVITY_ICON: Record<ActivityEntry["type"], IconName> = { note: "note", task: "check", call: "phone", meeting: "calendar", email: "mail" };
 const ACTIVITY_VERB: Record<ActivityEntry["type"], string> = { note: "Note", task: "Task", call: "Call", meeting: "Meeting", email: "Email" };
 
-const by = (e: { actor: { name: string } | null }) => (e.actor?.name ? ` by ${e.actor.name}` : "");
+const by = (e: { actor: { name: string } | null; detail?: Record<string, unknown> }) => (e.actor?.name ? ` by ${e.actor.name}${viaApiKey(e.detail)}` : "");
 
 const DAY_MS = 86_400_000;
 
