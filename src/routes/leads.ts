@@ -4,7 +4,7 @@ import { requireUser } from "../auth/require-user";
 import { worksDealsSql } from "../auth/roles";
 import { archiveRoutes } from "../crm/archive";
 import { ConvertBody, convertLead } from "../crm/convert";
-import { PAGE_SIZE, VersionBody, firstPageTotal, notFound, pageOf, parseQuery, requireWriter, text } from "../crm/common";
+import { ListPaging, VersionBody, firstPageTotal, notFound, pageOf, parseQuery, requireWriter, text, updatedSinceBinds, updatedSinceSql } from "../crm/common";
 import { LEAD_SELECT, type LeadRow, OPEN_STATUS_SQL, createLead, leadJson, suggestedCompanyFor } from "../crm/leads";
 import { CustomChangesBody, customUpdate, withCustomFieldNames } from "../crm/custom-fields";
 import { normaliseEmail } from "../crm/normalise";
@@ -38,10 +38,9 @@ const LeadFields = z.object({
 const CreateBody = LeadFields.refine((b) => (b.name ?? "") !== "" || (b.email ?? "") !== "", { message: "name or email required" });
 const UpdateBody = LeadFields.extend({ status: EditableStatus.optional(), ...VersionBody.shape });
 
-const ListParams = z.object({
+const ListParams = ListPaging.extend({
   view: z.enum(["open", "unassigned", "all"]).default("open"),
   owner: z.enum(["me", "anyone"]).default("anyone"),
-  cursor: z.string().max(64).optional(),
 });
 
 const VIEW_SQL = {
@@ -82,15 +81,15 @@ export const leadRoutes = new Hono<AppEnv>()
     // "Mine": leads the reader owns or is on the team of, the same test as what a limited rep may see.
     const mine = visibleFilter(params.owner === "me" ? c.get("user").id : null, "leads", "l");
     const scope = visibleFilter(await ownerScope(c), "leads", "l");
-    const where = `l.archived_at IS NULL AND ${VIEW_SQL[params.view]}${mine.sql}${scope.sql}`;
-    const filterBinds = [...mine.binds, ...scope.binds];
+    const where = `l.archived_at IS NULL AND ${VIEW_SQL[params.view]}${mine.sql}${scope.sql}${updatedSinceSql("l")}`;
+    const filterBinds = [...mine.binds, ...scope.binds, ...updatedSinceBinds(params.updatedSince)];
     const [{ results }, total] = await Promise.all([
-      c.env.DB.prepare(`${LEAD_SELECT} WHERE ${where} AND (? IS NULL OR l.id < ?) ORDER BY l.id DESC LIMIT ${PAGE_SIZE + 1}`)
+      c.env.DB.prepare(`${LEAD_SELECT} WHERE ${where} AND (? IS NULL OR l.id < ?) ORDER BY l.id DESC LIMIT ${params.limit + 1}`)
         .bind(...filterBinds, params.cursor ?? null, params.cursor ?? null)
         .all<LeadRow>(),
       firstPageTotal(c.env.DB, !params.cursor, "leads l", where, filterBinds),
     ]);
-    const page = pageOf(results);
+    const page = pageOf(results, params.limit);
     return c.json({ leads: page.items.map(leadJson), nextCursor: page.nextCursor, total });
   })
 

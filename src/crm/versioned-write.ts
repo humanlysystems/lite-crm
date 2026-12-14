@@ -1,3 +1,4 @@
+import { auditDetailJson } from "../audit";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
@@ -45,7 +46,7 @@ export function guardedAuditStatement(
       `INSERT INTO audit_log (id, at, actor_id, action, object_type, object_id, detail)
        SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`,
     )
-    .bind(newId(), nowIso(), entry.actorId, entry.action, entry.objectType, entry.objectId, JSON.stringify(entry.detail), ...guard.binds);
+    .bind(newId(), nowIso(), entry.actorId, entry.action, entry.objectType, entry.objectId, auditDetailJson(entry.detail), ...guard.binds);
 }
 
 const COLUMN = /^[a-z_]+$/;
@@ -73,7 +74,7 @@ export async function versionedUpdate(db: D1Database, update: VersionedUpdate): 
       `INSERT INTO audit_log (id, at, actor_id, action, object_type, object_id, detail)
        SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM ${update.table} WHERE id = ? AND last_write_id = ?)`,
     )
-    .bind(newId(), at, update.actorId, update.audit.action, update.audit.objectType, update.id, JSON.stringify(update.audit.detail), update.id, writeId);
+    .bind(newId(), at, update.actorId, update.audit.action, update.audit.objectType, update.id, auditDetailJson(update.audit.detail), update.id, writeId);
 
   const followUps = update.followUps?.(writeId, at) ?? [];
   const [result] = await runMappingUniqueErrors(db, [updateStatement, ...followUps, auditStatement]);

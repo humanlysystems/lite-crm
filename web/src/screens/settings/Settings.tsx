@@ -136,7 +136,6 @@ const PAGES: PageDef[] = [
     ],
     body: ({ tab }) => <WebhooksPane tab={tab as WebhooksTab} />,
   },
-  { slug: "api-keys", label: "API keys", group: "Lead capture", tabs: [{ slug: "", label: "API keys", roles: ADMIN }], body: () => <ApiKeysPane /> },
   {
     // One row per legal entity (business-entities mock); each opens its own page with its own tabs.
     slug: "business",
@@ -184,6 +183,8 @@ const PAGES: PageDef[] = [
     ],
     body: ({ tab }) => <DataPane tab={tab as DataTab} />,
   },
+  // In Data, not Lead capture: a key reaches every kind of record, not only new leads (records-api mock).
+  { slug: "api-keys", label: "API keys", group: "Data", tabs: [{ slug: "", label: "API keys", roles: ADMIN }], body: () => <ApiKeysPane /> },
   {
     slug: "profile",
     label: "Your profile",

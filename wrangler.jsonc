@@ -66,7 +66,7 @@
     // Public forms and inbound hooks: per IP + form/hook, and per email sender.
     { "name": "INTAKE_LIMITER", "namespace_id": "2002", "simple": { "limit": 20, "period": 60 } },
     // /v1 API: per key.
-    { "name": "API_LIMITER", "namespace_id": "2003", "simple": { "limit": 120, "period": 60 } }
+    { "name": "API_LIMITER", "namespace_id": "2003", "simple": { "limit": 600, "period": 60 } }
   ],
   // Every 15 minutes: task reminders, then cleanup of expired tokens, sessions and old rows (handleSchedule in src/jobs/queue.ts).
   "triggers": { "crons": ["*/15 * * * *"] },

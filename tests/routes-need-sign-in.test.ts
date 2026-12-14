@@ -36,6 +36,12 @@ const ROUTES_OUTSIDE_API = [
   "GET /embed.js",
   "POST /v1/leads",
   "POST /v1/hooks/:id",
+  // Records API: an API key with access to the type, acting as one active person (src/api/records.ts).
+  "GET /v1/:type{leads|contacts|companies|deals}",
+  "GET /v1/:type{leads|contacts|companies|deals}/:id{[0-9A-HJKMNP-TV-Z]{26}}",
+  "POST /v1/:type{contacts|companies|deals}",
+  "PATCH /v1/:type{leads|contacts|companies|deals}/:id{[0-9A-HJKMNP-TV-Z]{26}}",
+  "DELETE /v1/:type{leads|contacts|companies|deals}/:id{[0-9A-HJKMNP-TV-Z]{26}}",
   // One invoice per random link.
   "GET /i/:token{[A-Za-z0-9_-]{43}}",
   "POST /i/:token{[A-Za-z0-9_-]{43}}/opened",

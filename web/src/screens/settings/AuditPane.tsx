@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../../lib/api";
 import { personLabel, usePeople } from "../../lib/directory";
 import { errorMessage } from "../../lib/errors";
+import { viaApiKey } from "../../lib/crm";
 import { longWhen } from "../../lib/format";
 import { PaneHead } from "./pane-bits";
 
@@ -42,8 +43,10 @@ const actionLabel = (action: string) => {
 };
 
 /** Flat "key: value" text; nested values as compact JSON. Never markup from the log. */
+/** The detail fields as text. The API key is left out: the row names it after the person ("via Accounting sync"). */
 function detailText(detail: Record<string, unknown>): string {
   return Object.entries(detail)
+    .filter(([k]) => k !== "apiKey")
     .map(([k, v]) => `${k}: ${typeof v === "object" && v !== null ? JSON.stringify(v) : String(v)}`)
     .join(" · ");
 }
@@ -115,8 +118,9 @@ export function AuditPane() {
               <span className="grow">
                 <b>{actionLabel(e.action)}</b>
                 <span>
-                  {e.actor?.name || "The system"}, {longWhen(e.at)}
-                  {Object.keys(e.detail).length > 0 && <span className="faint">. {detailText(e.detail)}</span>}
+                  {e.actor?.name || "The system"}
+                  {viaApiKey(e.detail)}, {longWhen(e.at)}
+                  {detailText(e.detail) && <span className="faint">. {detailText(e.detail)}</span>}
                 </span>
               </span>
             </div>

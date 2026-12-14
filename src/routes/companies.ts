@@ -11,10 +11,11 @@ import {
   ownerJson,
   firstPageTotal,
   pageOf,
-  PAGE_SIZE,
   parseQuery,
   requireWriter,
   text,
+  updatedSinceBinds,
+  updatedSinceSql,
 } from "../crm/common";
 import { guardRecord, ownerScope, relatedScope, visibleColumn, visibleFilter } from "../crm/visibility";
 import { CustomChangesBody, customUpdate, parseCustomValues, withCustomFieldNames } from "../crm/custom-fields";
@@ -96,22 +97,23 @@ export const companyRoutes = new Hono<AppEnv>()
   .use("/:id/*", guardRecord("companies"))
 
   .get("/", async (c) => {
-    const { cursor } = parseQuery(ListQuery, c.req.query());
+    const { cursor, limit, updatedSince } = parseQuery(ListQuery, c.req.query());
     const scope = visibleFilter(await ownerScope(c), "companies", "c");
-    const where = `c.archived_at IS NULL${scope.sql}`;
+    const where = `c.archived_at IS NULL${scope.sql}${updatedSinceSql("c")}`;
+    const filterBinds = [...scope.binds, ...updatedSinceBinds(updatedSince)];
     const [{ results }, total] = await Promise.all([
       c.env.DB.prepare(
         `SELECT c.*, o.name AS owner_name, o.email AS owner_email,
                 (SELECT COUNT(*) FROM contacts p WHERE p.company_id = c.id AND p.archived_at IS NULL) AS contact_count
            FROM companies c LEFT JOIN users o ON o.id = c.owner_id
           WHERE ${where} AND (? IS NULL OR c.id < ?)
-          ORDER BY c.id DESC LIMIT ${PAGE_SIZE + 1}`,
+          ORDER BY c.id DESC LIMIT ${limit + 1}`,
       )
-        .bind(...scope.binds, cursor ?? null, cursor ?? null)
+        .bind(...filterBinds, cursor ?? null, cursor ?? null)
         .all<CompanyRow>(),
-      firstPageTotal(c.env.DB, !cursor, "companies c", where, scope.binds),
+      firstPageTotal(c.env.DB, !cursor, "companies c", where, filterBinds),
     ]);
-    const page = pageOf(results);
+    const page = pageOf(results, limit);
     return c.json({ companies: page.items.map(companyJson), nextCursor: page.nextCursor, total });
   })
 

@@ -6,7 +6,7 @@ import { auditStatement } from "../audit";
 import { requireUser } from "../auth/require-user";
 import { worksDealsSql } from "../auth/roles";
 import { archiveRoutes } from "../crm/archive";
-import { PAGE_SIZE, VersionBody, notFound, pageOf, parseQuery, requireWriter, text } from "../crm/common";
+import { ListPaging, VersionBody, notFound, pageOf, parseQuery, requireWriter, text, updatedSinceBinds, updatedSinceSql } from "../crm/common";
 import {
   BOARD_RANKED_SELECT,
   BOARD_SELECT,
@@ -60,7 +60,7 @@ const DealFields = z.object({
 const CreateBody = DealFields.extend({ name: text(200).min(1), stageId: Id.optional() });
 const UpdateBody = DealFields.extend(VersionBody.shape);
 
-const ListParams = z.object({
+const ListParams = ListPaging.extend({
   view: z.enum(["open", "won", "lost", "all"]).default("open"),
   owner: z.enum(["me", "anyone"]).default("anyone"),
   cursor: Id.optional(),
@@ -343,12 +343,18 @@ export const dealRoutes = new Hono<AppEnv>()
     const owner = await ownerScope(c);
     const scope = visibleFilter(owner, "deals", "d");
     const { results } = await c.env.DB.prepare(
-      `${DEAL_SELECT} WHERE d.archived_at IS NULL AND ${VIEW_SQL[params.view]}${mine ? OWNER_ME_SQL : ""}${scope.sql} AND (? IS NULL OR d.id < ?)
-        ORDER BY d.id DESC LIMIT ${PAGE_SIZE + 1}`,
+      `${DEAL_SELECT} WHERE d.archived_at IS NULL AND ${VIEW_SQL[params.view]}${mine ? OWNER_ME_SQL : ""}${scope.sql}${updatedSinceSql("d")} AND (? IS NULL OR d.id < ?)
+        ORDER BY d.id DESC LIMIT ${params.limit + 1}`,
     )
-      .bind(...(mine ? [c.get("user").id, c.get("user").id] : []), ...scope.binds, params.cursor ?? null, params.cursor ?? null)
+      .bind(
+        ...(mine ? [c.get("user").id, c.get("user").id] : []),
+        ...scope.binds,
+        ...updatedSinceBinds(params.updatedSince),
+        params.cursor ?? null,
+        params.cursor ?? null,
+      )
       .all<DealRow>();
-    const page = pageOf(results);
+    const page = pageOf(results, params.limit);
     const related = await relatedScope(c);
     return c.json({ deals: page.items.map((row) => dealJson(row, related)), nextCursor: page.nextCursor });
   })

@@ -161,6 +161,7 @@ export async function eraseSubject(db: D1Database, files: R2Bucket, secret: stri
     run(`DELETE FROM lead_team WHERE lead_id IN (${LEAD_IDS})`, 1),
     // An API retry with the same key must not answer with the erased lead's id.
     run(`DELETE FROM idempotency_keys WHERE lead_id IN (${LEAD_IDS})`, 1),
+    run(`DELETE FROM api_idempotency WHERE record_id IN (${LEAD_IDS}) OR record_id IN (${CONTACT_IDS})`, 2),
     run(`DELETE FROM deal_contacts WHERE contact_id IN (${CONTACT_IDS})`, 1),
     run(`UPDATE deals SET primary_contact_id = NULL WHERE primary_contact_id IN (${CONTACT_IDS})`, 1),
     run(`UPDATE deals SET source_lead_id = NULL WHERE source_lead_id IN (${LEAD_IDS})`, 1),

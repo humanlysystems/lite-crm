@@ -1,4 +1,5 @@
 import type { MiddlewareHandler } from "hono";
+import { currentApiCall } from "../api/call-context";
 import { AppError } from "../lib/errors";
 import type { AppEnv, Role } from "../types";
 import { PASSKEY_REQUIRED_CODE, allowedWhileEnrolling } from "./passkey-policy";
@@ -6,6 +7,14 @@ import { hasAnyRole } from "./roles";
 import { readSession, readSessionCookie } from "./sessions";
 
 export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
+  // A records API call acts as its key's person. There is no session, so sessionCreatedAt stays unset and every
+  // route behind requireRecentSignIn refuses it.
+  const apiCall = currentApiCall();
+  if (apiCall) {
+    c.set("user", apiCall.user);
+    c.set("mustAddPasskey", false);
+    return next();
+  }
   const raw = readSessionCookie(c);
   const session = raw ? await readSession(c.env.DB, raw) : null;
   if (!session) throw new AppError(401, "signed_out", "Sign in to continue.");
