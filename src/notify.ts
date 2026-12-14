@@ -59,6 +59,46 @@ export async function sendLeadAssigned(env: Env, job: LeadAssignedJob): Promise<
   return "sent";
 }
 
+/** Queued once for a bulk owner change: the new owner gets one email listing the leads (mock bulk-actions). */
+export interface LeadsAssignedJob {
+  type: "notify.leads_assigned";
+  leadIds: string[];
+  ownerId: string;
+}
+
+/** Queues the bulk "new leads" email, with the same rule as one lead: nothing when you give leads to yourself. */
+export async function queueLeadsAssigned(env: Env, leadIds: string[], ownerId: string | null, actorId: string): Promise<void> {
+  if (!ownerId || ownerId === actorId || leadIds.length === 0) return;
+  try {
+    await env.JOBS.send({ type: "notify.leads_assigned", leadIds, ownerId } satisfies LeadsAssignedJob);
+  } catch (error) {
+    console.error(JSON.stringify({ level: "error", job: "notify.leads_assigned", message: error instanceof Error ? error.message : String(error) }));
+  }
+}
+
+/** How many lead names the bulk email lists before "and N more". */
+const LISTED_LEADS = 20;
+
+/** Runs in the queue consumer. Lists only the leads still theirs and live when the job runs. */
+export async function sendLeadsAssigned(env: Env, job: LeadsAssignedJob): Promise<"sent" | "skipped"> {
+  const names: string[] = [];
+  // D1 caps bound parameters per statement, so the ids go in slices of 90.
+  for (let start = 0; start < job.leadIds.length; start += 90) {
+    const slice = job.leadIds.slice(start, start + 90);
+    const { results } = await env.DB.prepare(`SELECT name, email FROM leads WHERE id IN (${slice.map(() => "?").join(",")}) AND owner_id = ? AND archived_at IS NULL`)
+      .bind(...slice, job.ownerId)
+      .all<{ name: string; email: string | null }>();
+    names.push(...results.map((lead) => lead.name || lead.email || "Someone"));
+  }
+  if (names.length === 0) return "skipped";
+  const to = await recipient(env.DB, job.ownerId);
+  if (!to) return "skipped";
+  const more = names.length > LISTED_LEADS ? [`and ${names.length - LISTED_LEADS} more`] : [];
+  const subject = names.length === 1 ? `New lead: ${names[0]}` : `${names.length} new leads`;
+  await sendNotification(env, to, subject, [`${names.length === 1 ? "This lead is" : "These leads are"} now yours:`, "", ...names.slice(0, LISTED_LEADS), ...more, "", `${env.APP_ORIGIN}/leads`]);
+  return "sent";
+}
+
 /** Queued when a lead with a team gets a new owner: the team hears what the owner hears (mock lead-teams, rules). */
 export interface LeadTeamOwnerChangedJob {
   type: "notify.lead_team_owner_changed";

@@ -1,8 +1,9 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
 import { requireUser } from "../auth/require-user";
-import { archiveRoutes } from "../crm/archive";
+import { ARCHIVE_CONFIG, archiveRoutes } from "../crm/archive";
+import { matchingIds } from "../crm/bulk-ids";
 import {
   ListQuery,
   type OwnerColumns,
@@ -92,22 +93,69 @@ async function loadCompany(db: D1Database, id: string): Promise<CompanyRow> {
   return row;
 }
 
+export type CompanyUpdate = z.infer<typeof UpdateBody>;
+
+/** Applies one edit to a company with every rule the company page's Save has. Shared by PATCH /:id and bulk actions. */
+export async function updateCompany(c: Context<AppEnv>, id: string, body: CompanyUpdate): Promise<CompanyRow> {
+  const actor = c.get("user");
+  const current = await loadCompany(c.env.DB, id);
+  if (current.archived_at) throw new AppError(409, "archived", "Restore this company before editing it.");
+
+  const next: ColumnValues = {};
+  if (body.name !== undefined) next.name = body.name;
+  if (body.domain !== undefined) next.domain = domainOrThrow(body.domain);
+  if (body.industry !== undefined) next.industry = body.industry;
+  if (body.size !== undefined) next.size = body.size;
+  if (body.country !== undefined) next.country = body.country;
+  const custom = await customUpdate(c.env.DB, "companies", current.custom_values ?? "{}", body.custom);
+  if (custom) next.custom_values = custom.json;
+  if (body.ownerId !== undefined) {
+    assertOwnerChangeAllowed(actor, current.owner_id, body.ownerId);
+    await assertActiveOwner(c.env.DB, body.ownerId);
+    next.owner_id = body.ownerId;
+  }
+  const changed = changedFields(current as unknown as ColumnValues, next);
+  if (Object.keys(changed).length === 0) return current;
+
+  await versionedUpdate(c.env.DB, {
+    table: "companies",
+    id,
+    expectedVersion: body.version,
+    set: changed,
+    actorId: actor.id,
+    audit: { action: "company.updated", objectType: "company", detail: withCustomFieldNames(changeDetail(current.owner_id, changed), custom?.changedNames ?? []) },
+    extraWhere: "archived_at IS NULL",
+  });
+  return loadCompany(c.env.DB, id);
+}
+
+/** The list's WHERE clause from its query: the Filter sheet's choices and what the reader may see. */
+async function companyListWhere(c: Context<AppEnv>) {
+  const query = c.req.query();
+  const params = parseQuery(ListQuery.extend(CommonFilterParams.shape), query);
+  const scope = visibleFilter(await ownerScope(c), "companies", "c");
+  const filters = joinSql(
+    ownerSql(params.owner, c.get("user").id, "companies", "c"),
+    createdSql("c", params.createdFrom, params.createdTo),
+    await customFiltersSql(c.env.DB, "companies", query, "c"),
+  );
+  const where = `c.archived_at IS NULL${filters.sql}${scope.sql}${updatedSinceSql("c")}`;
+  return { params, where, filterBinds: [...filters.binds, ...scope.binds, ...updatedSinceBinds(params.updatedSince)] };
+}
+
 export const companyRoutes = new Hono<AppEnv>()
   .use("*", requireUser)
   .use("/:id", guardRecord("companies"))
   .use("/:id/*", guardRecord("companies"))
 
+  // "Select all that match": the same filters as the list, ids only.
+  .get("/ids", async (c) => {
+    const { where, filterBinds } = await companyListWhere(c);
+    return c.json(await matchingIds(c.env.DB, "companies c", "c", where, filterBinds));
+  })
+
   .get("/", async (c) => {
-    const query = c.req.query();
-    const { cursor, limit, updatedSince, owner, createdFrom, createdTo } = parseQuery(ListQuery.extend(CommonFilterParams.shape), query);
-    const scope = visibleFilter(await ownerScope(c), "companies", "c");
-    const filters = joinSql(
-      ownerSql(owner, c.get("user").id, "companies", "c"),
-      createdSql("c", createdFrom, createdTo),
-      await customFiltersSql(c.env.DB, "companies", query, "c"),
-    );
-    const where = `c.archived_at IS NULL${filters.sql}${scope.sql}${updatedSinceSql("c")}`;
-    const filterBinds = [...filters.binds, ...scope.binds, ...updatedSinceBinds(updatedSince)];
+    const { params: { cursor, limit }, where, filterBinds } = await companyListWhere(c);
     const [{ results }, total] = await Promise.all([
       c.env.DB.prepare(
         `SELECT c.*, o.name AS owner_name, o.email AS owner_email,
@@ -165,40 +213,7 @@ export const companyRoutes = new Hono<AppEnv>()
     });
   })
 
-  .patch("/:id", requireWriter, async (c) => {
-    const body = await parseJson(c, UpdateBody);
-    const actor = c.get("user");
-    const id = c.req.param("id");
-    const current = await loadCompany(c.env.DB, id);
-    if (current.archived_at) throw new AppError(409, "archived", "Restore this company before editing it.");
+  .patch("/:id", requireWriter, async (c) => c.json({ company: companyJson(await updateCompany(c, c.req.param("id"), await parseJson(c, UpdateBody))) }))
 
-    const next: ColumnValues = {};
-    if (body.name !== undefined) next.name = body.name;
-    if (body.domain !== undefined) next.domain = domainOrThrow(body.domain);
-    if (body.industry !== undefined) next.industry = body.industry;
-    if (body.size !== undefined) next.size = body.size;
-    if (body.country !== undefined) next.country = body.country;
-    const custom = await customUpdate(c.env.DB, "companies", current.custom_values ?? "{}", body.custom);
-    if (custom) next.custom_values = custom.json;
-    if (body.ownerId !== undefined) {
-      assertOwnerChangeAllowed(actor, current.owner_id, body.ownerId);
-      await assertActiveOwner(c.env.DB, body.ownerId);
-      next.owner_id = body.ownerId;
-    }
-    const changed = changedFields(current as unknown as ColumnValues, next);
-    if (Object.keys(changed).length === 0) return c.json({ company: companyJson(current) });
-
-    await versionedUpdate(c.env.DB, {
-      table: "companies",
-      id,
-      expectedVersion: body.version,
-      set: changed,
-      actorId: actor.id,
-      audit: { action: "company.updated", objectType: "company", detail: withCustomFieldNames(changeDetail(current.owner_id, changed), custom?.changedNames ?? []) },
-      extraWhere: "archived_at IS NULL",
-    });
-    return c.json({ company: companyJson(await loadCompany(c.env.DB, id)) });
-  })
-
-  .route("/", archiveRoutes({ table: "companies", objectType: "company" }));
+  .route("/", archiveRoutes(ARCHIVE_CONFIG.companies));
 

@@ -1,8 +1,9 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
 import { requireUser } from "../auth/require-user";
-import { archiveRoutes } from "../crm/archive";
+import { ARCHIVE_CONFIG, archiveRoutes } from "../crm/archive";
+import { matchingIds } from "../crm/bulk-ids";
 import { ListQuery, type OwnerColumns, VersionBody, firstPageTotal, notFound, ownerJson, pageOf, parseQuery, requireWriter, text, updatedSinceBinds, updatedSinceSql } from "../crm/common";
 import { assertLinkable, assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleColumn, visibleFilter, visibleSqlWithParam } from "../crm/visibility";
 import { CustomChangesBody, customUpdate, parseCustomValues, withCustomFieldNames } from "../crm/custom-fields";
@@ -97,26 +98,85 @@ async function assertLiveCompany(db: D1Database, companyId: string | null | unde
   if (!row) throw new AppError(400, "invalid_company", "Pick a company from the list.");
 }
 
+export type ContactUpdate = z.infer<typeof UpdateBody>;
+
+/** Applies one edit to a contact with every rule the contact page's Save has. Shared by PATCH /:id and bulk actions. */
+export async function updateContact(c: Context<AppEnv>, id: string, body: ContactUpdate): Promise<ContactRow> {
+  const actor = c.get("user");
+  const current = await loadContact(c.env.DB, id);
+  if (current.archived_at) throw new AppError(409, "archived", "Restore this contact before editing it.");
+
+  const next: ColumnValues = {};
+  if (body.firstName !== undefined) next.first_name = body.firstName;
+  if (body.lastName !== undefined) next.last_name = body.lastName;
+  if (body.email !== undefined) next.email = normaliseEmail(body.email);
+  if (body.phone !== undefined) next.phone = body.phone;
+  if (body.title !== undefined) next.title = body.title;
+  if (body.linkedinUrl !== undefined) next.linkedin_url = body.linkedinUrl;
+  if (body.companyId !== undefined) {
+    await assertLiveCompany(c.env.DB, body.companyId);
+    // The company already on the contact needs only to be visible; a new one must be from the reader's own book.
+    if (body.companyId === current.company_id) await assertVisible(c, "companies", body.companyId);
+    else await assertLinkable(c, "companies", body.companyId);
+    next.company_id = body.companyId;
+  }
+  const custom = await customUpdate(c.env.DB, "contacts", current.custom_values ?? "{}", body.custom);
+  if (custom) next.custom_values = custom.json;
+  if (body.ownerId !== undefined) {
+    assertOwnerChangeAllowed(actor, current.owner_id, body.ownerId);
+    await assertActiveOwner(c.env.DB, body.ownerId);
+    next.owner_id = body.ownerId;
+  }
+  const merged = { first_name: current.first_name, last_name: current.last_name, email: current.email, ...next };
+  if (merged.first_name === "" && merged.last_name === "" && merged.email === null) {
+    throw new AppError(400, "invalid_input", "A contact needs a name or an email.");
+  }
+  const changed = changedFields(current as unknown as ColumnValues, next);
+  if (Object.keys(changed).length === 0) return current;
+
+  await versionedUpdate(c.env.DB, {
+    table: "contacts",
+    id,
+    expectedVersion: body.version,
+    set: changed,
+    actorId: actor.id,
+    audit: { action: "contact.updated", objectType: "contact", detail: withCustomFieldNames(changeDetail(current.owner_id, changed), custom?.changedNames ?? []) },
+    extraWhere: "archived_at IS NULL",
+  });
+  return loadContact(c.env.DB, id);
+}
+
+/** The list's WHERE clause from its query: the Filter sheet's choices and what the reader may see. */
+async function contactListWhere(c: Context<AppEnv>) {
+  const query = c.req.query();
+  const params = parseQuery(ContactListParams, query);
+  const filters = joinSql(
+    ownerSql(params.owner, c.get("user").id, "contacts", "p"),
+    params.company ? { sql: " AND p.company_id = ?", binds: [params.company] } : { sql: "", binds: [] },
+    createdSql("p", params.createdFrom, params.createdTo),
+    await customFiltersSql(c.env.DB, "contacts", query, "p"),
+  );
+  const scope = visibleFilter(await ownerScope(c), "contacts", "p");
+  const where = `p.archived_at IS NULL${filters.sql}${scope.sql}${updatedSinceSql("p")}`;
+  return { params, where, filterBinds: [...filters.binds, ...scope.binds, ...updatedSinceBinds(params.updatedSince)] };
+}
+
 export const contactRoutes = new Hono<AppEnv>()
   .use("*", requireUser)
   .use("/:id", guardRecord("contacts"))
   .use("/:id/*", guardRecord("contacts"))
 
+  // "Select all that match": the same filters as the list, ids only.
+  .get("/ids", async (c) => {
+    const { where, filterBinds } = await contactListWhere(c);
+    return c.json(await matchingIds(c.env.DB, "contacts p", "p", where, filterBinds));
+  })
+
   .get("/", async (c) => {
-    const query = c.req.query();
-    const { cursor, limit, updatedSince, owner, createdFrom, createdTo, company } = parseQuery(ContactListParams, query);
     const ownScope = await ownerScope(c);
-    const filters = joinSql(
-      ownerSql(owner, c.get("user").id, "contacts", "p"),
-      company ? { sql: " AND p.company_id = ?", binds: [company] } : { sql: "", binds: [] },
-      createdSql("p", createdFrom, createdTo),
-      await customFiltersSql(c.env.DB, "contacts", query, "p"),
-    );
-    const scope = visibleFilter(ownScope, "contacts", "p");
+    const { params: { cursor, limit }, where, filterBinds } = await contactListWhere(c);
     // Whether the reader may see each contact's company another way (a deal they work), as the detail page asks.
     const companyVisible = visibleColumn(ownScope, "companies", "co");
-    const where = `p.archived_at IS NULL${filters.sql}${scope.sql}${updatedSinceSql("p")}`;
-    const filterBinds = [...filters.binds, ...scope.binds, ...updatedSinceBinds(updatedSince)];
     const [{ results }, total] = await Promise.all([
       c.env.DB.prepare(
         `${selectContacts(`, ${companyVisible.sql} AS company_visible`)}
@@ -190,51 +250,6 @@ export const contactRoutes = new Hono<AppEnv>()
     });
   })
 
-  .patch("/:id", requireWriter, async (c) => {
-    const body = await parseJson(c, UpdateBody);
-    const actor = c.get("user");
-    const id = c.req.param("id");
-    const current = await loadContact(c.env.DB, id);
-    if (current.archived_at) throw new AppError(409, "archived", "Restore this contact before editing it.");
+  .patch("/:id", requireWriter, async (c) => c.json({ contact: contactJson(await updateContact(c, c.req.param("id"), await parseJson(c, UpdateBody)), await relatedScope(c)) }))
 
-    const next: ColumnValues = {};
-    if (body.firstName !== undefined) next.first_name = body.firstName;
-    if (body.lastName !== undefined) next.last_name = body.lastName;
-    if (body.email !== undefined) next.email = normaliseEmail(body.email);
-    if (body.phone !== undefined) next.phone = body.phone;
-    if (body.title !== undefined) next.title = body.title;
-    if (body.linkedinUrl !== undefined) next.linkedin_url = body.linkedinUrl;
-    if (body.companyId !== undefined) {
-      await assertLiveCompany(c.env.DB, body.companyId);
-      // The company already on the contact needs only to be visible; a new one must be from the reader's own book.
-      if (body.companyId === current.company_id) await assertVisible(c, "companies", body.companyId);
-      else await assertLinkable(c, "companies", body.companyId);
-      next.company_id = body.companyId;
-    }
-    const custom = await customUpdate(c.env.DB, "contacts", current.custom_values ?? "{}", body.custom);
-    if (custom) next.custom_values = custom.json;
-    if (body.ownerId !== undefined) {
-      assertOwnerChangeAllowed(actor, current.owner_id, body.ownerId);
-      await assertActiveOwner(c.env.DB, body.ownerId);
-      next.owner_id = body.ownerId;
-    }
-    const merged = { first_name: current.first_name, last_name: current.last_name, email: current.email, ...next };
-    if (merged.first_name === "" && merged.last_name === "" && merged.email === null) {
-      throw new AppError(400, "invalid_input", "A contact needs a name or an email.");
-    }
-    const changed = changedFields(current as unknown as ColumnValues, next);
-    if (Object.keys(changed).length === 0) return c.json({ contact: contactJson(current, await relatedScope(c)) });
-
-    await versionedUpdate(c.env.DB, {
-      table: "contacts",
-      id,
-      expectedVersion: body.version,
-      set: changed,
-      actorId: actor.id,
-      audit: { action: "contact.updated", objectType: "contact", detail: withCustomFieldNames(changeDetail(current.owner_id, changed), custom?.changedNames ?? []) },
-      extraWhere: "archived_at IS NULL",
-    });
-    return c.json({ contact: contactJson(await loadContact(c.env.DB, id), await relatedScope(c)) });
-  })
-
-  .route("/", archiveRoutes({ table: "contacts", objectType: "contact" }));
+  .route("/", archiveRoutes(ARCHIVE_CONFIG.contacts));

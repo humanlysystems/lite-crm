@@ -973,3 +973,26 @@ mark.f.missing { background: color-mix(in srgb, var(--bad) 16%, transparent); }
   .filter-row { flex-wrap: nowrap; overflow-x: auto; padding: 8px 16px; }
   .filter-row .note { flex-basis: auto; white-space: nowrap; }
 }
+
+/* Bulk actions (mock bulk-actions): the selection bar takes the filter line's place while records are ticked. */
+.select-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 20px; border-bottom: 1px solid var(--line); background: var(--selected); flex: none; }
+.select-bar b { font-weight: 600; font-size: .8125rem; margin-right: 6px; }
+.select-bar .spacer { flex: 1; }
+.select-bar .all { flex-basis: 100%; font-size: .8125rem; color: var(--ink-2); margin: 0; }
+.select-bar .all button { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; }
+.filter-row .outcome { font-size: .8125rem; }
+/* The tick column: 40px wide, the box itself a 24px target. */
+.grid th.pick, .grid td.pick { width: 40px; padding: 0 0 0 20px; }
+.grid th.pick + th, .grid td.pick + td { padding-left: 8px; }
+.pick input { width: 16px; height: 16px; margin: 4px; accent-color: var(--accent); vertical-align: middle; }
+.card .pick { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 24px; height: 24px; }
+.card .pick input { margin: 0; }
+.card.ticked { border-color: var(--accent); background: var(--selected); }
+@media (max-width: 760px) {
+  .select-bar { flex-wrap: nowrap; overflow-x: auto; padding: 8px 16px; }
+  .select-bar b, .select-bar .btn { white-space: nowrap; flex: none; }
+  .select-bar .all { flex-basis: auto; white-space: nowrap; }
+  /* Phones show two cells per row; the tick box goes before them. */
+  .grid tr.row:has(td.pick) { grid-template-columns: auto 1fr auto; }
+  .grid td.pick { display: block; width: auto; padding: 0; align-self: center; }
+}

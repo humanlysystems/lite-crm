@@ -1,4 +1,4 @@
-import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect } from "react";
+import { type CSSProperties, type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 import { Icon } from "./Icon";
 import { ListFoot } from "./ListFoot";
 
@@ -23,10 +23,31 @@ interface RecordListProps<T extends { id: string }> {
   /** How many rows the list's filter matches in all, for the count beside Show more. */
   total?: number | null;
   panel: ReactNode;
+  /** Tick boxes for bulk actions (mock bulk-actions), for people who can change records. */
+  selection?: RowSelection | null;
+  /** The row's name for its tick box's label ("Select Jordan Blake"). */
+  rowLabel?: (row: T) => string;
+}
+
+export interface RowSelection {
+  picked: ReadonlySet<string>;
+  toggle: (id: string) => void;
+  /** Ticks or unticks every loaded row. */
+  setPage: (ids: string[], ticked: boolean) => void;
+}
+
+/** The header box: ticked when every loaded row is, half-ticked when some are. */
+function PageTick({ label, ids, selection }: { label: string; ids: string[]; selection: RowSelection }) {
+  const ticked = ids.filter((id) => selection.picked.has(id)).length;
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = ticked > 0 && ticked < ids.length;
+  }, [ticked, ids.length]);
+  return <input ref={ref} type="checkbox" aria-label={`Select all ${label.toLowerCase()} on this page`} checked={ticked > 0 && ticked === ids.length} onChange={(e) => selection.setPage(ids, e.target.checked)} />;
 }
 
 /** The mock's list + inspector: a table on the left, the open record on the right (a sheet on phones). */
-export function RecordList<T extends { id: string }>({ label, rows, columns, selectedId, onOpen, onClose, empty, more, total, panel }: RecordListProps<T>) {
+export function RecordList<T extends { id: string }>({ label, rows, columns, selectedId, onOpen, onClose, empty, more, total, panel, selection, rowLabel }: RecordListProps<T>) {
   const open = selectedId !== null;
 
   // Escape closes the panel from anywhere in the view, not only from a focused row.
@@ -58,6 +79,11 @@ export function RecordList<T extends { id: string }>({ label, rows, columns, sel
           <table className="grid" aria-label={label}>
             <thead>
               <tr>
+                {selection && (
+                  <th className="pick">
+                    <PageTick label={label} ids={rows.map((r) => r.id)} selection={selection} />
+                  </th>
+                )}
                 {columns.map((c) => (
                   <th key={c.header} className={columnClass(c)}>
                     {c.header}
@@ -71,10 +97,16 @@ export function RecordList<T extends { id: string }>({ label, rows, columns, sel
                   key={row.id}
                   className="row"
                   tabIndex={0}
-                  aria-selected={row.id === selectedId}
+                  aria-selected={row.id === selectedId || (selection?.picked.has(row.id) ?? false)}
                   onClick={() => onOpen(row.id)}
                   onKeyDown={(e) => onKeyDown(e, row.id)}
                 >
+                  {selection && (
+                    // The box changes the selection only; the rest of the row still opens the record.
+                    <td className="pick" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                      <input type="checkbox" aria-label={`Select ${rowLabel?.(row) ?? "row"}`} checked={selection.picked.has(row.id)} onChange={() => selection.toggle(row.id)} />
+                    </td>
+                  )}
                   {columns.map((c) => (
                     <td key={c.header} className={columnClass(c)}>
                       {c.cell(row)}
