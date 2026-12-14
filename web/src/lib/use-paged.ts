@@ -7,7 +7,8 @@ import { errorMessage } from "./errors";
  * `more()` appends the next page. `replace` patches one row in place after an edit in the panel. `total` is how many
  * rows the filter matches in all, which the server counts on the first page only.
  */
-export function usePaged<T extends { id: string }>(url: string, key: string) {
+/** `url` null waits: nothing loads until the caller knows what to ask for (a saved view still loading). */
+export function usePaged<T extends { id: string }>(url: string | null, key: string) {
   const [rows, setRows] = useState<T[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
   const [total, setTotal] = useState<number | null>(null);
@@ -17,6 +18,7 @@ export function usePaged<T extends { id: string }>(url: string, key: string) {
 
   const fetchPage = useCallback(
     async (after: string | null) => {
+      if (url === null) return;
       const ticket = generation.current;
       setBusy(true);
       try {

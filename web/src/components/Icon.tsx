@@ -122,6 +122,9 @@ const PATHS = {
     </>
   ),
   chev: <path d="M9 6l6 6-6 6" />,
+  // Saved views (mock saved-views): the Views button's menu arrow and the open view's tick.
+  down: <path d="m6 9 6 6 6-6" />,
+  tick: <path d="m5 12 5 5 9-10" />,
 } as const;
 
 export type IconName = keyof typeof PATHS;

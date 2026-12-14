@@ -1,6 +1,7 @@
 import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "../../components/Icon";
+import { useListView, useViewControls } from "../../components/ListViews";
 import { PeopleAvatars } from "../../components/PeopleAvatars";
 import { api } from "../../lib/api";
 import { newDealCurrency, useProfiles } from "../../lib/business-profiles";
@@ -30,6 +31,8 @@ interface Board {
   /** The loaded deals: each column's first page, plus whatever Show more added. */
   deals: Deal[];
   columns: Record<string, BoardColumn>;
+  /** The filters this board was loaded with, so Show more never mixes pages from two sets of filters. */
+  forQuery?: string;
 }
 
 const EMPTY_COLUMN: BoardColumn = { count: 0, byCurrency: {}, nextCursor: null };
@@ -122,10 +125,19 @@ interface MenuState {
   placed: boolean;
 }
 
+/** The column query: the board's filters with this column's stage (a Stage filter already names the same one). */
+function withStage(query: string, stageId: string): string {
+  const params = new URLSearchParams(query);
+  params.set("stage", stageId);
+  return params.toString();
+}
+
 export function PipelineView({ me }: { me: Me }) {
-  const [mine, setMine] = useState(false);
+  // Mine and Everyone became the Owner filter (mock saved-views, frame 6): the board has one way to choose whose deals show.
+  const saved = useListView("pipeline");
+  const query = saved.query;
   const [view, setView] = useState(me.viewCurrency);
-  const board = useLoad(() => api<Board>("GET", `/api/deals/board?owner=${mine ? "me" : "anyone"}`), [mine]);
+  const board = useLoad(async () => (query === null ? null : { ...(await api<Board>("GET", `/api/deals/board?${query}`)), forQuery: query }), [query]);
   const currencies = useCurrencies();
   // A new deal starts with the default business profile, so in its default currency.
   const profiles = useProfiles();
@@ -138,29 +150,33 @@ export function PipelineView({ me }: { me: Me }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const canWrite = canWriteCrm(me.user);
 
-  const stages = board.data?.stages ?? [];
+  const allStages = board.data?.stages ?? [];
+  const controls = useViewControls(saved, me.user, { stages: allStages });
+  // A Stage filter shows that stage's column alone.
+  const stages = saved.filters.stage ? allStages.filter((s) => s.id === saved.filters.stage) : allStages;
   const deals = board.data?.deals ?? [];
   const columns = board.data?.columns ?? {};
-  // Show more answers after a wait: it adds to the board as it is then, and is dropped if Everyone/Mine changed.
-  const latest = useRef({ data: board.data, mine });
-  latest.current = { data: board.data, mine };
+  // Show more answers after a wait: it adds to the board as it is then, and is dropped if the filters changed.
+  const latest = useRef({ data: board.data, query });
+  latest.current = { data: board.data, query };
   const [loadingStage, setLoadingStage] = useState<string | null>(null);
 
   async function showMore(stageId: string) {
     const cursor = columns[stageId]?.nextCursor;
-    if (!cursor) return;
-    const askedMine = mine;
+    // New filters are loading: this column's cursor belongs to the old board.
+    if (!cursor || query === null || board.data?.forQuery !== query) return;
+    const askedQuery = query;
     setError("");
     setLoadingStage(stageId);
     try {
       const page = await api<{ deals: Deal[]; nextCursor: string | null }>(
         "GET",
-        `/api/deals/board/column?owner=${askedMine ? "me" : "anyone"}&stage=${encodeURIComponent(stageId)}&cursor=${encodeURIComponent(cursor)}`,
+        `/api/deals/board/column?${withStage(askedQuery, stageId)}&cursor=${encodeURIComponent(cursor)}`,
       );
       const now = latest.current;
-      // The board reloaded (a close, a failed move, Everyone/Mine) while this page was on its way: its cursor
+      // The board reloaded (a close, a failed move, new filters) while this page was on its way: its cursor
       // is gone, and so is the place this page belonged.
-      if (!now.data || now.mine !== askedMine || now.data.columns[stageId]?.nextCursor !== cursor) return;
+      if (!now.data || now.query !== askedQuery || now.data.forQuery !== askedQuery || now.data.columns[stageId]?.nextCursor !== cursor) return;
       // A deal moved into this column since the first load can come again in a later page: keep one card.
       const have = new Set(now.data.deals.map((d) => d.id));
       board.setData({
@@ -177,7 +193,7 @@ export function PipelineView({ me }: { me: Me }) {
 
   async function moveDeal(deal: Deal, stageId: string) {
     if (deal.stage.id === stageId || !board.data) return;
-    const target = stages.find((s) => s.id === stageId)!;
+    const target = allStages.find((s) => s.id === stageId)!;
     setError("");
     // Show the move at once; the server's answer (or a reload on failure) settles it. The column heads move the
     // deal's count and amount with it.
@@ -324,14 +340,8 @@ export function PipelineView({ me }: { me: Me }) {
     <>
       <div className="toolbar">
         <h2>Pipeline</h2>
-        <div className="seg hide-m" role="group" aria-label="Owner">
-          <button type="button" aria-pressed={!mine} onClick={() => setMine(false)}>
-            Everyone
-          </button>
-          <button type="button" aria-pressed={mine} onClick={() => setMine(true)}>
-            Mine
-          </button>
-        </div>
+        {controls.viewsButton}
+        {controls.filterButton}
         <div className="spacer" />
         <span className="muted hide-m num" style={{ fontSize: ".8125rem" }}>
           Open: <Totals summary={boardSummary(columns)} view={view} inline />
@@ -351,6 +361,7 @@ export function PipelineView({ me }: { me: Me }) {
           </button>
         )}
       </div>
+      {controls.line}
       <div className="content board-wrap">
         {(board.error || error) && (
           <p className="err" role="alert" style={{ margin: "12px 20px 0" }}>
@@ -358,7 +369,7 @@ export function PipelineView({ me }: { me: Me }) {
           </p>
         )}
         <div
-          className="board"
+          className={saved.filters.stage ? "board one-stage" : "board"}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={() => endDrag(false)}
@@ -434,6 +445,7 @@ export function PipelineView({ me }: { me: Me }) {
         </div>,
           document.body,
         )}
+      {controls.sheets}
       <DealForm
         open={creating !== null}
         stages={stages}

@@ -1,12 +1,15 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Icon } from "../../components/Icon";
+import { useListView, useViewControls } from "../../components/ListViews";
+import { api } from "../../lib/api";
 import { PeopleAvatars } from "../../components/PeopleAvatars";
 import { type Column, RecordList } from "../../components/RecordList";
 import { LEAD_STATUS_LABEL, type Lead, announceLeadsChanged } from "../../lib/crm";
 import { shortWhen } from "../../lib/format";
-import { Link, navigate, queryChoice } from "../../lib/router";
+import { Link, navigate } from "../../lib/router";
 import { canWriteCrm, type SessionUser } from "../../lib/types";
 import { usePaged } from "../../lib/use-paged";
+import { hasFilters } from "../../lib/views";
 import { LeadForm } from "./LeadForm";
 import { LeadPanel } from "./LeadPanel";
 import { useLeadCounts } from "./lead-counts";
@@ -44,10 +47,20 @@ const COLUMNS: Column<Lead>[] = [
 ];
 
 export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: string | null }) {
-  const [view, setView] = useState<View>(() => queryChoice("view", VIEWS.map((v) => v.view), "open"));
+  const saved = useListView("leads");
+  const view = (saved.filters.seg ?? "open") as View;
+  const setView = (seg: View) => saved.setFilters({ ...saved.filters, seg });
+  const [sites, setSites] = useState<string[]>([]);
+  useEffect(() => {
+    api<{ sites: string[] }>("GET", "/api/leads/sources")
+      .then((r) => setSites(r.sites))
+      // Without the list, Source still offers Manual and keeps a saved choice.
+      .catch(() => setSites([]));
+  }, []);
+  const controls = useViewControls(saved, me, { sites });
   const [creating, setCreating] = useState(false);
   const [flash, setFlash] = useState("");
-  const list = usePaged<Lead>(`/api/leads?view=${view}`, "leads");
+  const list = usePaged<Lead>(saved.query === null ? null : `/api/leads?${saved.query}`, "leads");
   const counts = useLeadCounts();
   const close = useCallback(() => navigate("/leads"), []);
   const canWrite = canWriteCrm(me);
@@ -56,6 +69,7 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
     <>
       <div className="toolbar">
         <h2>Leads</h2>
+        {controls.viewsButton}
         <div className="seg" role="group" aria-label="Filter">
           {VIEWS.map((v) => (
             <button key={v.view} type="button" aria-pressed={view === v.view} className={v.view === "all" ? "hide-m" : undefined} onClick={() => setView(v.view)}>
@@ -64,6 +78,7 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
             </button>
           ))}
         </div>
+        {controls.filterButton}
         <div className="spacer" />
         {canWrite && (
           <Link to="/settings/data/import" className="btn hide-m">
@@ -77,6 +92,7 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
           </button>
         )}
       </div>
+      {controls.line}
       <div className="content">
         {list.error && <p className="err" role="alert" style={{ padding: "0 20px" }}>{list.error}</p>}
         {list.rows && (
@@ -93,7 +109,9 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
             more={list.more}
             total={list.total}
             empty={
-              view === "unassigned" ? (
+              hasFilters(saved.filters) ? (
+                <span>No leads match these filters.</span>
+              ) : view === "unassigned" ? (
                 <span>Every open lead has an owner.</span>
               ) : (
                 <>
@@ -113,7 +131,7 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
                   onChanged={(lead) => {
                     list.replace(lead);
                     // A status or owner change can move it out of this filter; refresh quietly.
-                    if (view !== "all") void list.reload();
+                    if (view !== "all" || hasFilters(saved.filters)) void list.reload();
                   }}
                   onLeft={() => {
                     void list.reload();
@@ -125,6 +143,7 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
           />
         )}
       </div>
+      {controls.sheets}
       <LeadForm
         open={creating}
         onClose={() => setCreating(false)}

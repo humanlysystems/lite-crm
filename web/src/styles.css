@@ -956,3 +956,20 @@ mark.f.missing { background: color-mix(in srgb, var(--bad) 16%, transparent); }
 .paper .doc-body ul { margin: 0 0 10px; padding-left: 20px; line-height: 1.65; list-style: disc; }
 .paper .doc-body a { color: var(--accent); }
 .paper img.seal { object-fit: contain; }
+
+/* Saved views (mock saved-views): the filters in use, one pill each, under the toolbar. */
+.filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 20px; border-bottom: 1px solid var(--line); flex: none; }
+.filter-row .pill { font-size: .8125rem; padding: 3px 10px; }
+.filter-row .spacer { flex: 1; }
+/* A Stage filter leaves one column: it keeps a column's width instead of stretching across the board. */
+.board.one-stage { grid-auto-columns: minmax(248px, 320px); }
+.filter-row .note { font-size: .8125rem; flex-basis: 100%; margin: 0; }
+/* The Views button names the open view; a long name is cut short rather than pushing Filter off the toolbar. */
+.views-btn span { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 760px) {
+  .views-btn span { max-width: 96px; }
+  .toolbar .seg button { white-space: nowrap; }
+  .toolbar:has(.views-btn) { overflow-x: auto; }
+  .filter-row { flex-wrap: nowrap; overflow-x: auto; padding: 8px 16px; }
+  .filter-row .note { flex-basis: auto; white-space: nowrap; }
+}
