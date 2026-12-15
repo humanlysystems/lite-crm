@@ -5,6 +5,7 @@ import type { Me, MeChange, Role } from "../../lib/types";
 import { ApiKeysPane } from "./ApiKeysPane";
 import { AuditPane } from "./AuditPane";
 import { BusinessProfilesPane } from "./BusinessProfilesPane";
+import { ProductsPane } from "./ProductsPane";
 import { CurrenciesPane } from "./CurrenciesPane";
 import { BackupsPane } from "./BackupsPane";
 import { type DataTab, DataPane } from "./DataPane";
@@ -158,6 +159,7 @@ const PAGES: PageDef[] = [
     ],
     body: ({ me, tab }) => <InvoicesPane me={me} tab={tab as InvoicesTab} />,
   },
+  { slug: "products", label: "Products", group: "Billing and documents", tabs: [{ slug: "", label: "Products", roles: BILLING }], body: () => <ProductsPane /> },
   {
     slug: "payment-methods",
     label: "Payment methods",

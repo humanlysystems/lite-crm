@@ -19,7 +19,7 @@ import { canWriteCrm, canWriteInvoices, type Me } from "../../lib/types";
 import { useLoad } from "../../lib/use-load";
 import { CloseDialog } from "./CloseDialog";
 import { ClosedBanner } from "./ClosedBanner";
-import { CostsBox, NextStepBox, PeopleBox } from "./DealBoxes";
+import { CostsBox, NextStepBox, PeopleBox, ProductsBox } from "./DealBoxes";
 import { DealForm } from "./DealForm";
 import { PaperworkBox } from "./PaperworkBox";
 import { PocCard } from "./PocCard";
@@ -151,6 +151,7 @@ export function DealPage({ me, id }: { me: Me; id: string }) {
             <div className="muted">
               {deal.expectedClose ? `Expected to close ${calendarDate(deal.expectedClose)}. ` : ""}
               {ownershipLine(deal)}
+              {detail.data.products.length > 0 && ` Amount from ${detail.data.products.length} ${detail.data.products.length === 1 ? "product" : "products"}.`}
             </div>
             <dl className="cycle" aria-label="Time so far">
               {cycle.leadToDealDays !== null && (
@@ -199,8 +200,9 @@ export function DealPage({ me, id }: { me: Me; id: string }) {
           </div>
 
           <div>
-            {/* Mock order: Next step, Costs, Documents and invoices, Team, People, Details; then the app-only sections. */}
+            {/* Mock order: Next step, Products (mock products), Costs, Documents and invoices, Team, People, Details; then the app-only sections. */}
             <NextStepBox timeline={detail.data.timeline} nextStep={deal.nextStep} canWrite={canWrite} onChanged={reload} />
+            <ProductsBox dealId={deal.id} currency={deal.currency} products={detail.data.products} canWrite={editable} onChanged={reload} />
             <CostsBox dealId={deal.id} costs={costs} canWrite={canWrite && !deal.archivedAt} onChanged={reload} />
             <PaperworkBox
               dealId={deal.id}

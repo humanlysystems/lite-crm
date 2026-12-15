@@ -65,7 +65,7 @@ A single record comes back under its type's name: `{"contact": {…}}`, `{"compa
 | Deals | `name` (required), `companyId`, `primaryContactId`, `ownerId`, `amount` (in cents), `currency` (`USD`), `businessId`, `expectedClose` (`2027-01-31`), `nextStep`, `stageId` (on create) |
 | Leads (`PATCH` only) | `name`, `email`, `phone`, `companyName`, `title`, `message`, `ownerId`, `status` (`new`, `working`, `qualified`, `disqualified`) |
 
-New leads come in through `POST /v1/leads`, which takes the form-style fields in the README and sends them to the key's "New leads go to" person. A new contact, company or deal is owned by the key's person unless `ownerId` says otherwise. Moving a deal between stages, winning or losing it, and converting a lead happen in the app.
+New leads come in through `POST /v1/leads`, which takes the form-style fields in the README and sends them to the key's "New leads go to" person. A new contact, company or deal is owned by the key's person unless `ownerId` says otherwise. Moving a deal between stages, winning or losing it, adding products to it and converting a lead happen in the app. A deal whose `productCount` is above 0 takes its amount from its products: changing its `amount` or `currency` is a 409 `amount_from_products` or `currency_from_products`.
 
 Custom field values go under `fields`, keyed by the field's name as Settings › CRM › Custom fields shows it (case doesn't matter). A name that isn't a field is a 400 `unknown_field`. Send `null` to clear a value.
 
@@ -96,5 +96,5 @@ Errors share one shape:
 | 401 | The key is missing, wrong or revoked (`invalid_key`) |
 | 403 | The key lacks the access, or its person lacks the role (`forbidden`, `key_person_inactive`) |
 | 404 | No such record, or one the key's person can't see |
-| 409 | `stale`, `archived`, `already_archived`, `idempotency_mismatch` or `in_progress` |
+| 409 | `stale`, `archived`, `already_archived`, `amount_from_products`, `currency_from_products`, `idempotency_mismatch` or `in_progress` |
 | 429 | More than 600 requests in a minute for this key (`rate_limited`); wait for `Retry-After` seconds |

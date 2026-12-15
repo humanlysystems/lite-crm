@@ -5,6 +5,7 @@ import { api } from "./api";
 import type { Owner, TeamMember, TimelineEntry } from "./crm";
 export type { TeamMember } from "./crm";
 import type { Role } from "./types";
+import type { DealProduct } from "./products";
 
 export interface Stage {
   id: string;
@@ -32,6 +33,8 @@ export interface Deal {
   stageEnteredAt: string;
   amount: number;
   currency: string;
+  /** Products on the deal; while above 0 its amount is their total (mock products). */
+  productCount: number;
   /** The business profile its invoices and documents come from (Settings › Business profiles). */
   businessId: string;
   expectedClose: string | null;
@@ -102,6 +105,8 @@ export interface DealDetail {
     items: { id: string; date: string; category: CostCategory; amount: number; currency: string; note: string; createdByName: string | null }[];
     totals: Record<string, number>;
   };
+  /** Products on the deal (mock products, frame 3). While there are any, the deal's amount is their total. */
+  products: DealProduct[];
   /** The lead the deal was converted from, for the timeline's "Created from lead" line. */
   sourceLead: { name: string } | null;
   cycle: { leadToDealDays: number | null; daysOpen: number; daysInStage: Record<string, number> };

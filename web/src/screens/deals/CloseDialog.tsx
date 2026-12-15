@@ -62,7 +62,8 @@ export function CloseDialog({ deal, outcome, pocLive, onClose, onClosed }: Close
       return;
     }
     setReasonError("");
-    const signed = lost ? undefined : parseMoney(amount, deal.currency);
+    // A deal with products is signed at their total, which the server keeps; nothing to send.
+    const signed = lost || deal.productCount > 0 ? undefined : parseMoney(amount, deal.currency);
     if (signed === null) {
       setError(`Enter the signed value in ${deal.currency}, like 780000 or 780,000.`);
       return;
@@ -147,7 +148,8 @@ export function CloseDialog({ deal, outcome, pocLive, onClose, onClosed }: Close
         ) : (
           <label className="dlg-field">
             Signed value
-            <input className="num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+            {/* A deal with products is signed at their total; change the products to change it (mock products). */}
+            <input className="num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} disabled={deal.productCount > 0} title={deal.productCount > 0 ? "The total of this deal's products" : undefined} />
           </label>
         )}
         <label className="dlg-field">

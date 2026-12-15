@@ -1,7 +1,9 @@
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { paperStyle, scopePaperCss } from "../../../../src/invoices/paper-css";
 import { Icon } from "../../components/Icon";
-import { minorDigits } from "../../lib/money";
+import { ProductSheet } from "../../components/ProductPicker";
+import { minorDigits, toInputValue } from "../../lib/money";
+import { quantityText } from "../../lib/products";
 import {
   type BillingLists,
   type Invoice,
@@ -57,6 +59,16 @@ export function InvoicePaper({ invoice, paper, lists, draft, onChange }: Invoice
   }, [draft, lists.taxRates, lists.archivedTaxRates]);
   const setLine = (key: number, patch: Partial<LineDraft>) => onChange({ ...draft, lines: draft.lines.map((l) => (l.key === key ? { ...l, ...patch } : l)) });
   const defaultRateIds = lists.taxRates.filter((r) => r.isDefault).map((r) => r.id);
+  const [pickingProduct, setPickingProduct] = useState(false);
+  // A product adds a line filled from the price list (mock products, frame 6); it edits like any other line.
+  const addProductLine = (line: { name: string; quantityMilli: number; unitPriceMinor: number; taxRateId: string | null }) =>
+    onChange({
+      ...draft,
+      lines: [
+        ...draft.lines,
+        { key: newLineKey(), description: line.name, quantity: quantityText(line.quantityMilli), price: toInputValue(line.unitPriceMinor, draft.currency), taxRateIds: line.taxRateId ? [line.taxRateId] : [] },
+      ],
+    });
   const addLine = () => onChange({ ...draft, lines: [...draft.lines, { key: newLineKey(), description: "", quantity: "1", price: "", taxRateIds: defaultRateIds.slice(0, 1) }] });
 
   const watermark = <div className="watermark">{invoice.status === "awaiting_approval" ? "Waiting for approval. Not sent yet." : "Draft. Not sent yet."}</div>;
@@ -82,10 +94,16 @@ export function InvoicePaper({ invoice, paper, lists, draft, onChange }: Invoice
         </tbody>
       </table>
       {draft.lines.length < MAX_LINES && (
-        <button className="btn quiet add-line" type="button" onClick={addLine}>
-          <Icon name="plus" />
-          Add line
-        </button>
+        <span style={{ display: "flex", gap: 4 }}>
+          <button className="btn quiet add-line" type="button" onClick={addLine}>
+            <Icon name="plus" />
+            Add line
+          </button>
+          <button className="btn quiet add-line" type="button" onClick={() => setPickingProduct(true)}>
+            <Icon name="plus" />
+            Add product
+          </button>
+        </span>
       )}
       <PaperSums kind={invoice.kind} currency={draft.currency} totals={totals} />
     </>
@@ -159,13 +177,26 @@ export function InvoicePaper({ invoice, paper, lists, draft, onChange }: Invoice
       </>
     );
 
+  // The product sheet sits outside the paper: the paper's own rules (scoped to it) would restyle its fields.
   return (
-    <div className={`${PAPER_SCOPE} editing`}>
-      <style>{css}</style>
-      <div className={`page tpl-${layout}`} aria-label="Edit draft" role="form">
-        {body}
+    <>
+      <div className={`${PAPER_SCOPE} editing`}>
+        <style>{css}</style>
+        <div className={`page tpl-${layout}`} aria-label="Edit draft" role="form">
+          {body}
+        </div>
       </div>
-    </div>
+      <ProductSheet
+        open={pickingProduct}
+        currency={draft.currency}
+        submitLabel="Add to invoice"
+        onClose={() => setPickingProduct(false)}
+        onPick={async ({ product, quantityMilli, unitPriceMinor }) => {
+          addProductLine({ name: product!.name, quantityMilli, unitPriceMinor, taxRateId: product!.taxRateId });
+          setPickingProduct(false);
+        }}
+      />
+    </>
   );
 }
 
