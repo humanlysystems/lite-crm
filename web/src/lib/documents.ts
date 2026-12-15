@@ -78,6 +78,8 @@ export interface DocumentDetail {
   templateId: string | null;
   /** The paper's body, server-rendered and escaped: title, then the text; a draft's fields as <mark class="f">. */
   bodyHtml: string;
+  /** A draft's deal has products, so an unfilled {{deal.products}} sits inside a line rather than being empty. */
+  dealHasProducts: boolean;
   /** A draft an approver sent back: who and why. */
   returned: { by: string; note: string } | null;
   /** On a declined document sent again: the signer who declined and their reason. */
@@ -148,9 +150,11 @@ export const MERGE_FIELDS = [
   "client.address",
   "deal.name",
   "deal.amount",
+  "deal.products",
   "poc.start",
   "poc.end",
   "today",
+  "valid_until",
   "sender.name",
 ] as const;
 

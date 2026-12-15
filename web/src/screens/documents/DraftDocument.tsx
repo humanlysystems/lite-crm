@@ -101,11 +101,18 @@ function useDraftAutosave(
   return { flush, version };
 }
 
-/** The red notice for fields Send can't fill: unknown names (mock copy), or known ones the record leaves empty. */
-function MissingNotice({ missing, subjectWord }: { missing: string[]; subjectWord: string }) {
+/**
+ * The red notice for fields Send can't fill: unknown names (mock copy), or known ones the record leaves empty. A
+ * deal's price table can't be typed in, so its line sends the sender to the deal instead (mock quotes, frame 3).
+ */
+function MissingNotice({ missing, subjectWord, dealPath, dealHasProducts }: { missing: string[]; subjectWord: string; dealPath: string | null; dealHasProducts: boolean }) {
   if (missing.length === 0) return null;
   const unknown = missing.filter((m) => !(MERGE_FIELDS as readonly string[]).includes(m));
-  const empty = missing.filter((m) => (MERGE_FIELDS as readonly string[]).includes(m));
+  const productsField = dealPath !== null && missing.includes("deal.products");
+  const noProducts = productsField && !dealHasProducts;
+  // App-only: the mock has no template with the table inside a sentence.
+  const misplaced = productsField && dealHasProducts;
+  const empty = missing.filter((m) => (MERGE_FIELDS as readonly string[]).includes(m) && !(productsField && m === "deal.products"));
   const braces = (names: string[]) => names.map((m) => `{{${m}}}`).join(", ");
   return (
     <div className="notice" role="alert" style={{ background: "color-mix(in srgb,var(--bad) 10%,transparent)" }}>
@@ -114,6 +121,13 @@ function MissingNotice({ missing, subjectWord }: { missing: string[]; subjectWor
         {unknown.length > 0 && <div>{unknown.length === 1 ? `${braces(unknown)} isn't a known field. Fix it before sending.` : `${braces(unknown)} aren't known fields. Fix them before sending.`}</div>}
         {/* App-only: the mock has no record with an empty field. */}
         {empty.length > 0 && <div>{`${braces(empty)} ${empty.length === 1 ? "is" : "are"} empty on this ${subjectWord}. Type the text in, or fill it on the ${subjectWord} first.`}</div>}
+        {misplaced && <div>{"{{deal.products}} is a table: put it on a line of its own."}</div>}
+        {noProducts && (
+          <div>
+            {"{{deal.products}} is empty: this deal has no products. "}
+            <Link to={dealPath}>Add them on the deal</Link>, then come back to send.
+          </div>
+        )}
       </div>
     </div>
   );
@@ -273,7 +287,7 @@ export function DraftDocument({ me, detail, onChange, saveState }: DraftDocument
             </label>
             {detail.returned && <StopNotice verb="Returned" stop={detail.returned} />}
             {detail.declined && <StopNotice verb="Declined" stop={detail.declined} />}
-            <MissingNotice missing={doc.missing} subjectWord={subjectWord} />
+            <MissingNotice missing={doc.missing} subjectWord={subjectWord} dealPath={doc.subject.type === "deal" ? subjectPath(doc) : null} dealHasProducts={detail.dealHasProducts} />
             {error && (
               <p className="err" role="alert">
                 {error}

@@ -937,6 +937,12 @@ mark.f { background: color-mix(in srgb, var(--accent) 14%, transparent); color: 
 mark.f.missing { background: color-mix(in srgb, var(--bad) 16%, transparent); }
 /* Once sent, fields are plain text: highlights are only a sender's preview aid. */
 .paper.final mark.f { background: none; padding: 0; }
+/* {{deal.products}}: the invoice paper's table and sums inside a document; the preview tints the whole block like a field (mock quotes). */
+.paper .doc-body .price-table { margin: 4px 0 14px; }
+.paper .doc-body .price-table table { margin-bottom: 10px; }
+.paper .doc-body .price-table .sums { width: 260px; }
+.f-block { background: color-mix(in srgb, var(--accent) 14%, transparent); border-radius: 3px; padding: 2px 6px; }
+.paper.final .f-block { background: none; padding: 0; }
 .route select.inline { height: 26px; font-size: .78rem; }
 /* A template's route card picks who in place of the name; the role select and remove sit together on the right. */
 .route .who2 select.who-pick { display: block; width: 100%; border: 0; background: transparent; padding: 0; font: inherit; font-weight: 550; color: inherit; }

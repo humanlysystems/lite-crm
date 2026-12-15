@@ -2,10 +2,15 @@ import { notFound } from "../crm/common";
 import { scopeFilter, visibleFilter } from "../crm/visibility";
 import { type BusinessProfile, getBusinessProfile, getBusinessProfileForDeal } from "../invoices/billing-settings";
 import { formatAmount } from "../invoices/render";
+import { DAY } from "../lib/time";
 import { getTimeZone } from "../settings-repo";
 import { type RouteRole, type RouteStatus, openRows } from "../routing/engine";
 import type { MergeValues } from "./merge";
 import { remainingPlaceholders } from "./merge";
+import { dealPriceTable } from "./price-table";
+
+/** Signer links and the document itself stop working this long after Send (design §8); {{valid_until}} is that day. */
+export const DOCUMENT_LIFETIME_DAYS = 30;
 
 export type DocumentStatus = "draft" | "sent" | "partially_signed" | "completed" | "declined" | "voided" | "expired";
 export type SubjectType = "lead" | "contact" | "deal";
@@ -247,15 +252,20 @@ export function profileForDocument(db: D1Database, doc: Pick<DocumentRow, "subje
   return doc.subject_type === "deal" ? getBusinessProfileForDeal(db, doc.subject_id) : getBusinessProfile(db);
 }
 
-/** Every merge value for one document: our business profile, the record, today, and the sender. */
-export async function mergeValuesFor(db: D1Database, facts: SubjectFacts, senderName: string): Promise<MergeValues> {
+/**
+ * Every merge value for one document: our business profile, the record, its price table, today, the day a link
+ * sent now expires, and the sender. The price table is read here, not in subjectFacts, which every scope check runs.
+ */
+export async function mergeValuesFor(db: D1Database, facts: SubjectFacts, senderName: string, now = new Date()): Promise<MergeValues> {
   // A deal's document speaks for the deal's business profile; one about a contact or lead, for the default.
-  const [profile, timeZone] = await Promise.all([getBusinessProfileForDeal(db, facts.info.dealId), getTimeZone(db)]);
+  const [profile, timeZone, priceTable] = await Promise.all([getBusinessProfileForDeal(db, facts.info.dealId), getTimeZone(db), dealPriceTable(db, facts.info.dealId)]);
   return {
     ...facts.values,
     "company.legal_name": profile.legalName || profile.tradingName,
     "company.address": [profile.address, profile.country].filter(Boolean).join("\n"),
-    today: todayLabel(timeZone),
+    "deal.products": priceTable,
+    today: todayLabel(timeZone, now),
+    valid_until: todayLabel(timeZone, new Date(now.getTime() + DOCUMENT_LIFETIME_DAYS * DAY)),
     "sender.name": senderName,
   };
 }

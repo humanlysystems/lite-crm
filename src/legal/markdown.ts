@@ -47,6 +47,58 @@ export interface MarkdownOptions {
    * so lines written one under another keep the paper's paragraph spacing. Legal pages join such lines with <br>.
    */
   eachLineAParagraph?: boolean;
+  /** Documents: lines starting with "|" are a price table (priceTableHtml). Legal pages have no tables. */
+  tables?: boolean;
+}
+
+const TABLE_LINE = /^\s*\|/;
+const DELIMITER_CELL = /^:?-{3,}:?$/;
+
+/** A row's cells: split on "|" that no backslash escapes, without the outer pipes. */
+function tableCells(line: string): string[] {
+  const cells: string[] = [];
+  let cell = "";
+  const text = line.trim().replace(/^\|/, "");
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === "\\" && i + 1 < text.length) cell += ch + text[++i];
+    else if (ch === "|") {
+      cells.push(cell.trim());
+      cell = "";
+    } else cell += ch;
+  }
+  if (cell.trim()) cells.push(cell.trim());
+  return cells;
+}
+
+const isDelimiterRow = (cells: string[]) => cells.length > 0 && cells.every((c) => DELIMITER_CELL.test(c));
+/** "\\|" keeps a pipe inside a cell; outside tables a pipe is plain text and needs no escape. */
+const cellHtml = (cell: string) => inline(escapeHtml(cell.replace(/\\\|/g, "|")));
+
+/**
+ * The price table that {{deal.products}} fills in (src/documents/price-table.ts), drawn like the invoice paper's
+ * table and sums. A header row, a delimiter row ("---:" right-aligns the column), the lines, then optionally a
+ * second delimiter row and the totals as label | amount pairs, the last one being the total. Returns null when
+ * the lines aren't a table, so they render as ordinary text.
+ */
+function priceTableHtml(lines: string[]): string | null {
+  const rows = lines.map(tableCells);
+  const [header, delimiter, ...rest] = rows;
+  if (!header || !delimiter || !isDelimiterRow(delimiter)) return null;
+  const align = (i: number) => (delimiter[i]?.endsWith(":") ? ' class="r"' : "");
+  const split = rest.findIndex(isDelimiterRow);
+  const body = split === -1 ? rest : rest.slice(0, split);
+  const sums = split === -1 ? [] : rest.slice(split + 1);
+  const row = (cells: string[], tag: "th" | "td") => `<tr>${header.map((_, i) => `<${tag}${align(i)}>${cellHtml(cells[i] ?? "")}</${tag}>`).join("")}</tr>`;
+  const table = `<table><thead>${row(header, "th")}</thead><tbody>${body.map((cells) => row(cells, "td")).join("")}</tbody></table>`;
+  const sumCells = sums
+    .map(([label = "", amount = ""], i) => {
+      const total = i === sums.length - 1 ? "tot" : "";
+      return `<span class="${total || "muted"}">${cellHtml(label)}</span><span class="${total ? "tot r" : "r"}">${cellHtml(amount)}</span>`;
+    })
+    .join("");
+  const sumsHtml = sums.length ? `<div class="sums" aria-label="Totals">${sumCells}</div>` : "";
+  return `<div class="price-table" role="group" aria-label="Price table">${table}${sumsHtml}</div>`;
 }
 
 /**
@@ -57,6 +109,7 @@ function renderBlock(lines: string[], options: MarkdownOptions): string[] {
   const html: string[] = [];
   let paragraph: string[] = [];
   let listItems: string[] = [];
+  let tableLines: string[] = [];
   const flushParagraph = () => {
     if (paragraph.length > 0) html.push(`<p>${paragraph.map((l) => inline(escapeHtml(l))).join("<br>")}</p>`);
     paragraph = [];
@@ -65,8 +118,22 @@ function renderBlock(lines: string[], options: MarkdownOptions): string[] {
     if (listItems.length > 0) html.push(`<ul>${listItems.map((l) => `<li>${inline(escapeHtml(l.replace(LIST_ITEM, "")))}</li>`).join("")}</ul>`);
     listItems = [];
   };
+  const flushTable = () => {
+    if (tableLines.length === 0) return;
+    const table = priceTableHtml(tableLines);
+    if (table) html.push(table);
+    else for (const l of tableLines) html.push(`<p>${inline(escapeHtml(l.trim()))}</p>`);
+    tableLines = [];
+  };
   for (const line of lines) {
     if (!line.trim()) continue;
+    if (options.tables && TABLE_LINE.test(line)) {
+      flushParagraph();
+      flushList();
+      tableLines.push(line);
+      continue;
+    }
+    flushTable();
     const heading = headingHtml(line);
     if (heading) {
       flushParagraph();
@@ -83,6 +150,7 @@ function renderBlock(lines: string[], options: MarkdownOptions): string[] {
   }
   flushParagraph();
   flushList();
+  flushTable();
   return html;
 }
 

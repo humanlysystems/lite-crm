@@ -74,4 +74,23 @@ Prepared for {{client.contact_name}}, {{client.company}}, on {{today}} by {{send
 ## Next steps
 [What happens after signing.]`,
   },
+  {
+    name: "Quote (example)",
+    typeLabel: "Quote",
+    body: `${NOTICE}
+
+Prepared for {{client.contact_name}}, {{client.company}}, on {{today}} by {{sender.name}}.
+
+## What we offer
+{{deal.products}}
+
+## Terms
+[Payment terms, delivery, and what the price includes.]
+
+## Valid until
+This quote can be signed until {{valid_until}}.
+
+## Acceptance
+Signing below accepts this quote at the prices above.`,
+  },
 ];
