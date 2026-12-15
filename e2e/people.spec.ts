@@ -49,8 +49,8 @@ test("an Admin invites a person, changes their role and deactivates them", async
 test("People is not offered to non-Admins", async ({ page }) => {
   await signInAs(page, "sales");
   await page.goto("/settings/people");
-  // Sales can open Import and export, so they land on its first tab; the rail has no People.
-  await expect(page).toHaveURL(/\/settings\/data\/import$/);
+  // Email templates is the first page Sales can open, so they land there; the rail has no People.
+  await expect(page).toHaveURL(/\/settings\/email-templates$/);
   await expect(page.getByRole("navigation", { name: "Settings" }).getByRole("link", { name: "People" })).toHaveCount(0);
 });
 
