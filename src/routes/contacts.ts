@@ -11,7 +11,7 @@ import { LinkedInUrlSchema } from "../crm/linkedin-url";
 import { CommonFilterParams, createdSql, customFiltersSql, joinSql, ownerSql } from "../crm/list-filters";
 import { normaliseEmail } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
-import { loadTimeline } from "../crm/timeline";
+import { loadTimeline, withRemoveRights } from "../crm/timeline";
 import { type ColumnValues, changeDetail, changedFields, runMappingUniqueErrors, versionedUpdate } from "../crm/versioned-write";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
@@ -246,7 +246,7 @@ export const contactRoutes = new Hono<AppEnv>()
     return c.json({
       contact: contactJson(row, related, companyVisible),
       leads: leads.map((l) => ({ id: l.id, name: l.name, status: l.status, createdAt: l.created_at, canOpen: scope === null || l.can_open === 1 })),
-      timeline: await loadTimeline(c.env.DB, "contact", id, related),
+      timeline: withRemoveRights(await loadTimeline(c.env.DB, "contact", id, related), c.get("user")),
     });
   })
 

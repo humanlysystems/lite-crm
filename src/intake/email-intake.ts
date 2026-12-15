@@ -135,7 +135,11 @@ function mailboxes(list: Address[] | undefined): { address: string; name: string
 /** Plain text of the message: the text part, else the HTML part with tags stripped. */
 export function bodyText(email: Email): string {
   if (email.text?.trim()) return email.text.trim().slice(0, MAX_BODY_CHARS);
-  const html = email.html ?? "";
+  return htmlToText(email.html ?? "").slice(0, MAX_BODY_CHARS);
+}
+
+/** Readable text from an HTML email: scripts and styles dropped, block ends as line breaks, common entities decoded. */
+export function htmlToText(html: string): string {
   return html
     .replace(/<(script|style)[\s\S]*?<\/\1>/gi, "")
     .replace(/<br\s*\/?>|<\/p>|<\/div>|<\/li>/gi, "\n")
@@ -148,8 +152,7 @@ export function bodyText(email: Email): string {
     .replace(/&#39;/g, "'")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
-    .trim()
-    .slice(0, MAX_BODY_CHARS);
+    .trim();
 }
 
 /**

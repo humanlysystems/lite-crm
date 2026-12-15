@@ -9,6 +9,11 @@ interface Secrets {
   // Optional (Plan 9b): set both to offer card payment through Stripe Checkout. Absent means no Pay button.
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
+  // Optional: set a provider's pair to offer connecting that mailbox in Your profile › Email (src/email-sync).
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  MICROSOFT_CLIENT_ID?: string;
+  MICROSOFT_CLIENT_SECRET?: string;
 }
 
 interface Env extends Secrets {}

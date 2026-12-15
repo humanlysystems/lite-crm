@@ -10,6 +10,7 @@ import { initialProfileValue, profileWritesFor, queueProfileWrite, useProfileWri
 import { signOutAndGoToSignIn } from "../../lib/sign-out";
 import { type Me, type MeChange, rolesLabel } from "../../lib/types";
 import { PaneHead, PrimaryAdd } from "./pane-bits";
+import { ProfileEmailSync } from "./ProfileEmailSync";
 
 interface Passkey {
   id: string;
@@ -20,9 +21,9 @@ interface Passkey {
 
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 
-export type ProfileTab = "profile" | "passkeys" | "sessions";
+export type ProfileTab = "profile" | "passkeys" | "sessions" | "email";
 
-/** Settings › Your profile (everyone), pinned under the rail: Profile, Passkeys and Sessions, a tab each. */
+/** Settings › Your profile (everyone), pinned under the rail: Profile, Passkeys, Sessions and Email, a tab each. */
 export function ProfilePane({ me, tab, onMeChanged = () => {} }: { me: Me; tab: ProfileTab; onMeChanged?: MeChange }) {
   const [passkeys, setPasskeys] = useState<Passkey[] | null>(null);
   const [error, setError] = useState("");
@@ -141,6 +142,8 @@ export function ProfilePane({ me, tab, onMeChanged = () => {} }: { me: Me; tab: 
           </div>
         </div>
       )}
+
+      {tab === "email" && <ProfileEmailSync />}
 
       <Sheet open={renaming !== null} title="Rename passkey" onClose={() => setRenaming(null)}>
         <form onSubmit={saveName}>

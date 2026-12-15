@@ -6,6 +6,7 @@ import { dayOnly, dueDay, longWhen, overdueText } from "../lib/format";
 import { formatMoney } from "../lib/money";
 import { Icon, type IconName } from "./Icon";
 import { quantityAtPrice } from "../lib/products";
+import { PROVIDER_LABEL } from "../lib/email-sync";
 
 const ACTIVITY_ICON: Record<ActivityEntry["type"], IconName> = { note: "note", task: "check", call: "phone", meeting: "calendar", email: "mail" };
 const ACTIVITY_VERB: Record<ActivityEntry["type"], string> = { note: "Note", task: "Task", call: "Call", meeting: "Meeting", email: "Email" };
@@ -257,6 +258,14 @@ export function Timeline({ entries, canWrite, onChanged, dealOrigin }: TimelineP
     }
   }
 
+  async function removeSynced(id: string) {
+    try {
+      await api("DELETE", `/api/email-sync/emails/${id}`);
+    } finally {
+      onChanged();
+    }
+  }
+
   function entryRow(e: TimelineEntry): { icon: IconName; body: ReactNode } {
     if (e.kind === "event") {
       const dealLine = dealEventLine(e, dealOrigin);
@@ -298,6 +307,42 @@ export function Timeline({ entries, canWrite, onChanged, dealOrigin }: TimelineP
               <TaskDue task={e} done={isDone(e)} />
               {activityByline(e)}
             </time>
+          </div>
+        ),
+      };
+    }
+    if (e.synced) {
+      const synced = e.synced;
+      const open = openEmail === e.id;
+      const mailbox = `${e.actor?.name ? `${e.actor.name}'s ` : ""}${PROVIDER_LABEL[synced.provider]}`;
+      return {
+        // A received one gets the arrow-in mark (mock email-sync, frame 4).
+        icon: synced.direction === "in" ? "inbox" : ACTIVITY_ICON.email,
+        body: (
+          <div>
+            <button className="plain sent-email" type="button" aria-expanded={open} onClick={() => setOpenEmail(open ? null : e.id)}>
+              <b>
+                Email {synced.direction === "in" ? "from" : "to"} {synced.party}
+              </b>{" "}
+              <span className="muted">{e.subject}</span>
+            </button>
+            {/* The mock puts the time under the title and the opened text below both. */}
+            <time dateTime={e.at}>
+              {timelineWhen(e.at)}, in {mailbox}
+            </time>
+            {open && (
+              <div className="body synced-body">
+                {e.body}
+                {synced.attachments.length > 0 && <div className="files">Attached: {synced.attachments.join(", ")}</div>}
+                {synced.canRemove && (
+                  <div className="remove">
+                    <button className="link" type="button" onClick={() => void removeSynced(e.id)}>
+                      Remove from timeline
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         ),
       };

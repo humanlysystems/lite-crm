@@ -7,6 +7,7 @@ One organisation per install. Sign-in by passkey (required for Admins by default
 - **Leads** from website forms (embed script), an API, inbound webhooks (generic, Google Ads) and email, or typed in by hand; files such as meeting minutes kept on each lead (PDF, Office, text and images, up to 10 MB each)
 - **Contacts, companies and deals** with activity timelines, tasks and reminders, duplicate checks and search
 - **Email from a record**: write and send a plain text email to a lead, contact or a deal's or company's people from the Email tab, from shared templates whose fields fill in (Settings › Email templates). It goes out from the CRM's sending address with the sender's name, replies go to the sender's own mailbox, and it is added to the timeline; 100 emails per person a day
+- **Gmail and Outlook sync**: each person can connect their own work mailbox (read only), and the emails they send to and get from leads and contacts are added to those timelines every 5 minutes; mail with anyone else isn't copied
 - **Custom fields** on leads, contacts, companies and deals (text, number, date, dropdown, checkbox, link), up to 30 per record type
 - **Saved views**: filter leads, contacts, companies and the pipeline by owner, status, dates, amounts and custom fields, and keep the filters as a named view for yourself or the whole team
 - **Bulk actions**: tick leads, contacts, companies or deals and change their owner, status, stage or a custom field, or archive them, up to 1,000 at a time; each record is checked as if changed on its own
@@ -82,7 +83,7 @@ node scripts/deploy.mjs        # any system, Windows included
 - `staging` deploys a separate copy (`lite-crm-staging`, with its own database, bucket and queues) on workers.dev.
 - `--dry-run` builds, checks and bundles without an account. Nothing is uploaded.
 - `--reconfigure` asks the questions again.
-- `--rotate-secrets` replaces `AUTH_SECRET` and `TURNSTILE_SECRET`. Replacing `AUTH_SECRET` signs everyone out and breaks stored webhook secrets.
+- `--rotate-secrets` replaces `AUTH_SECRET` and `TURNSTILE_SECRET`. Replacing `AUTH_SECRET` signs everyone out, breaks stored webhook secrets and stops connected mailboxes.
 - `--yes` skips the final confirmation, for CI. Without a terminal the deploy reads `deploy.<target>.env` (see `deploy.env.example`) and asks nothing.
 
 Credentials come from `wrangler login`, or `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in your environment. When your login reaches more than one account, the deploy asks which one; with `--yes` or no terminal it stops and lists them, and `CLOUDFLARE_ACCOUNT_ID` picks one. `wrangler login` can't change domain settings or DNS, so step 7 then only checks them and lists the fixes. To let it make them, use an API token that also has **Zone Settings: Edit**, **Zone DNS Settings: Edit** and **DNS: Edit** on the domain. The deploy never prints or stores a token, and no account id or resource id is written to a tracked file.
@@ -136,6 +137,34 @@ API keys, inbound webhooks and outgoing webhooks belong to the Admin who made th
 3. In the app, **Settings → Email to lead**, enter the same address.
 
 Messages are kept in the private R2 bucket and parsed in the background; senders are rate limited.
+
+**Gmail and Outlook sync** (optional): people connect their own mailbox in **Your profile › Email**, and emails with an address that is already a lead or contact are added to that record's timeline, and to the contact's open deals. Sync starts 30 days before connecting and runs every 5 minutes. It reads mail only; it never sends, deletes or changes it. Each provider is set up once by registering Lite CRM with it and adding two secrets. **Settings › Email sync** shows which are set up.
+
+Gmail (Google Workspace or Gmail accounts):
+
+1. In the Google Cloud console, create a project and turn on the **Gmail API**.
+2. Set up the OAuth consent screen. For a Google Workspace organisation choose **Internal**, so no Google review is needed. Add the scope `https://www.googleapis.com/auth/gmail.readonly`.
+3. Create an **OAuth client ID** of type Web application with the redirect URI `https://<your APP_ORIGIN>/api/email-sync/callback/google`.
+4. Add its ID and secret to the Worker:
+
+```bash
+npx wrangler secret put GOOGLE_CLIENT_ID --name lite-crm
+npx wrangler secret put GOOGLE_CLIENT_SECRET --name lite-crm
+```
+
+Outlook (Microsoft 365 work accounts):
+
+1. In the Microsoft Entra admin center, open **App registrations › New registration**. Pick accounts in any organizational directory and add a Web redirect URI `https://<your APP_ORIGIN>/api/email-sync/callback/microsoft`.
+2. Under **API permissions**, add the Microsoft Graph delegated permissions `Mail.Read`, `User.Read` and `offline_access`.
+3. Under **Certificates & secrets**, create a client secret. Microsoft secrets expire, at most 24 months after they are made; add a new one before then.
+4. Add the application (client) ID and the secret's value:
+
+```bash
+npx wrangler secret put MICROSOFT_CLIENT_ID --name lite-crm
+npx wrangler secret put MICROSOFT_CLIENT_SECRET --name lite-crm
+```
+
+The access each person gives is stored sealed with `AUTH_SECRET`. Disconnect deletes it, and for Gmail also asks Google to revoke it; Microsoft offers no way for an app to revoke its own access, so the deleted token expires unused after 90 days. Replacing `AUTH_SECRET` stops every mailbox; each person then connects again. When Google or Microsoft ends the access (a changed password, an admin removing the app), the mailbox stops and its owner gets one email.
 
 ## Signing in
 

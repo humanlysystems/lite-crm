@@ -23,6 +23,7 @@ export async function cleanUp(db: D1Database, now = new Date()): Promise<Record<
         .bind(at),
     ],
     ["challenges", db.prepare("DELETE FROM webauthn_challenges WHERE expires_at <= ?").bind(at)],
+    ["oauthStates", db.prepare("DELETE FROM oauth_states WHERE expires_at <= ?").bind(at)],
     ["idempotencyKeys", db.prepare("DELETE FROM idempotency_keys WHERE created_at <= ?").bind(iso(new Date(now.getTime() - IDEMPOTENCY_KEEP_MS)))],
     ["apiIdempotency", db.prepare("DELETE FROM api_idempotency WHERE created_at <= ?").bind(iso(new Date(now.getTime() - IDEMPOTENCY_KEEP_MS)))],
     [

@@ -8,6 +8,7 @@ import { writeBackup } from "../backups/create";
 import { runningRestore } from "../backups/read-only";
 import { NOT_ERASED_AGAIN, NOT_RESTORED, finish, runRestore } from "../backups/restore";
 import { runScheduledBackups } from "../backups/schedule";
+import { type MailboxSyncJob, syncMailbox } from "../email-sync/sync";
 import { cleanUp } from "./cleanup";
 import { reconcileInvoices } from "./invoice-reconciler";
 import { deliverWebhook, markDeliveryDead } from "./webhook-delivery";
@@ -16,7 +17,7 @@ import { deliverWebhook, markDeliveryDead } from "./webhook-delivery";
 export type BackupJob = { type: "backup.create"; backupId: string } | { type: "backup.restore"; restoreId: string };
 
 /** Every message on the JOBS queue. */
-export type Job = EmailReceivedJob | WebhookDeliverJob | LeadAssignedJob | LeadsAssignedJob | LeadTeamOwnerChangedJob | InvoiceDeliverJob | ApprovalNotifyJob | DocumentJob | BackupJob;
+export type Job = EmailReceivedJob | WebhookDeliverJob | LeadAssignedJob | LeadsAssignedJob | LeadTeamOwnerChangedJob | InvoiceDeliverJob | ApprovalNotifyJob | DocumentJob | BackupJob | MailboxSyncJob;
 
 /** How long a job waits while a restore runs; restores take about a minute. */
 const RESTORE_WAIT_SECONDS = 60;
@@ -88,6 +89,14 @@ async function runJob(env: Env, message: Message<Job>): Promise<void> {
     case "backup.restore":
       // Throws only once the data is back and erasing again failed; the retry picks up from there.
       await runRestore(env, job.restoreId);
+      message.ack();
+      return;
+    case "email_sync.mailbox":
+      // Not retried: the cron queues the next run five minutes later, and that one starts where this one stopped.
+      await syncMailbox(env, job.mailboxId).then(
+        (logged) => console.log(JSON.stringify({ level: "info", job: job.type, logged })),
+        (error) => logError(job.type, message.attempts, error),
+      );
       message.ack();
       return;
     default:

@@ -1,0 +1,318 @@
+import { describe, expect, it, vi } from "vitest";
+import { syncMailbox } from "../src/email-sync/sync";
+import { parseAddressList, trimQuoted } from "../src/email-sync/text";
+import { call, json, seedUser, sessionAs, signIn } from "./helpers";
+
+type Err = { error: { code: string; message: string } };
+type Mailbox = { id: string; provider: string; address: string; state: string; loggedCount: number; excluded: string[] };
+type Entry = { kind: string; id: string; type?: string; subject?: string; body?: string; synced?: { direction: string; provider: string; party: string; attachments: string[] } | null };
+
+const PROVIDER_SECRETS = { GOOGLE_CLIENT_ID: "google-client", GOOGLE_CLIENT_SECRET: "google-secret", MICROSOFT_CLIENT_ID: "ms-client", MICROSOFT_CLIENT_SECRET: "ms-secret" };
+
+const b64url = (text: string) => btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+interface GmailFixture {
+  id: string;
+  at: string;
+  from: string;
+  to: string;
+  cc?: string;
+  subject: string;
+  messageId: string;
+  text: string;
+  files?: string[];
+}
+
+/** A fake Gmail and Google sign-in. `tokenError` makes every token call answer invalid_grant. */
+function stubGoogle(messages: GmailFixture[], opts: { tokenError?: boolean; address?: string } = {}) {
+  const calls: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
+    const url = input instanceof Request ? input.url : String(input);
+    calls.push(url);
+    if (url.startsWith("https://challenges.cloudflare.com/")) return Response.json({ success: true, "error-codes": [] });
+    if (url === "https://oauth2.googleapis.com/token") {
+      return opts.tokenError ? Response.json({ error: "invalid_grant" }, { status: 400 }) : Response.json({ access_token: "access-1", refresh_token: "refresh-1", expires_in: 3600 });
+    }
+    if (url === "https://oauth2.googleapis.com/revoke") return new Response(null, { status: 200 });
+    const gmail = "https://gmail.googleapis.com/gmail/v1/users/me";
+    if (url === `${gmail}/profile`) return Response.json({ emailAddress: opts.address ?? "marco@acmefleet.example" });
+    if (url.startsWith(`${gmail}/messages?`)) return Response.json({ messages: [...messages].reverse().map((m) => ({ id: m.id })) });
+    const one = url.match(/\/messages\/([^?]+)\?format=(metadata|full)/);
+    const m = one && messages.find((x) => x.id === one[1]);
+    if (m && one[2] === "metadata") {
+      const headers = [
+        { name: "From", value: m.from },
+        { name: "To", value: m.to },
+        { name: "Cc", value: m.cc ?? "" },
+        { name: "Subject", value: m.subject },
+        { name: "Message-ID", value: m.messageId },
+      ];
+      return Response.json({ id: m.id, internalDate: String(Date.parse(m.at)), payload: { headers } });
+    }
+    if (m) {
+      const parts = [{ mimeType: "text/plain", body: { data: b64url(m.text) } }, ...(m.files ?? []).map((filename) => ({ mimeType: "application/octet-stream", filename, body: { attachmentId: "a1" } }))];
+      return Response.json({ id: m.id, payload: { mimeType: "multipart/mixed", parts } });
+    }
+    throw new Error(`unexpected outbound fetch in a test: ${url}`);
+  });
+  return calls;
+}
+
+/** A connected Gmail for the signed-in person, made through the real Connect and callback. */
+async function connectGmail(env: Env, cookie: string) {
+  const start = await json<{ url: string }>(env, cookie, "POST", "/api/email-sync/connect", { provider: "google" });
+  expect(start.status).toBe(200);
+  const state = new URL(start.body.url).searchParams.get("state")!;
+  const back = await call(env, "GET", `/api/email-sync/callback/google?code=code-1&state=${state}`, { cookie });
+  expect(back.status).toBe(302);
+  expect(back.headers.get("Location")).toBe("/settings/profile/email?connected=1");
+  return (await json<{ mailbox: Mailbox }>(env, cookie, "GET", "/api/email-sync/me")).body.mailbox;
+}
+
+const timeline = async (env: Env, cookie: string, path: string) => (await json<{ timeline: Entry[] }>(env, cookie, "GET", path)).body.timeline.filter((e) => e.synced);
+
+describe("email sync helpers", () => {
+  it("reads address lists, quoted names included", () => {
+    expect(parseAddressList('"Hunt, Nora" <Nora@Riverbendauto.example>, owen@riverbendauto.example')).toEqual([
+      { address: "nora@riverbendauto.example", name: "Hunt, Nora" },
+      { address: "owen@riverbendauto.example", name: "" },
+    ]);
+  });
+
+  it("keeps the new part of a reply", () => {
+    expect(trimQuoted("Sounds good.\n\nOn Mon, 14 Dec 2026, Marco wrote:\n> Shall we?\n")).toBe("Sounds good.");
+    expect(trimQuoted("Thanks\n> quoted line\nNora")).toBe("Thanks\nNora");
+    expect(trimQuoted("> all quoted")).toBe("> all quoted");
+  });
+});
+
+describe("connecting a mailbox", () => {
+  it("offers only providers that are set up", async () => {
+    const { env, cookie } = await sessionAs("sales");
+    const me = await json<{ providers: Record<string, boolean>; mailbox: null }>(env, cookie, "GET", "/api/email-sync/me");
+    expect(me.body).toEqual({ providers: { google: false, microsoft: false }, mailbox: null });
+    expect((await json<Err>(env, cookie, "POST", "/api/email-sync/connect", { provider: "google" })).body.error.code).toBe("not_set_up");
+  });
+
+  it("signs in with read-only access, then keeps the mailbox and queues its first sync", async () => {
+    const base = await sessionAs("sales");
+    const env = { ...base.env, ...PROVIDER_SECRETS };
+    stubGoogle([]);
+    const start = await json<{ url: string }>(env, base.cookie, "POST", "/api/email-sync/connect", { provider: "google" });
+    const url = new URL(start.body.url);
+    expect(url.origin + url.pathname).toBe("https://accounts.google.com/o/oauth2/v2/auth");
+    expect(url.searchParams.get("scope")).toBe("https://www.googleapis.com/auth/gmail.readonly");
+    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    const state = url.searchParams.get("state")!;
+
+    // Someone else can't finish this person's sign-in.
+    const other = await seedUser(env, { role: "sales" });
+    const otherCookie = await signIn(env, base.sent, other.email);
+    const stolen = await call(env, "GET", `/api/email-sync/callback/google?code=c&state=${state}`, { cookie: otherCookie });
+    expect(stolen.headers.get("Location")).toBe("/settings/profile/email?error=expired");
+
+    const back = await call(env, "GET", `/api/email-sync/callback/google?code=c&state=${state}`, { cookie: base.cookie });
+    expect(back.headers.get("Location")).toBe("/settings/profile/email?connected=1");
+    // Single use.
+    const again = await call(env, "GET", `/api/email-sync/callback/google?code=c&state=${state}`, { cookie: base.cookie });
+    expect(again.headers.get("Location")).toBe("/settings/profile/email?error=expired");
+
+    const me = await json<{ mailbox: Mailbox }>(env, base.cookie, "GET", "/api/email-sync/me");
+    expect(me.body.mailbox).toMatchObject({ provider: "google", address: "marco@acmefleet.example", state: "on", loggedCount: 0 });
+    expect(base.jobs).toContainEqual({ type: "email_sync.mailbox", mailboxId: me.body.mailbox.id });
+    const stored = await env.DB.prepare("SELECT refresh_token FROM mailboxes WHERE id = ?").bind(me.body.mailbox.id).first<{ refresh_token: string }>();
+    expect(stored!.refresh_token).not.toContain("refresh-1");
+
+    expect((await json<Err>(env, base.cookie, "POST", "/api/email-sync/connect", { provider: "google" })).body.error.code).toBe("connected");
+  });
+
+  it("is for people who work records", async () => {
+    const { env, cookie } = await sessionAs("viewer");
+    expect((await json(env, cookie, "GET", "/api/email-sync/me")).status).toBe(403);
+  });
+});
+
+describe("syncing", () => {
+  it("logs emails with leads and contacts once, on their deals too, and leaves the rest", async () => {
+    const base = await sessionAs("sales", { name: "Marco Neri" });
+    const env = { ...base.env, ...PROVIDER_SECRETS };
+    const cookie = base.cookie;
+    const nora = await json<{ contact: { id: string } }>(env, cookie, "POST", "/api/contacts", { firstName: "Nora", lastName: "Hunt", email: "nora.hunt@riverbendauto.example" });
+    const deal = await json<{ deal: { id: string } }>(env, cookie, "POST", "/api/deals", { name: "Riverbend fleet renewal", amount: 100, primaryContactId: nora.body.contact.id });
+    const lead = await json<{ lead: { id: string } }>(env, cookie, "POST", "/api/leads", { name: "Sam Ortiz", email: "sam.ortiz@northwind.example" });
+    const teammate = await seedUser(env, { role: "sales", email: "jo.park@acme.example" });
+
+    const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    const messages: GmailFixture[] = [
+      { id: "g1", at: at(60), from: "Nora Hunt <nora.hunt@riverbendauto.example>", to: "marco@acmefleet.example", cc: teammate.email, subject: "Re: Pricing for 60 vehicles", messageId: "<m1@riverbendauto.example>", text: "Can we start with 40?\n\nOn Mon, Marco wrote:\n> Here is the pricing", files: ["fleet-schedule.xlsx"] },
+      { id: "g2", at: at(50), from: "marco@acmefleet.example", to: "Sam Ortiz <sam.ortiz@northwind.example>", subject: "Following up", messageId: "<m2@acmefleet.example>", text: "Hi Sam" },
+      { id: "g3", at: at(40), from: "news@shop.example", to: "marco@acmefleet.example", subject: "Sale", messageId: "<m3@shop.example>", text: "50% off" },
+      { id: "g4", at: at(30), from: "marco@acmefleet.example", to: teammate.email, subject: "Lunch?", messageId: "<m4@acmefleet.example>", text: "Lunch?" },
+    ];
+    stubGoogle(messages);
+    const mailbox = await connectGmail(env, cookie);
+
+    expect(await syncMailbox(env, mailbox.id)).toBe(2);
+    const onNora = await timeline(env, cookie, `/api/contacts/${nora.body.contact.id}`);
+    expect(onNora).toHaveLength(1);
+    expect(onNora[0]).toMatchObject({ subject: "Re: Pricing for 60 vehicles", body: "Can we start with 40?", synced: { direction: "in", provider: "google", party: "Nora Hunt", attachments: ["fleet-schedule.xlsx"] } });
+    expect(await timeline(env, cookie, `/api/deals/${deal.body.deal.id}`)).toHaveLength(1);
+    const onSam = await timeline(env, cookie, `/api/leads/${lead.body.lead.id}`);
+    expect(onSam[0]).toMatchObject({ subject: "Following up", synced: { direction: "out", party: "Sam Ortiz" } });
+
+    // The next run, or the same email in another mailbox, adds nothing.
+    expect(await syncMailbox(env, mailbox.id)).toBe(0);
+    expect(await timeline(env, cookie, `/api/contacts/${nora.body.contact.id}`)).toHaveLength(1);
+
+    // Synced emails can't be reworded.
+    const edit = await json<Err>(env, cookie, "PATCH", `/api/activities/${onNora[0]!.id}`, { body: "changed" });
+    expect(edit.body.error.code).toBe("synced");
+
+    // Remove from timeline: gone from every record, and not added back.
+    expect((await json(env, cookie, "DELETE", `/api/email-sync/emails/${onNora[0]!.id}`)).status).toBe(200);
+    expect(await timeline(env, cookie, `/api/deals/${deal.body.deal.id}`)).toHaveLength(0);
+    expect(await syncMailbox(env, mailbox.id)).toBe(0);
+    expect(await timeline(env, cookie, `/api/contacts/${nora.body.contact.id}`)).toHaveLength(0);
+  });
+
+  it("leaves out the team's and the person's excluded addresses", async () => {
+    const base = await sessionAs("admin");
+    const env = { ...base.env, ...PROVIDER_SECRETS };
+    const cookie = base.cookie;
+    const lead = await json<{ lead: { id: string } }>(env, cookie, "POST", "/api/leads", { name: "Ada Cole", email: "ada@payroll.example" });
+    const friend = await json<{ lead: { id: string } }>(env, cookie, "POST", "/api/leads", { name: "Ben Ray", email: "ben@friends.example" });
+    stubGoogle([
+      { id: "x1", at: new Date(Date.now() - 3_600_000).toISOString(), from: "ada@payroll.example", to: "marco@acmefleet.example", subject: "Payslip", messageId: "<x1@payroll.example>", text: "Private" },
+      { id: "x2", at: new Date(Date.now() - 3_000_000).toISOString(), from: "ben@friends.example", to: "marco@acmefleet.example", subject: "Dinner", messageId: "<x2@friends.example>", text: "Private" },
+    ]);
+    const mailbox = await connectGmail(env, cookie);
+    expect((await json<Err>(env, cookie, "PUT", "/api/email-sync/settings", { excluded: ["not a domain"] })).status).toBe(400);
+    expect((await json(env, cookie, "PUT", "/api/email-sync/settings", { excluded: ["Payroll.example"] })).body).toEqual({ excluded: ["payroll.example"] });
+    expect((await json<{ mailbox: Mailbox }>(env, cookie, "PUT", "/api/email-sync/me/excluded", { excluded: ["ben@friends.example"] })).body.mailbox.excluded).toEqual(["ben@friends.example"]);
+    expect(await syncMailbox(env, mailbox.id)).toBe(0);
+    expect(await timeline(env, cookie, `/api/leads/${lead.body.lead.id}`)).toHaveLength(0);
+    expect(await timeline(env, cookie, `/api/leads/${friend.body.lead.id}`)).toHaveLength(0);
+  });
+
+  it("stops when Google ends the access, and tells the person once", async () => {
+    const base = await sessionAs("sales");
+    const env = { ...base.env, ...PROVIDER_SECRETS };
+    stubGoogle([]);
+    const mailbox = await connectGmail(env, base.cookie);
+    vi.restoreAllMocks();
+    stubGoogle([], { tokenError: true });
+    const before = base.sent.length;
+    await syncMailbox(env, mailbox.id);
+    await syncMailbox(env, mailbox.id);
+    expect((await json<{ mailbox: Mailbox }>(env, base.cookie, "GET", "/api/email-sync/me")).body.mailbox.state).toBe("stopped");
+    expect(base.sent.length - before).toBe(1);
+    expect(base.sent.at(-1)!.subject).toBe("Lite CRM stopped reading your Gmail");
+    // Pause can't restart it; Connect again can.
+    expect((await json<Err>(env, base.cookie, "PATCH", "/api/email-sync/me", { state: "on" })).body.error.code).toBe("stopped");
+    vi.restoreAllMocks();
+    stubGoogle([]);
+    expect((await connectGmail(env, base.cookie)).state).toBe("on");
+  });
+
+  it("stops a mailbox whose stored access no longer opens", async () => {
+    const base = await sessionAs("sales");
+    const env = { ...base.env, ...PROVIDER_SECRETS };
+    stubGoogle([]);
+    const mailbox = await connectGmail(env, base.cookie);
+    await syncMailbox({ ...env, AUTH_SECRET: "a-different-secret-of-enough-length-000" }, mailbox.id);
+    expect((await json<{ mailbox: Mailbox }>(env, base.cookie, "GET", "/api/email-sync/me")).body.mailbox.state).toBe("stopped");
+  });
+
+  it("pauses, and disconnects with or without the logged emails", async () => {
+    const base = await sessionAs("sales");
+    const env = { ...base.env, ...PROVIDER_SECRETS };
+    const cookie = base.cookie;
+    const lead = await json<{ lead: { id: string } }>(env, cookie, "POST", "/api/leads", { name: "Priya Shah", email: "priya@delta.example" });
+    stubGoogle([{ id: "p1", at: new Date(Date.now() - 3_600_000).toISOString(), from: "priya@delta.example", to: "marco@acmefleet.example", subject: "Hello", messageId: "<p1@delta.example>", text: "Hi" }]);
+    const mailbox = await connectGmail(env, cookie);
+
+    expect((await json<{ mailbox: Mailbox }>(env, cookie, "PATCH", "/api/email-sync/me", { state: "paused" })).body.mailbox.state).toBe("paused");
+    expect(await syncMailbox(env, mailbox.id)).toBe(0);
+    await json(env, cookie, "PATCH", "/api/email-sync/me", { state: "on" });
+    expect(await syncMailbox(env, mailbox.id)).toBe(1);
+    expect((await json<{ mailbox: Mailbox }>(env, cookie, "GET", "/api/email-sync/me")).body.mailbox.loggedCount).toBe(1);
+
+    expect((await json(env, cookie, "POST", "/api/email-sync/me/disconnect", { remove: true })).status).toBe(200);
+    expect((await json<{ mailbox: null }>(env, cookie, "GET", "/api/email-sync/me")).body.mailbox).toBeNull();
+    expect(await timeline(env, cookie, `/api/leads/${lead.body.lead.id}`)).toHaveLength(0);
+  });
+
+  it("is erased with the address it was logged for", async () => {
+    const base = await sessionAs("admin");
+    const env = { ...base.env, ...PROVIDER_SECRETS };
+    const cookie = base.cookie;
+    const owen = await json<{ contact: { id: string } }>(env, cookie, "POST", "/api/contacts", { firstName: "Owen", email: "owen.graham@harborview.example" });
+    const deal = await json<{ deal: { id: string } }>(env, cookie, "POST", "/api/deals", { name: "Harborview vans", amount: 100, primaryContactId: owen.body.contact.id });
+    stubGoogle([{ id: "o1", at: new Date(Date.now() - 3_600_000).toISOString(), from: "owen.graham@harborview.example", to: "marco@acmefleet.example", subject: "Vans", messageId: "<o1@harborview.example>", text: "Hi" }]);
+    const mailbox = await connectGmail(env, cookie);
+    expect(await syncMailbox(env, mailbox.id)).toBe(1);
+    const address = "owen.graham@harborview.example";
+    expect((await json(env, cookie, "POST", "/api/privacy/erase", { email: address, confirm: address })).status).toBe(200);
+    expect(await timeline(env, cookie, `/api/deals/${deal.body.deal.id}`)).toHaveLength(0);
+  });
+});
+
+describe("Settings › Email sync", () => {
+  it("is the Admin's, who can disconnect anyone's mailbox but keeps the emails", async () => {
+    const admin = await sessionAs("admin");
+    const env = { ...admin.env, ...PROVIDER_SECRETS };
+    const rep = await seedUser(env, { role: "sales", name: "Jo Park" });
+    const repCookie = await signIn(env, admin.sent, rep.email);
+    stubGoogle([], { address: "jo.park@acmefleet.example" });
+    const mailbox = await connectGmail(env, repCookie);
+
+    expect((await json(env, repCookie, "GET", "/api/email-sync/settings")).status).toBe(403);
+    const settings = await json<{ providers: Record<string, boolean>; domain: string; mailboxes: (Mailbox & { userName: string })[] }>(env, admin.cookie, "GET", "/api/email-sync/settings");
+    expect(settings.body.providers).toEqual({ google: true, microsoft: true });
+    expect(settings.body.domain).toBe("example.com");
+    expect(settings.body.mailboxes.find((m) => m.id === mailbox.id)).toMatchObject({ userName: "Jo Park", address: "jo.park@acmefleet.example" });
+
+    expect((await json(env, admin.cookie, "POST", `/api/email-sync/mailboxes/${mailbox.id}/disconnect`)).status).toBe(200);
+    expect((await json<{ mailbox: null }>(env, repCookie, "GET", "/api/email-sync/me")).body.mailbox).toBeNull();
+  });
+});
+
+describe("Outlook", () => {
+  it("reads Microsoft 365 mail the same way", async () => {
+    const base = await sessionAs("sales");
+    const env = { ...base.env, ...PROVIDER_SECRETS };
+    const cookie = base.cookie;
+    const lead = await json<{ lead: { id: string } }>(env, cookie, "POST", "/api/leads", { name: "Lena Ruiz", email: "lena@coastal.example" });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.startsWith("https://challenges.cloudflare.com/")) return Response.json({ success: true, "error-codes": [] });
+      if (url.endsWith("/oauth2/v2.0/token")) return Response.json({ access_token: "a", refresh_token: "r2" });
+      if (url.startsWith("https://graph.microsoft.com/v1.0/me?")) return Response.json({ mail: "Jo.Park@acmefleet.example", userPrincipalName: "jo@acmefleet.onmicrosoft.example" });
+      if (url.startsWith("https://graph.microsoft.com/v1.0/me/messages?")) {
+        return Response.json({
+          value: [
+            {
+              id: "AA1",
+              subject: "Quote",
+              from: { emailAddress: { address: "lena@coastal.example", name: "Lena Ruiz" } },
+              toRecipients: [{ emailAddress: { address: "jo.park@acmefleet.example", name: "Jo Park" } }],
+              internetMessageId: "<q1@coastal.example>",
+              receivedDateTime: new Date(Date.now() - 3_600_000).toISOString(),
+              hasAttachments: false,
+            },
+          ],
+        });
+      }
+      if (url.startsWith("https://graph.microsoft.com/v1.0/me/messages/AA1?")) return Response.json({ uniqueBody: { content: "Please send the quote." } });
+      throw new Error(`unexpected outbound fetch in a test: ${url}`);
+    });
+    const start = await json<{ url: string }>(env, cookie, "POST", "/api/email-sync/connect", { provider: "microsoft" });
+    expect(new URL(start.body.url).searchParams.get("scope")).toContain("Mail.Read");
+    const state = new URL(start.body.url).searchParams.get("state")!;
+    await call(env, "GET", `/api/email-sync/callback/microsoft?code=c&state=${state}`, { cookie });
+    const mailbox = (await json<{ mailbox: Mailbox }>(env, cookie, "GET", "/api/email-sync/me")).body.mailbox;
+    expect(mailbox).toMatchObject({ provider: "microsoft", address: "jo.park@acmefleet.example" });
+    expect(await syncMailbox(env, mailbox.id)).toBe(1);
+    expect((await timeline(env, cookie, `/api/leads/${lead.body.lead.id}`))[0]).toMatchObject({ body: "Please send the quote.", synced: { direction: "in", provider: "microsoft", party: "Lena Ruiz" } });
+  });
+});

@@ -73,6 +73,7 @@ interface ActivityRow {
   company_id: string | null;
   deal_id: string | null;
   sent_to: string | null;
+  synced_from: string | null;
 }
 
 /** Whether both people are the deal's (or lead's) owner or on its team. */
@@ -133,7 +134,7 @@ export const activityRoutes = new Hono<AppEnv>()
     const body = await parseJson(c, UpdateBody, ACTIVITY_JSON_BYTES);
     const actor = c.get("user");
     const id = c.req.param("id");
-    const row = await c.env.DB.prepare("SELECT id, type, created_by, owner_id, done_at, lead_id, contact_id, company_id, deal_id, sent_to FROM activities WHERE id = ? AND archived_at IS NULL")
+    const row = await c.env.DB.prepare("SELECT id, type, created_by, owner_id, done_at, lead_id, contact_id, company_id, deal_id, sent_to, synced_from FROM activities WHERE id = ? AND archived_at IS NULL")
       .bind(id)
       .first<ActivityRow>();
     if (!row) throw notFound();
@@ -158,6 +159,7 @@ export const activityRoutes = new Hono<AppEnv>()
     // Anyone who can write may tick a task off or move its date (the next-step sheet on a pipeline card); only the
     // author or an Admin may reword what someone wrote.
     // An email sent from the CRM is a record of what went out, so its words stay as sent.
+    if ((body.subject !== undefined || body.body !== undefined) && row.synced_from !== null) throw new AppError(409, "synced", "This email came from a mailbox, so it can't be changed.");
     if ((body.subject !== undefined || body.body !== undefined) && row.sent_to !== null) throw new AppError(409, "sent", "This email has been sent, so it can't be changed.");
     if ((body.subject !== undefined || body.body !== undefined) && row.created_by !== actor.id && actor.role !== "admin") {
       throw new AppError(403, "forbidden", "Only the person who wrote this, or an Admin, can edit it.");
