@@ -130,7 +130,7 @@ export async function exportSubject(db: D1Database, files: R2Bucket, email: stri
   const [leads, contacts, activities, deals, invoices, documents, keys, leadFiles] = await Promise.all([
     all("SELECT * FROM leads WHERE email = ?", 1),
     all("SELECT * FROM contacts WHERE email = ?", 1),
-    all(`SELECT id, type, subject, body, due_at, done_at, sent_to, lead_id, contact_id, deal_id, created_at FROM activities WHERE ${ACTIVITY_WHERE} ORDER BY created_at`, 3),
+    all(`SELECT id, type, subject, body, due_at, done_at, sent_to, email_direction, email_party, attachment_names, lead_id, contact_id, deal_id, created_at FROM activities WHERE ${ACTIVITY_WHERE} ORDER BY created_at`, 3),
     all(`SELECT id, name FROM deals WHERE ${DEAL_WHERE} ORDER BY created_at`, 3),
     all(`SELECT id, kind, number, status, currency, issue_date, due_date, bill_to, snapshot, total_minor, sent_at FROM invoices WHERE ${INVOICE_WHERE}`, 2),
     all(`SELECT id, title, type_label, status, body_markdown, sent_at, completed_at FROM documents WHERE ${DOCUMENT_WHERE}`, 3),

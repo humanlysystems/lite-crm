@@ -12,7 +12,7 @@ import { matchingIds } from "../crm/bulk-ids";
 import { normaliseEmail } from "../crm/normalise";
 import { LEAD_FILES_PER_LEAD, LEAD_FILE_MAX_BYTES, LEAD_FILE_SELECT, type LeadFileRow, cleanFileName, fileTooLarge, leadFileHeaders, leadFileJson, leadFileKind, listLeadFiles } from "../crm/lead-files";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
-import { loadTimeline } from "../crm/timeline";
+import { loadTimeline, withRemoveRights } from "../crm/timeline";
 import { canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleFilter } from "../crm/visibility";
 import { type ColumnValues, changeDetail, changedFields, ifWritten, versionedUpdate } from "../crm/versioned-write";
 import { addMemberStatements, ownerChangeTeamStatements, parseTeam, removeMemberStatements } from "../crm/teams";
@@ -297,7 +297,7 @@ export const leadRoutes = new Hono<AppEnv>()
       },
       // The suggestion feeds conversion, which may only attach a company the rep can open: always the strict scope.
       suggestedCompany: await suggestedCompanyFor(c.env.DB, row.email, scope),
-      timeline: await loadTimeline(c.env.DB, "lead", id, related, leadWorkers(row, scope)),
+      timeline: withRemoveRights(await loadTimeline(c.env.DB, "lead", id, related, leadWorkers(row, scope)), c.get("user")),
       files: await listLeadFiles(c.env.DB, id),
     });
   })

@@ -3,8 +3,11 @@
  * migration adds is backed up and restored without touching this file.
  */
 
-/** Rows that mean nothing at another moment: sign-in sessions and links, passkey challenges, retry keys. */
-const LEFT_OUT = new Set(["sessions", "login_tokens", "webauthn_challenges", "idempotency_keys", "api_idempotency", "backups", "backup_restores", "restore_carry", "restore_applied"]);
+/**
+ * Rows that mean nothing at another moment: sign-in sessions and links, passkey and mailbox sign-in challenges, retry
+ * keys; and connected mailboxes, whose sealed access stays out of backup files and which a restore never reconnects.
+ */
+const LEFT_OUT = new Set(["sessions", "login_tokens", "webauthn_challenges", "oauth_states", "mailboxes", "idempotency_keys", "api_idempotency", "backups", "backup_restores", "restore_carry", "restore_applied"]);
 
 /**
  * In the backup, but a restore leaves them as they are now (mock backups, frame 2): people and their sign-in

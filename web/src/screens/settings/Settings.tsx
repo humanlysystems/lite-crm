@@ -6,6 +6,7 @@ import { ApiKeysPane } from "./ApiKeysPane";
 import { AuditPane } from "./AuditPane";
 import { BusinessProfilesPane } from "./BusinessProfilesPane";
 import { ProductsPane } from "./ProductsPane";
+import { EmailSyncPane } from "./EmailSyncPane";
 import { EmailTemplatesPane } from "./EmailTemplatesPane";
 import { CurrenciesPane } from "./CurrenciesPane";
 import { BackupsPane } from "./BackupsPane";
@@ -119,6 +120,8 @@ const PAGES: PageDef[] = [
     body: ({ tab }) => (tab === "custom-fields" ? <CustomFieldsPane /> : <StagesPane tab={tab as StagesTab} />),
   },
   { slug: "email-templates", label: "Email templates", group: "Workspace", tabs: [{ slug: "", label: "Email templates", roles: WRITERS }], body: () => <EmailTemplatesPane /> },
+  // Mock email-sync, frame 5: after Email templates, Admin only.
+  { slug: "email-sync", label: "Email sync", group: "Workspace", tabs: [{ slug: "", label: "Email sync", roles: ADMIN }], body: () => <EmailSyncPane /> },
   {
     slug: "sites",
     label: "Websites and forms",
@@ -200,6 +203,8 @@ const PAGES: PageDef[] = [
       { slug: "profile", label: "Profile", roles: "all" },
       { slug: "passkeys", label: "Passkeys", roles: "all" },
       { slug: "sessions", label: "Sessions", roles: "all" },
+      // Mock email-sync, frame 1: each person who works records connects their own mailbox.
+      { slug: "email", label: "Email", roles: WRITERS },
     ],
     body: ({ me, tab, onMeChanged }) => <ProfilePane me={me} tab={tab as ProfileTab} onMeChanged={onMeChanged} />,
   },

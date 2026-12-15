@@ -1,3 +1,4 @@
+import type { MailProvider } from "./email-sync";
 // Shapes the Worker's CRM routes return (src/crm/*, src/routes/*). Kept by hand: small and stable.
 import type { CustomValues } from "./custom-fields";
 import type { Role } from "./types";
@@ -145,6 +146,8 @@ export interface ActivityEntry {
   loggedByEmail?: boolean;
   /** Who an email sent from the CRM went to; absent or null for one logged by hand. */
   sentTo?: { name: string; email: string } | null;
+  /** An email from a connected Gmail or Outlook (mock email-sync, frame 4). */
+  synced?: { direction: "in" | "out"; provider: MailProvider; party: string; attachments: string[]; canRemove: boolean } | null;
 }
 
 export interface EventEntry {

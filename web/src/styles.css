@@ -338,6 +338,31 @@ dl.props a.plain { color: inherit; }
 .composer .marked textarea { position: relative; background: transparent; display: block; }
 .timeline .sent-email { border: 0; background: none; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
 .timeline .sent-email:hover b { text-decoration: underline; }
+/* Gmail and Outlook sync (mock email-sync). A synced email opens in a quiet box: its text, attachment names, and
+   Remove from timeline for the mailbox's owner or an Admin. */
+.timeline .synced-body { margin-top: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); font-size: .8125rem; line-height: 1.5; }
+.timeline .synced-body .files { margin-top: 8px; color: var(--ink-2); }
+.timeline .synced-body .remove { margin-top: 8px; font-size: .75rem; }
+.timeline .synced-body .remove .link { color: var(--ink-2); text-decoration: underline; }
+.mailbox { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.mailbox-text { min-width: 0; }
+.provider-mark { width: 32px; height: 32px; border-radius: 8px; border: 1px solid var(--line); display: grid; place-items: center; flex: none; font-weight: 600; font-size: .8125rem; color: var(--ink-2); background: var(--surface-2); }
+.provider-mark.small { width: 20px; height: 20px; border-radius: 5px; font-size: .6875rem; }
+.status.mail-on { --c: var(--ok); }
+.status.mail-paused { --c: var(--idle); }
+.status.mail-stopped { --c: var(--bad); }
+.status.mail-stopped::before { border-radius: 1px; }
+.list .item .status[class*="mail-"] { margin-right: 8px; }
+.connect-row { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px 0 18px; }
+.connect-row .btn { gap: 8px; }
+.facts { list-style: disc; margin: 0 0 18px; padding-left: 18px; font-size: .875rem; display: grid; gap: 6px; }
+.exclusions { margin: 18px 0 22px; max-width: 520px; }
+.exclusions .dlg-field { margin-bottom: 0; }
+.chip-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 4px; }
+.pill-x { border: 0; background: none; padding: 0 0 0 2px; font: inherit; color: var(--ink-2); cursor: pointer; }
+.radio-stack { display: grid; gap: 10px; margin: 4px 0 16px; font-size: .875rem; }
+.radio-stack label { display: grid; grid-template-columns: 18px 1fr; gap: 8px; align-items: start; }
+.radio-stack .muted { display: block; font-size: .8125rem; }
 /* Settings › Email templates: field buttons under the template text insert {{…}} at the cursor. */
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 14px; }
 .chips .lbl { font-size: .75rem; color: var(--ink-2); align-self: center; margin-right: 2px; }

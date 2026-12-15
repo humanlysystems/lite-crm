@@ -33,7 +33,7 @@ import { newDealCurrency } from "../crm/currencies";
 import { CommonFilterParams, createdSql, customFiltersSql, dealAmountSql, expectedCloseSql, joinSql, ownerSql } from "../crm/list-filters";
 import { addMemberStatements, ownerChangeTeamStatements, removeMemberStatements } from "../crm/teams";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
-import { loadTimeline } from "../crm/timeline";
+import { loadTimeline, withRemoveRights } from "../crm/timeline";
 import { MAX_DEAL_PRODUCTS, MAX_LINE_MINOR, type ProductRow, dealAmountStatement, dealHasProducts, dealProductJson, lineAmountMinor, loadDealProducts } from "../crm/products";
 import { assertLinkable, assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleFilter, visibleSqlWithParam } from "../crm/visibility";
 import { type ColumnValues, type Guard, changeDetail, changedFields, ifWritten, versionedUpdate } from "../crm/versioned-write";
@@ -611,7 +611,10 @@ export const dealRoutes = new Hono<AppEnv>()
     return c.json({ deal: dealJson(await loadDeal(db, id), await relatedScope(c)) }, 201);
   })
 
-  .get("/:id", async (c) => c.json(await dealDetail(c.env.DB, await loadDeal(c.env.DB, c.req.param("id")), { scope: await ownerScope(c), related: await relatedScope(c) })))
+  .get("/:id", async (c) => {
+    const detail = await dealDetail(c.env.DB, await loadDeal(c.env.DB, c.req.param("id")), { scope: await ownerScope(c), related: await relatedScope(c) });
+    return c.json({ ...detail, timeline: withRemoveRights(detail.timeline, c.get("user")) });
+  })
 
   .patch("/:id", requireWriter, async (c) => c.json({ deal: dealJson(await updateDeal(c, c.req.param("id"), await parseJson(c, UpdateBody)), await relatedScope(c)) }))
 

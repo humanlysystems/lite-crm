@@ -23,7 +23,7 @@ import { CustomChangesBody, customUpdate, parseCustomValues, withCustomFieldName
 import { CommonFilterParams, createdSql, customFiltersSql, joinSql, ownerSql } from "../crm/list-filters";
 import { InvalidDomainError, normaliseDomain } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
-import { loadTimeline } from "../crm/timeline";
+import { loadTimeline, withRemoveRights } from "../crm/timeline";
 import { type ColumnValues, changeDetail, changedFields, runMappingUniqueErrors, versionedUpdate } from "../crm/versioned-write";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
@@ -209,7 +209,7 @@ export const companyRoutes = new Hono<AppEnv>()
       company: companyJson(row),
       // canOpen: with other reps' records set to visible, a rep sees their names here but cannot open them.
       contacts: contacts.map((p) => ({ id: p.id, firstName: p.first_name, lastName: p.last_name, email: p.email, title: p.title, canOpen: p.can_open === 1 })),
-      timeline: await loadTimeline(c.env.DB, "company", id, related),
+      timeline: withRemoveRights(await loadTimeline(c.env.DB, "company", id, related), c.get("user")),
     });
   })
 

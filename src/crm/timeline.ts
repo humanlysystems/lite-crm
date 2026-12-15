@@ -20,8 +20,10 @@ export interface ActivityEntry {
   doneAt: string | null;
   /** Logged by the email intake (BCC or forward), not typed in: the timeline says "logged by email". */
   loggedByEmail: boolean;
-  /** Who an email sent from the CRM went to; null for anything logged by hand or by intake. */
+  /** Who an email sent from the CRM went to; null for anything logged by hand, by intake or by sync. */
   sentTo: { name: string; email: string } | null;
+  /** An email from a connected Gmail or Outlook: which way it went, whose side it names, and its attachments. */
+  synced: { direction: "in" | "out"; provider: "google" | "microsoft"; party: string; attachments: string[]; canRemove: boolean } | null;
 }
 
 /** A record's audit entries, shown as system lines ("Status changed to Working by Sam"). */
@@ -49,6 +51,10 @@ interface ActivityRow {
   logged_by_email: number;
   sent_to: string | null;
   sent_to_name: string | null;
+  email_direction: "in" | "out" | null;
+  synced_from: "google" | "microsoft" | null;
+  email_party: string | null;
+  attachment_names: string | null;
 }
 
 interface AuditRow {
@@ -78,7 +84,7 @@ export async function loadTimeline(db: D1Database, object: TimelineObject, id: s
   const [activities, events] = await db.batch([
     db
       .prepare(
-        `SELECT a.id, a.type, a.subject, a.body, a.due_at, a.done_at, a.created_at, a.created_by, u.name AS actor_name, a.sent_to, a.sent_to_name,
+        `SELECT a.id, a.type, a.subject, a.body, a.due_at, a.done_at, a.created_at, a.created_by, u.name AS actor_name, a.sent_to, a.sent_to_name, a.email_direction, a.synced_from, a.email_party, a.attachment_names,
                 (a.source_ref IS NOT NULL AND a.source_ref LIKE 'email:%') AS logged_by_email
            FROM activities a LEFT JOIN users u ON u.id = a.created_by
           WHERE a.${LINK_COLUMN[object]} = ?1 AND a.archived_at IS NULL
@@ -110,7 +116,11 @@ export async function loadTimeline(db: D1Database, object: TimelineObject, id: s
       dueAt: row.due_at,
       doneAt: row.done_at,
       loggedByEmail: row.logged_by_email === 1,
-      sentTo: row.sent_to ? { name: row.sent_to_name ?? "", email: row.sent_to } : null,
+      sentTo: row.sent_to && !row.synced_from ? { name: row.sent_to_name ?? "", email: row.sent_to } : null,
+      synced:
+        row.synced_from && row.email_direction
+          ? { direction: row.email_direction, provider: row.synced_from, party: row.email_party ?? "", attachments: row.attachment_names ? (JSON.parse(row.attachment_names) as string[]) : [], canRemove: false }
+          : null,
     }),
   );
   const eventEntries = await withOwnerNames(
@@ -158,4 +168,12 @@ async function withOwnerNames(db: D1Database, events: EventEntry[]): Promise<Eve
       },
     };
   });
+}
+
+/**
+ * Says on each synced email whether this reader may take it off the timeline: the person whose mailbox it came from,
+ * or an Admin (the server checks again on removal).
+ */
+export function withRemoveRights(entries: TimelineEntry[], reader: { id: string; role: string }): TimelineEntry[] {
+  return entries.map((e) => (e.kind === "activity" && e.synced ? { ...e, synced: { ...e.synced, canRemove: e.actor?.id === reader.id || reader.role === "admin" } } : e));
 }
