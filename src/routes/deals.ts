@@ -2,7 +2,7 @@ import { CustomChangesBody, customUpdate, withCustomFieldNames } from "../crm/cu
 import { type Context, Hono } from "hono";
 import { dealAttention, usualStageDays } from "../crm/deal-attention";
 import { z } from "zod";
-import { auditStatement } from "../audit";
+import { auditStatement, auditStatementAfterChange } from "../audit";
 import { requireUser } from "../auth/require-user";
 import { worksDealsSql } from "../auth/roles";
 import { ARCHIVE_CONFIG, archiveRoutes } from "../crm/archive";
@@ -34,6 +34,7 @@ import { CommonFilterParams, createdSql, customFiltersSql, dealAmountSql, expect
 import { addMemberStatements, ownerChangeTeamStatements, removeMemberStatements } from "../crm/teams";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
+import { MAX_DEAL_PRODUCTS, MAX_LINE_MINOR, type ProductRow, dealAmountStatement, dealHasProducts, dealProductJson, lineAmountMinor, loadDealProducts } from "../crm/products";
 import { assertLinkable, assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleFilter, visibleSqlWithParam } from "../crm/visibility";
 import { type ColumnValues, type Guard, changeDetail, changedFields, ifWritten, versionedUpdate } from "../crm/versioned-write";
 import { dealEventData, dealEventJson, emitSafely } from "../events";
@@ -123,6 +124,14 @@ const PocBody = z
   .refine((b) => b.plannedEnd >= b.startDate, { message: "planned end before start" })
   .refine((b) => b.actualEnd === null || b.actualEnd >= b.startDate, { message: "actual end before start" });
 
+const Quantity = z.number().int().min(1).max(1_000_000_000);
+const LineWithinLimit = { message: "line amount too large" };
+const lineWithinLimit = (line: { quantityMilli: number; unitPriceMinor: number }) => lineAmountMinor(line.quantityMilli, line.unitPriceMinor) <= MAX_LINE_MINOR;
+const DealProductBody = z.object({ productId: Id, quantityMilli: Quantity, unitPriceMinor: MinorAmount }).refine(lineWithinLimit, LineWithinLimit);
+const DealProductPatch = z.object({ quantityMilli: Quantity, unitPriceMinor: MinorAmount }).refine(lineWithinLimit, LineWithinLimit);
+/** Guards a write to a deal's lines on the deal (bound as the last parameter) still being open and live. */
+const OPEN_LIVE_DEAL_SQL = "EXISTS (SELECT 1 FROM deals WHERE id = ? AND outcome = 'open' AND archived_at IS NULL)";
+
 const CostBody = z.object({
   date: DateOnly,
   category: z.enum(["travel", "infrastructure", "people", "other"]),
@@ -209,7 +218,7 @@ async function dealDetail(db: D1Database, row: DealRow, access: { scope: string 
   const worksDeal = access.scope !== null && (row.owner_id === access.scope || team.some((member) => member.id === access.scope));
   const contactsRelated = worksDeal ? null : access.related;
   const workers = worksDeal ? [row.owner_id, ...team.map((member) => member.id)].filter((v): v is string => v !== null) : [];
-  const [contacts, history, closures, costs, poc, lead] = await Promise.all([
+  const [contacts, history, closures, costs, poc, lead, products] = await Promise.all([
     db
       .prepare(
         `SELECT p.id, p.first_name, p.last_name, p.email, p.title, p.owner_id, dc.role
@@ -269,6 +278,7 @@ async function dealDetail(db: D1Database, row: DealRow, access: { scope: string 
           .bind(row.source_lead_id, access.scope)
           .first<{ created_at: string; name: string; email: string | null; can_open: number }>()
       : Promise.resolve(null),
+    loadDealProducts(db, id),
   ]);
 
   const now = nowIso();
@@ -330,6 +340,7 @@ async function dealDetail(db: D1Database, row: DealRow, access: { scope: string 
       })),
       totals: costTotals,
     },
+    products: products.results.map(dealProductJson),
     // The timeline's first line reads "Created from lead <name>" (mock), so the page needs the lead's name; only
     // when the reader could open that lead themself (another rep's lead stays unnamed under own-records).
     sourceLead: lead && (access.scope === null || lead.can_open === 1) ? { name: lead.name || lead.email || "" } : null,
@@ -362,6 +373,7 @@ export async function updateDeal(c: Context<AppEnv>, id: string, body: DealUpdat
     await assertEnabledCurrency(db, body.currency);
     next.currency = body.currency;
   }
+  await assertAmountNotFromProducts(db, current, next);
   if (body.businessId !== undefined) {
     await assertLiveProfile(db, body.businessId);
     next.business_id = body.businessId;
@@ -761,6 +773,83 @@ export const dealRoutes = new Hono<AppEnv>()
     return c.json((await dealDetail(db, await loadDeal(db, id))).poc);
   })
 
+  // ---------- products (mock products, frames 3 and 4) ----------
+
+  .post("/:id/products", requireWriter, async (c) => {
+    const body = await parseJson(c, DealProductBody);
+    const db = c.env.DB;
+    const id = c.req.param("id");
+    const deal = await loadDeal(db, id);
+    assertOpenAndLive(deal);
+    const product = await db.prepare("SELECT * FROM products WHERE id = ? AND archived_at IS NULL").bind(body.productId).first<ProductRow>();
+    if (!product) throw new AppError(400, "unknown_product", "That product is no longer on the price list. Pick another.");
+    if ((JSON.parse(product.prices) as Record<string, number>)[deal.currency] === undefined) {
+      throw new AppError(400, "no_price", `${product.name} has no ${deal.currency} price. Add one in Settings › Products first.`);
+    }
+    const lineId = newId();
+    const actorId = c.get("user").id;
+    const now = nowIso();
+    // A rate archived since the product was saved isn't carried onto the deal, and so not onto its invoice.
+    const taxRateId = product.tax_rate_id && (await isLiveTaxRate(db, product.tax_rate_id)) ? product.tax_rate_id : null;
+    // Guarded on the deal still being open and under the line limit. The amount and the audit row follow only a
+    // row actually added (dealAmountStatement), so a refused add leaves the deal and its timeline as they were.
+    const [inserted] = await db.batch([
+      db
+        .prepare(
+          `INSERT INTO deal_products (id, deal_id, product_id, name, quantity_milli, unit_price_minor, tax_rate_id, created_at, created_by)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT count(*) FROM deal_products WHERE deal_id = ?) < ${MAX_DEAL_PRODUCTS}
+             AND ${OPEN_LIVE_DEAL_SQL}`,
+        )
+        .bind(lineId, id, product.id, product.name, body.quantityMilli, body.unitPriceMinor, taxRateId, now, actorId, id, id),
+      dealAmountStatement(db, id, actorId, now),
+      dealProductAudit(db, actorId, id, "deal.product_added", product.name, body, deal.currency),
+    ]);
+    if (inserted!.meta.changes === 0) {
+      assertOpenAndLive(await loadDeal(db, id));
+      throw new AppError(409, "products_full", `A deal holds up to ${MAX_DEAL_PRODUCTS} products.`);
+    }
+    return c.json(await dealDetail(db, await loadDeal(db, id), { scope: await ownerScope(c), related: await relatedScope(c) }), 201);
+  })
+
+  .patch("/:id/products/:lineId", requireWriter, async (c) => {
+    const body = await parseJson(c, DealProductPatch);
+    const db = c.env.DB;
+    const id = c.req.param("id");
+    const deal = await loadDeal(db, id);
+    assertOpenAndLive(deal);
+    const line = await db.prepare("SELECT name FROM deal_products WHERE id = ? AND deal_id = ?").bind(c.req.param("lineId"), id).first<{ name: string }>();
+    if (!line) throw notFound();
+    const actorId = c.get("user").id;
+    const now = nowIso();
+    const [changed] = await db.batch([
+      db
+        .prepare(`UPDATE deal_products SET quantity_milli = ?, unit_price_minor = ? WHERE id = ? AND deal_id = ? AND ${OPEN_LIVE_DEAL_SQL}`)
+        .bind(body.quantityMilli, body.unitPriceMinor, c.req.param("lineId"), id, id),
+      dealAmountStatement(db, id, actorId, now),
+      dealProductAudit(db, actorId, id, "deal.product_changed", line.name, body, deal.currency),
+    ]);
+    if (changed!.meta.changes === 0) refusedLineWrite(await loadDeal(db, id));
+    return c.json(await dealDetail(db, await loadDeal(db, id), { scope: await ownerScope(c), related: await relatedScope(c) }));
+  })
+
+  .delete("/:id/products/:lineId", requireWriter, async (c) => {
+    const db = c.env.DB;
+    const id = c.req.param("id");
+    const deal = await loadDeal(db, id);
+    assertOpenAndLive(deal);
+    const line = await db.prepare("SELECT name FROM deal_products WHERE id = ? AND deal_id = ?").bind(c.req.param("lineId"), id).first<{ name: string }>();
+    if (!line) throw notFound();
+    const actorId = c.get("user").id;
+    const now = nowIso();
+    const [removed] = await db.batch([
+      db.prepare(`DELETE FROM deal_products WHERE id = ? AND deal_id = ? AND ${OPEN_LIVE_DEAL_SQL}`).bind(c.req.param("lineId"), id, id),
+      dealAmountStatement(db, id, actorId, now),
+      auditStatementAfterChange(db, { actorId, action: "deal.product_removed", objectType: "deal", objectId: id, detail: { product: line.name } }),
+    ]);
+    if (removed!.meta.changes === 0) refusedLineWrite(await loadDeal(db, id));
+    return c.json(await dealDetail(db, await loadDeal(db, id), { scope: await ownerScope(c), related: await relatedScope(c) }));
+  })
+
   // ---------- costs ----------
 
   .post("/:id/costs", requireWriter, async (c) => {
@@ -803,6 +892,39 @@ export const dealRoutes = new Hono<AppEnv>()
 
   .route("/", archiveRoutes(ARCHIVE_CONFIG.deals));
 
+/** The timeline line for a product added or changed: "Added Installation day, 4 at USD 1,200.00". */
+/** The audit row for an added or changed line; written only if the amount statement before it ran (changes() = 1). */
+function dealProductAudit(db: D1Database, actorId: string, dealId: string, action: string, name: string, line: { quantityMilli: number; unitPriceMinor: number }, currency: string) {
+  return auditStatementAfterChange(db, {
+    actorId,
+    action,
+    objectType: "deal",
+    objectId: dealId,
+    detail: { product: name, quantityMilli: line.quantityMilli, unitPriceMinor: line.unitPriceMinor, amountMinor: lineAmountMinor(line.quantityMilli, line.unitPriceMinor), currency },
+  });
+}
+
+/** A line write that changed nothing: the deal was closed or archived in between (409), or the line removed (404). */
+function refusedLineWrite(deal: DealRow): never {
+  assertOpenAndLive(deal);
+  throw notFound();
+}
+
+const isLiveTaxRate = async (db: D1Database, id: string) => (await db.prepare("SELECT 1 AS yes FROM tax_rates WHERE id = ? AND archived_at IS NULL").bind(id).first()) !== null;
+
+/**
+ * A deal with products takes its amount from them (mock products, frame 5): the amount can't be set another way,
+ * and the currency can't change, since the lines are priced in it. Unchanged values pass, as the form sends them.
+ */
+async function assertAmountNotFromProducts(db: D1Database, current: DealRow, next: { amount?: unknown; currency?: unknown }): Promise<void> {
+  const changesAmount = next.amount !== undefined && next.amount !== current.amount;
+  const changesCurrency = next.currency !== undefined && next.currency !== current.currency;
+  if (!changesAmount && !changesCurrency) return;
+  if (!(await dealHasProducts(db, current.id))) return;
+  if (changesAmount) throw new AppError(409, "amount_from_products", "This deal's amount is the total of its products. Change the products instead.");
+  throw new AppError(409, "currency_from_products", "Remove this deal's products to change its currency.");
+}
+
 interface CloseInput {
   outcome: "won" | "lost";
   version: number;
@@ -824,6 +946,7 @@ async function closeDeal(db: D1Database, id: string, actorId: string, input: Clo
   // Validate the PoC answer before writing, so the 409 comes back without touching anything.
   pocCloseStatement(db, id, poc, input.pocOutcome, { sql: "0", binds: [] }, actorId, nowIso());
   const amount = input.amount ?? current.amount;
+  await assertAmountNotFromProducts(db, current, { amount });
 
   await versionedUpdate(db, {
     table: "deals",

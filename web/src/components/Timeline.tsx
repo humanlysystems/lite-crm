@@ -5,6 +5,7 @@ import { POC_LABEL, type PocOutcome } from "../lib/deals";
 import { dayOnly, dueDay, longWhen, overdueText } from "../lib/format";
 import { formatMoney } from "../lib/money";
 import { Icon, type IconName } from "./Icon";
+import { quantityAtPrice } from "../lib/products";
 
 const ACTIVITY_ICON: Record<ActivityEntry["type"], IconName> = { note: "note", task: "check", call: "phone", meeting: "calendar", email: "mail" };
 const ACTIVITY_VERB: Record<ActivityEntry["type"], string> = { note: "Note", task: "Task", call: "Call", meeting: "Meeting", email: "Email" };
@@ -112,6 +113,26 @@ function dealEventLine(e: EventEntry, origin: DealOrigin | undefined): DealEvent
         content: (
           <>
             Removed <b>{d.memberName || "someone"}</b> from the team
+          </>
+        ),
+      };
+    case "deal.product_added":
+    case "deal.product_changed":
+      return {
+        icon: "plus",
+        content: (
+          <>
+            {e.action === "deal.product_added" ? "Added" : "Changed"} <b>{d.product ?? "a product"}</b>
+            {typeof d.quantityMilli === "number" && typeof d.unitPriceMinor === "number" && typeof d.currency === "string" ? `, ${quantityAtPrice(d.quantityMilli, d.unitPriceMinor, d.currency)}` : ""}
+          </>
+        ),
+      };
+    case "deal.product_removed":
+      return {
+        icon: "close",
+        content: (
+          <>
+            Removed <b>{d.product ?? "a product"}</b>
           </>
         ),
       };

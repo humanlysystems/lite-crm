@@ -10,6 +10,9 @@ import { errorMessage } from "../../lib/errors";
 import { dueDay, overdueText } from "../../lib/format";
 import { initials } from "../../lib/initials";
 import { formatMoney, parseMoney } from "../../lib/money";
+import { invoiceMoney } from "../../lib/invoices";
+import { type DealProduct, quantityAtPrice } from "../../lib/products";
+import { ProductSheet } from "../../components/ProductPicker";
 import { Link } from "../../lib/router";
 
 const sectionHead: CSSProperties = { display: "flex", alignItems: "center" };
@@ -53,6 +56,88 @@ export function NextStepBox({ timeline, nextStep, canWrite, onChanged }: { timel
 function TaskDueLabel({ dueAt }: { dueAt: string }) {
   const overdue = overdueText(dueAt);
   return <span className={overdue ? "due late" : "due"}>{overdue ?? dueDay(dueAt)}</span>;
+}
+
+/**
+ * Products on the deal (mock products, frame 3): one line per product with how many at what price and the line's
+ * amount, then the total. Add product and a click on a line open the product sheet (frame 4). Only on an open deal.
+ */
+export function ProductsBox({ dealId, currency, products, canWrite, onChanged }: { dealId: string; currency: string; products: DealProduct[]; canWrite: boolean; onChanged: () => void }) {
+  // undefined: no sheet; null: adding; a line: changing it.
+  const [line, setLine] = useState<DealProduct | null | undefined>(undefined);
+  if (products.length === 0 && !canWrite) return null;
+  const total = products.reduce((sum, p) => sum + p.amountMinor, 0);
+  const done = () => (setLine(undefined), onChanged());
+
+  return (
+    <>
+      <p className="section-title" style={sectionHead}>
+        Products
+        <span style={{ flex: 1 }} />
+        {canWrite && (
+          <button className="btn quiet" type="button" style={smallButton} onClick={() => setLine(null)}>
+            Add product
+          </button>
+        )}
+      </p>
+      <div className="box costs">
+        {products.length === 0 && <div className="cost faint">No products added.</div>}
+        {products.map((p) =>
+          canWrite ? (
+            <button className="cost line-button" type="button" key={p.id} aria-label={`Change ${p.name}`} onClick={() => setLine(p)}>
+              <ProductLine product={p} currency={currency} />
+            </button>
+          ) : (
+            <div className="cost" key={p.id}>
+              <ProductLine product={p} currency={currency} />
+            </div>
+          ),
+        )}
+        {products.length > 0 && (
+          <div className="cost total">
+            <div>
+              <b>Total</b>
+            </div>
+            <span className="num" style={{ textAlign: "right" }}>
+              {invoiceMoney(total, currency)}
+            </span>
+          </div>
+        )}
+      </div>
+      <ProductSheet
+        open={line !== undefined}
+        currency={currency}
+        line={line ?? null}
+        submitLabel={line ? "Save" : "Add to deal"}
+        onClose={() => setLine(undefined)}
+        onPick={async ({ product, quantityMilli, unitPriceMinor }) => {
+          if (line) await api("PATCH", `/api/deals/${dealId}/products/${line.id}`, { quantityMilli, unitPriceMinor });
+          else await api("POST", `/api/deals/${dealId}/products`, { productId: product!.id, quantityMilli, unitPriceMinor });
+          done();
+        }}
+        onRemove={
+          line
+            ? async () => {
+                await api("DELETE", `/api/deals/${dealId}/products/${line.id}`);
+                done();
+              }
+            : undefined
+        }
+      />
+    </>
+  );
+}
+
+function ProductLine({ product, currency }: { product: DealProduct; currency: string }) {
+  return (
+    <>
+      <div>
+        <b>{product.name}</b>
+        <span>{quantityAtPrice(product.quantityMilli, product.unitPriceMinor, currency)}</span>
+      </div>
+      <span className="num">{invoiceMoney(product.amountMinor, currency)}</span>
+    </>
+  );
 }
 
 export function CostsBox({ dealId, costs, canWrite, onChanged }: { dealId: string; costs: DealDetail["costs"]; canWrite: boolean; onChanged: () => void }) {

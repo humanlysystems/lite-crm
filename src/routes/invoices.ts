@@ -6,6 +6,7 @@ import { requireRole, requireUser } from "../auth/require-user";
 import { firstPageTotal } from "../crm/common";
 import { assertEnabledCurrency } from "../crm/currencies";
 import { assertLiveProfile } from "../crm/deals";
+import { loadDealProducts } from "../crm/products";
 import { canSeeRecord, ownerScope, visibleFilter } from "../crm/visibility";
 import { documentOffersInvoice } from "../documents/repo";
 import { emitSafely } from "../events";
@@ -274,7 +275,7 @@ async function draftFromDeal(c: Context<AppEnv>, dealId: string) {
 
   // The deal's business profile issues it: its terms, and its default account in the deal's currency.
   const profile = await getBusinessProfile(db, deal.business_id);
-  const [company, contact, companyTaxIds, template, defaultRate, bank, links, timeZone] = await Promise.all([
+  const [company, contact, companyTaxIds, template, defaultRate, bank, links, timeZone, products] = await Promise.all([
     deal.company_id ? db.prepare("SELECT name, address, country FROM companies WHERE id = ?").bind(deal.company_id).first<{ name: string; address: string; country: string }>() : null,
     deal.primary_contact_id ? db.prepare("SELECT first_name, last_name, email FROM contacts WHERE id = ?").bind(deal.primary_contact_id).first<{ first_name: string; last_name: string; email: string | null }>() : null,
     deal.company_id
@@ -285,6 +286,7 @@ async function draftFromDeal(c: Context<AppEnv>, dealId: string) {
     defaultBankAccount(db, profile.id, deal.currency),
     db.prepare("SELECT id FROM payment_links WHERE enabled = 1 AND archived_at IS NULL ORDER BY name").all<{ id: string }>(),
     getTimeZone(db),
+    loadDealProducts(db, deal.id),
   ]);
   const billTo: BillTo = {
     name: company?.name ?? [contact?.first_name, contact?.last_name].filter(Boolean).join(" "),
@@ -304,7 +306,11 @@ async function draftFromDeal(c: Context<AppEnv>, dealId: string) {
     payment,
     issueDate: today,
     dueDate: addDays(today, profile.termsDays),
-    line: { description: deal.name, quantityMilli: 1000, unitPriceMinor: deal.amount, taxRateIds: defaultRate ? [defaultRate.id] : [] },
+    // One line per product, as priced on the deal (mock products, frame 6); without products, one for the deal.
+    lines:
+      products.results.length > 0
+        ? products.results.map((p) => ({ description: p.name, quantityMilli: p.quantity_milli, unitPriceMinor: p.unit_price_minor, taxRateIds: p.tax_rate_id ? [p.tax_rate_id] : [] }))
+        : [{ description: deal.name, quantityMilli: 1000, unitPriceMinor: deal.amount, taxRateIds: defaultRate ? [defaultRate.id] : [] }],
   };
 }
 
@@ -452,7 +458,7 @@ export const invoiceRoutes = new Hono<AppEnv>()
          SELECT ?, 'invoice', 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM business_profiles WHERE id = ? AND archived_at IS NULL)`,
       ).bind(id, draft.businessId, draft.templateId, draft.deal.id, draft.deal.company_id, draft.deal.primary_contact_id, draft.deal.currency, draft.issueDate, draft.dueDate, JSON.stringify(draft.billTo), JSON.stringify(draft.payment), now, now, actor.id, actor.id, draft.businessId),
       auditStatementAfterChange(c.env.DB, { actorId: actor.id, action: "invoice.created", objectType: "invoice", objectId: id, detail: { dealId } }),
-      ...(await replaceLinesStatements(c.env.DB, id, [draft.line], { sql: "EXISTS (SELECT 1 FROM invoices WHERE id = ?)", binds: [id] })),
+      ...(await replaceLinesStatements(c.env.DB, id, draft.lines, { sql: "EXISTS (SELECT 1 FROM invoices WHERE id = ?)", binds: [id] })),
     ]);
     if (created!.meta.changes === 0) throw new AppError(409, "stale", "This deal's business profile changed. Reload and try again.");
     return c.json({ invoice: await fullJson(c, await loadInvoice(c.env.DB, id)) }, 201);

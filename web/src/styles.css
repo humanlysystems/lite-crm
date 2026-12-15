@@ -396,6 +396,9 @@ dl.cycle dd { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 .cost div b { font-weight: 500; }
 .cost div span { font-size: .75rem; color: var(--ink-2); }
 .cost.total { border: 0; }
+/* A product on a deal is a button that opens its sheet (mock products, frame 3); it looks like any other line. */
+.cost.line-button { width: 100%; border: 0; border-bottom: 1px solid var(--line); background: transparent; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.cost.line-button:hover b, .cost.line-button:focus-visible b { color: var(--accent); }
 .cost.total b { font-weight: 600; }
 .cost.total .num { font-weight: 600; }
 .closed-banner { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: var(--r-m); margin-bottom: 18px; font-size: .8125rem; background: color-mix(in srgb, var(--c) 10%, transparent); }

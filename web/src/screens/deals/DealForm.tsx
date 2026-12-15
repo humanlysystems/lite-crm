@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { CompanyPicker } from "../../components/CompanyPicker";
 import { CustomFieldInputs } from "../../components/CustomFields";
 import { Sheet } from "../../components/Sheet";
@@ -101,8 +101,8 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
     setError("");
     const fields = {
       name: name.trim(),
-      amount: minor,
-      currency,
+      // With products the amount and currency are theirs: not sent, so a stale form still saves its other fields.
+      ...(fromProducts ? {} : { amount: minor, currency }),
       expectedClose: expectedClose || null,
       nextStep: nextStep.trim(),
       custom: custom.changes,
@@ -123,6 +123,10 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
     }
   }
 
+  // A deal with products takes its amount from them, in their currency (mock products, frame 5).
+  const productCount = deal?.productCount ?? 0;
+  const fromProducts = productCount > 0;
+  const productsHintId = useId();
   const enabled = currencies?.enabled ?? [currency];
   // A deal in a currency that has since been turned off still shows it, so the form reads correctly.
   const currencyOptions = enabled.includes(currency) ? enabled : [currency, ...enabled];
@@ -137,11 +141,13 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
           </label>
           <label className="dlg-field">
             Amount
-            <input className="num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" />
+            <input className="num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" disabled={fromProducts} aria-describedby={fromProducts ? productsHintId : undefined} />
           </label>
           <label className="dlg-field">
             Currency
             <select
+              disabled={fromProducts}
+              aria-describedby={fromProducts ? productsHintId : undefined}
               value={currency}
               onChange={(e) => {
                 currencyPicked.current = true;
@@ -184,6 +190,11 @@ export function DealForm({ open, deal, stages, initialStageId, defaultCurrency, 
             <input value={nextStep} onChange={(e) => setNextStep(e.target.value)} maxLength={500} placeholder="Optional" />
           </label>
         </div>
+        {fromProducts && (
+          <p className="hint" id={productsHintId} style={{ margin: "0 0 14px" }}>
+            Amount is the total of this deal’s {productCount === 1 ? "product" : `${productCount} products`}. Remove {productCount === 1 ? "it" : "them"} to change the currency.
+          </p>
+        )}
         <CustomFieldInputs fields={customForm.fields} draft={customForm.draft} onChange={customForm.setDraft} />
         {error && (
           <p className="err" role="alert">

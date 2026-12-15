@@ -10,6 +10,7 @@ One organisation per install. Sign-in by passkey (required for Admins by default
 - **Saved views**: filter leads, contacts, companies and the pipeline by owner, status, dates, amounts and custom fields, and keep the filters as a named view for yourself or the whole team
 - **Bulk actions**: tick leads, contacts, companies or deals and change their owner, status, stage or a custom field, or archive them, up to 1,000 at a time; each record is checked as if changed on its own
 - **Pipeline board** with stages, close reasons, costs and cycle times; currencies kept apart, never summed
+- **Products and price list**: keep what you sell with a price per currency and a default tax rate, add products to a deal so its amount adds itself up, and start the deal's invoice with the same lines
 - **Invoices and credit notes** with PDFs, approval steps, the company seal and optional Stripe payment links
 - **Documents** from templates (NDA, statement of work, proposal), approved in the app and signed by email code, with a signed PDF and an audit certificate anyone can check
 - **Roles**: Admin, Manager, Sales, Accounts, Viewer, and one person can hold several (Sales with Accounts on top, say); optionally Sales see only their own records

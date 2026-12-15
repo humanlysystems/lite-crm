@@ -50,6 +50,8 @@ export interface DealRow extends OwnerColumns {
   /** JSON array of the team (deal_team), oldest first: [{ id, name, email, role }]. */
   team_json: string;
   owner_role: string | null;
+  /** Products on the deal: while there are any, its amount is their total (src/crm/products.ts). */
+  product_count?: number;
 }
 
 
@@ -57,6 +59,7 @@ const DEAL_COLUMNS = `d.*, o.name AS owner_name, o.email AS owner_email, o.role 
   co.name AS company_name, co.owner_id AS company_owner_id,
   p.first_name AS primary_first, p.last_name AS primary_last, p.owner_id AS primary_owner_id,
   s.name AS stage_name, s.probability AS stage_probability, r.label AS close_reason_label,
+  (SELECT count(*) FROM deal_products dp WHERE dp.deal_id = d.id) AS product_count,
   ${teamJsonColumn("deals", "d")}`;
 
 const DEAL_FROM = `FROM deals d
@@ -120,6 +123,8 @@ export function dealJson(row: DealRow, related: string | null = null) {
     stageEnteredAt: row.stage_entered_at,
     amount: row.amount,
     currency: row.currency,
+    /** More than 0: the amount is the products' total and can't be typed; the currency can't change. */
+    productCount: row.product_count ?? 0,
     businessId: row.business_id,
     expectedClose: row.expected_close,
     nextStep: row.next_step,

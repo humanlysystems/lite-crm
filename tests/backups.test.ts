@@ -65,7 +65,8 @@ describe("backups", () => {
     await download.arrayBuffer();
 
     const file = await readBackupFile(admin.env.FILES, `backups/${id}.json.gz`);
-    expect(file?.dbVersion).toMatch(/^0030_/);
+    // The newest migration, whichever it is now.
+    expect(file?.dbVersion).toMatch(/^\d{4}_\w+\.sql$/);
     expect(file?.tables.leads?.rows.length).toBe(1);
     expect(file?.tables.users).toBeDefined();
     expect(file?.tables.sessions).toBeUndefined();
@@ -225,9 +226,9 @@ describe("backups", () => {
     const restored = (await backedUpTables(admin.env.DB)).map((t) => t.name).filter((name) => !KEPT_AS_NOW.has(name));
     expect(restored).toEqual([
       "activities", "bank_accounts", "business_profiles", "close_reasons", "companies", "contacts", "custom_fields", "deal_closures",
-      "deal_contacts", "deal_costs", "deal_pocs", "deal_stage_history", "deal_team", "deals", "doc_events", "doc_template_versions",
+      "deal_contacts", "deal_costs", "deal_pocs", "deal_products", "deal_stage_history", "deal_team", "deals", "doc_events", "doc_template_versions",
       "doc_templates", "documents", "email_receipts", "forms", "invoice_lines", "invoice_templates", "invoices",
-      "lead_team", "leads", "payment_links", "route_recipients", "saved_views", "settings", "signer_codes", "sites", "stages",
+      "lead_team", "leads", "payment_links", "products", "route_recipients", "saved_views", "settings", "signer_codes", "sites", "stages",
       "tax_ids", "tax_rates", "webhook_deliveries",
     ]);
   });

@@ -156,6 +156,10 @@ export interface EventEntry {
     /** deal.team_added, lead.team_added and their team_removed: who joined or left, and their name as the timeline read it. */
     member?: string;
     memberName?: string;
+    /** deal.product_added, product_changed and product_removed (mock products): the product, and for the first two its quantity and price. */
+    product?: string;
+    quantityMilli?: number;
+    unitPriceMinor?: number;
   };
 }
 
