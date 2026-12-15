@@ -1,3 +1,4 @@
+import { announceRestoring } from "./backups";
 import { announcePasskeyRequired, announceSignedOutInThisTab } from "./session-events";
 
 export class ApiError extends Error {
@@ -59,6 +60,8 @@ export async function api<T>(method: Method, path: string, body?: unknown): Prom
   if (!res.ok) {
     const envelope = (data ?? {}) as ErrorEnvelope;
     if (res.status === 403 && envelope.error?.code === "passkey_required") announcePasskeyRequired();
+    // A restore began since this screen last asked: show the line above every screen now.
+    if (res.status === 503 && envelope.error?.code === "restoring") announceRestoring();
     throw new ApiError(
       res.status,
       envelope.error?.code ?? "internal",

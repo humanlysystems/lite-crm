@@ -6,6 +6,7 @@ import { ApiKeysPane } from "./ApiKeysPane";
 import { AuditPane } from "./AuditPane";
 import { BusinessProfilesPane } from "./BusinessProfilesPane";
 import { CurrenciesPane } from "./CurrenciesPane";
+import { BackupsPane } from "./BackupsPane";
 import { type DataTab, DataPane } from "./DataPane";
 import { DocumentTemplatesPane } from "./DocumentTemplatesPane";
 import { EmailIntakePane } from "./EmailIntakePane";
@@ -183,6 +184,8 @@ const PAGES: PageDef[] = [
     ],
     body: ({ tab }) => <DataPane tab={tab as DataTab} />,
   },
+  // Between Import and export and API keys (mock backups, frame 1).
+  { slug: "backups", label: "Backups", group: "Data", tabs: [{ slug: "", label: "Backups", roles: ADMIN }], body: () => <BackupsPane /> },
   // In Data, not Lead capture: a key reaches every kind of record, not only new leads (records-api mock).
   { slug: "api-keys", label: "API keys", group: "Data", tabs: [{ slug: "", label: "API keys", roles: ADMIN }], body: () => <ApiKeysPane /> },
   {

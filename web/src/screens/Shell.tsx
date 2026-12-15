@@ -21,6 +21,7 @@ import { CompaniesView } from "./records/CompaniesView";
 import { ContactsView } from "./records/ContactsView";
 import { LeadsView } from "./records/LeadsView";
 import { useLeadCounts } from "./records/lead-counts";
+import { RestoreLine } from "../components/RestoreLine";
 import { SearchDialog } from "./SearchDialog";
 import { Settings } from "./settings/Settings";
 
@@ -182,6 +183,7 @@ export function Shell({ me, onCompanySaved, onMeChanged }: { me: Me; onCompanySa
       </aside>
 
       <main className="main">
+        <RestoreLine />
         {/* Phones only (CSS hides it on wider screens): the sidebar's other pages, at the top of Settings. */}
         {current(path, "/settings") && <MobileMoreLinks approver={approver} approvalCount={approvals} onSearch={() => setSearchOpen(true)} />}
         {view}
