@@ -227,7 +227,7 @@ describe("backups", () => {
     expect(restored).toEqual([
       "activities", "bank_accounts", "business_profiles", "close_reasons", "companies", "contacts", "custom_fields", "deal_closures",
       "deal_contacts", "deal_costs", "deal_pocs", "deal_products", "deal_stage_history", "deal_team", "deals", "doc_events", "doc_template_versions",
-      "doc_templates", "documents", "email_receipts", "forms", "invoice_lines", "invoice_templates", "invoices",
+      "doc_templates", "documents", "email_receipts", "email_templates", "forms", "invoice_lines", "invoice_templates", "invoices",
       "lead_files", "lead_team", "leads", "payment_links", "products", "route_recipients", "saved_views", "settings", "signer_codes", "sites", "stages",
       "tax_ids", "tax_rates", "webhook_deliveries",
     ]);

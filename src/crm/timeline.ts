@@ -20,6 +20,8 @@ export interface ActivityEntry {
   doneAt: string | null;
   /** Logged by the email intake (BCC or forward), not typed in: the timeline says "logged by email". */
   loggedByEmail: boolean;
+  /** Who an email sent from the CRM went to; null for anything logged by hand or by intake. */
+  sentTo: { name: string; email: string } | null;
 }
 
 /** A record's audit entries, shown as system lines ("Status changed to Working by Sam"). */
@@ -45,6 +47,8 @@ interface ActivityRow {
   created_by: string | null;
   actor_name: string | null;
   logged_by_email: number;
+  sent_to: string | null;
+  sent_to_name: string | null;
 }
 
 interface AuditRow {
@@ -74,7 +78,7 @@ export async function loadTimeline(db: D1Database, object: TimelineObject, id: s
   const [activities, events] = await db.batch([
     db
       .prepare(
-        `SELECT a.id, a.type, a.subject, a.body, a.due_at, a.done_at, a.created_at, a.created_by, u.name AS actor_name,
+        `SELECT a.id, a.type, a.subject, a.body, a.due_at, a.done_at, a.created_at, a.created_by, u.name AS actor_name, a.sent_to, a.sent_to_name,
                 (a.source_ref IS NOT NULL AND a.source_ref LIKE 'email:%') AS logged_by_email
            FROM activities a LEFT JOIN users u ON u.id = a.created_by
           WHERE a.${LINK_COLUMN[object]} = ?1 AND a.archived_at IS NULL
@@ -106,6 +110,7 @@ export async function loadTimeline(db: D1Database, object: TimelineObject, id: s
       dueAt: row.due_at,
       doneAt: row.done_at,
       loggedByEmail: row.logged_by_email === 1,
+      sentTo: row.sent_to ? { name: row.sent_to_name ?? "", email: row.sent_to } : null,
     }),
   );
   const eventEntries = await withOwnerNames(

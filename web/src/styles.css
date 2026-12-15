@@ -319,6 +319,31 @@ dl.props a.plain { color: inherit; }
 /* The fields inside have no outline of their own, so the box shows where typing goes. */
 .composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
 .composer .foot .visibility { font-size: .75rem; }
+/* The Email tab when it sends (mock email-templates): To and Template rows in the composer's borderless style, a
+   foot naming the sender and the reply address, and the link that switches to logging an email sent elsewhere. */
+.composer .mail-row { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: .8125rem; }
+.composer .mail-row > span:first-child { width: 64px; flex: none; color: var(--ink-2); }
+.composer .mail-row select { border: 0; background: transparent; font: inherit; color: var(--ink); padding: 0; min-width: 0; flex: 1; outline: none; }
+.composer .mail-row .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer textarea.tall { min-height: 168px; }
+.composer .foot .sent-as { font-size: .75rem; color: var(--ink-2); line-height: 1.35; min-width: 0; }
+.composer .foot .sent-as b { font-weight: 500; color: var(--ink); }
+.composer .left { font-size: .75rem; color: var(--bad); padding: 0 14px 10px; margin: 0; }
+.composer .mail-switch { padding: 0 14px 10px; font-size: .75rem; }
+.composer .mail-switch .link { color: var(--ink-2); text-decoration: underline; }
+/* Fields still to fill show highlighted: a marked copy of the text sits behind the transparent textarea. */
+.composer .marked { position: relative; }
+.composer .marked-back { position: absolute; inset: 0; padding: 12px 14px; white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden; color: transparent; font: inherit; pointer-events: none; }
+.composer .marked-back mark { background: #FEF0C7; color: transparent; border-radius: 3px; }
+.composer .marked textarea { position: relative; background: transparent; display: block; }
+.timeline .sent-email { border: 0; background: none; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.timeline .sent-email:hover b { text-decoration: underline; }
+/* Settings › Email templates: field buttons under the template text insert {{…}} at the cursor. */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 14px; }
+.chips .lbl { font-size: .75rem; color: var(--ink-2); align-self: center; margin-right: 2px; }
+.chips button { border: 1px solid var(--line-strong); background: var(--surface); border-radius: 999px; height: 24px; padding: 0 10px; font: inherit; font-size: .75rem; color: var(--ink); }
+.chips button:hover { background: var(--hover); }
+textarea.tpl-body { min-height: 180px; width: 100%; box-sizing: border-box; resize: vertical; }
 .composer .foot { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); }
 .composer .foot input[type="datetime-local"] { height: 28px; border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 6px; font: inherit; font-size: .8125rem; }
 .composer .foot .grow { flex: 1; }

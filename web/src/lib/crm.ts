@@ -143,6 +143,8 @@ export interface ActivityEntry {
   doneAt: string | null;
   /** Came in through the email intake: the timeline says "logged by email". */
   loggedByEmail?: boolean;
+  /** Who an email sent from the CRM went to; absent or null for one logged by hand. */
+  sentTo?: { name: string; email: string } | null;
 }
 
 export interface EventEntry {

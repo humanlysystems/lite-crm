@@ -6,6 +6,7 @@ import { ApiKeysPane } from "./ApiKeysPane";
 import { AuditPane } from "./AuditPane";
 import { BusinessProfilesPane } from "./BusinessProfilesPane";
 import { ProductsPane } from "./ProductsPane";
+import { EmailTemplatesPane } from "./EmailTemplatesPane";
 import { CurrenciesPane } from "./CurrenciesPane";
 import { BackupsPane } from "./BackupsPane";
 import { type DataTab, DataPane } from "./DataPane";
@@ -117,6 +118,7 @@ const PAGES: PageDef[] = [
     ],
     body: ({ tab }) => (tab === "custom-fields" ? <CustomFieldsPane /> : <StagesPane tab={tab as StagesTab} />),
   },
+  { slug: "email-templates", label: "Email templates", group: "Workspace", tabs: [{ slug: "", label: "Email templates", roles: WRITERS }], body: () => <EmailTemplatesPane /> },
   {
     slug: "sites",
     label: "Websites and forms",

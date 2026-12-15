@@ -6,6 +6,7 @@ One organisation per install. Sign-in by passkey (required for Admins by default
 
 - **Leads** from website forms (embed script), an API, inbound webhooks (generic, Google Ads) and email, or typed in by hand; files such as meeting minutes kept on each lead (PDF, Office, text and images, up to 10 MB each)
 - **Contacts, companies and deals** with activity timelines, tasks and reminders, duplicate checks and search
+- **Email from a record**: write and send a plain text email to a lead, contact or a deal's or company's people from the Email tab, from shared templates whose fields fill in (Settings › Email templates). It goes out from the CRM's sending address with the sender's name, replies go to the sender's own mailbox, and it is added to the timeline; 100 emails per person a day
 - **Custom fields** on leads, contacts, companies and deals (text, number, date, dropdown, checkbox, link), up to 30 per record type
 - **Saved views**: filter leads, contacts, companies and the pipeline by owner, status, dates, amounts and custom fields, and keep the filters as a named view for yourself or the whole team
 - **Bulk actions**: tick leads, contacts, companies or deals and change their owner, status, stage or a custom field, or archive them, up to 1,000 at a time; each record is checked as if changed on its own

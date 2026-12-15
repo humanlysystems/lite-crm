@@ -3,10 +3,11 @@ import { api } from "../lib/api";
 import type { ActivityType, RecordKind } from "../lib/crm";
 import { errorMessage } from "../lib/errors";
 import { localInputToIso } from "../lib/format";
+import { SendEmailForm } from "./SendEmailForm";
 
 /**
- * The mock's tabs and Save labels: Note, Task, Call, Meeting. Email is app-only (a hand-logged email), so it
- * comes last. The note placeholder names the record ("Add a note about this deal").
+ * The mock's tabs and Save labels: Note, Task, Call, Meeting, Email. The Email tab writes and sends (SendEmailForm);
+ * the label here is for logging one sent elsewhere. The note placeholder names the record ("Add a note about this deal").
  */
 const TABS: { type: ActivityType; label: string; placeholder: (kind: RecordKind) => string; saveLabel: string }[] = [
   { type: "note", label: "Note", placeholder: (kind) => `Add a note about this ${kind}`, saveLabel: "Save note" },
@@ -23,9 +24,11 @@ const LINK_FIELD: Record<RecordKind, "leadId" | "contactId" | "companyId" | "dea
   deal: "dealId",
 };
 
-/** Logs a note, call, meeting or email, or adds a task, on one record. */
+/** Logs a note, call, meeting or email, adds a task, or writes and sends an email, on one record. */
 export function Composer({ kind, id, onSaved }: { kind: RecordKind; id: string; onSaved: () => void }) {
   const [type, setType] = useState<ActivityType>("note");
+  // The Email tab opens on writing and sending (mock email-templates, frame 1); logging is one click away (frame 3).
+  const [logEmail, setLogEmail] = useState(false);
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [due, setDue] = useState("");
@@ -59,15 +62,30 @@ export function Composer({ kind, id, onSaved }: { kind: RecordKind; id: string; 
     }
   }
 
+  const tabs = (
+    <div className="tabs" role="group" aria-label="Kind">
+      {TABS.map((t) => (
+        <button
+          key={t.type}
+          type="button"
+          aria-pressed={t.type === type}
+          onClick={() => {
+            setType(t.type);
+            // The Email tab always opens on writing and sending; logging stays one click away.
+            setLogEmail(false);
+          }}
+        >
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+  // Keyed by record: text written for one record never carries over to the next one opened.
+  if (type === "email" && !logEmail) return <SendEmailForm key={`${kind}:${id}`} kind={kind} id={id} tabs={tabs} onSaved={onSaved} onLogInstead={() => setLogEmail(true)} />;
+
   return (
     <form className="composer" onSubmit={save} aria-label="Add to timeline">
-      <div className="tabs" role="group" aria-label="Kind">
-        {TABS.map((t) => (
-          <button key={t.type} type="button" aria-pressed={t.type === type} onClick={() => setType(t.type)}>
-            {t.label}
-          </button>
-        ))}
-      </div>
+      {tabs}
       {(isTask || type === "call" || type === "meeting" || type === "email") && (
         <input
           className="subject"
@@ -104,6 +122,13 @@ export function Composer({ kind, id, onSaved }: { kind: RecordKind; id: string; 
           {tab.saveLabel}
         </button>
       </div>
+      {type === "email" && (
+        <div className="mail-switch">
+          <button className="link" type="button" onClick={() => setLogEmail(false)}>
+            Write and send an email instead
+          </button>
+        </div>
+      )}
     </form>
   );
 }

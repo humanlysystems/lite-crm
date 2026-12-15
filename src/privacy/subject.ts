@@ -15,7 +15,9 @@ import { hmacSha256Hex } from "../lib/crypto";
 /** Rows of this person's leads and contacts, as subqueries; every statement binds the address once per use. */
 const LEAD_IDS = "SELECT id FROM leads WHERE email = ?";
 const CONTACT_IDS = "SELECT id FROM contacts WHERE email = ?";
-const ACTIVITY_WHERE = `lead_id IN (${LEAD_IDS}) OR contact_id IN (${CONTACT_IDS})`;
+// An email sent from the CRM also matches by the address it went to, so it is found even after the lead's or
+// contact's address changed.
+const ACTIVITY_WHERE = `lead_id IN (${LEAD_IDS}) OR contact_id IN (${CONTACT_IDS}) OR sent_to = ?`;
 const DEAL_WHERE = `id IN (SELECT deal_id FROM deal_contacts WHERE contact_id IN (${CONTACT_IDS})) OR primary_contact_id IN (${CONTACT_IDS}) OR source_lead_id IN (${LEAD_IDS})`;
 const INVOICE_WHERE = `contact_id IN (${CONTACT_IDS}) OR lower(json_extract(bill_to, '$.email')) = ?`;
 const DOCUMENT_WHERE = `(subject_type = 'lead' AND subject_id IN (${LEAD_IDS})) OR (subject_type = 'contact' AND subject_id IN (${CONTACT_IDS}))
@@ -55,7 +57,7 @@ export async function summariseSubject(db: D1Database, email: string): Promise<S
       )
       .bind(email)
       .all<SubjectSummary["contacts"][number]>(),
-    db.prepare(`SELECT COUNT(*) AS n FROM activities WHERE ${ACTIVITY_WHERE}`).bind(...binds(email, 2)).first<{ n: number }>(),
+    db.prepare(`SELECT COUNT(*) AS n FROM activities WHERE ${ACTIVITY_WHERE}`).bind(...binds(email, 3)).first<{ n: number }>(),
     db.prepare(`SELECT id, name FROM deals WHERE ${DEAL_WHERE} ORDER BY created_at`).bind(...binds(email, 3)).all<SubjectSummary["deals"][number]>(),
     db
       .prepare(`SELECT id, number, status, sent_at AS sentAt FROM invoices WHERE ${INVOICE_WHERE} ORDER BY created_at`)
@@ -89,7 +91,7 @@ async function intakeEmailKeys(db: D1Database, email: string): Promise<string[]>
       `SELECT json_extract(raw, '$.r2Key') AS key FROM leads WHERE email = ? AND json_extract(raw, '$.r2Key') IS NOT NULL
        UNION SELECT substr(source_ref, 7) FROM activities WHERE source_ref LIKE 'email:%' AND (${ACTIVITY_WHERE})`,
     )
-    .bind(...binds(email, 3))
+    .bind(...binds(email, 4))
     .all<{ key: string }>();
   return results.map((r) => r.key).filter((key) => key.startsWith("mail/"));
 }
@@ -128,7 +130,7 @@ export async function exportSubject(db: D1Database, files: R2Bucket, email: stri
   const [leads, contacts, activities, deals, invoices, documents, keys, leadFiles] = await Promise.all([
     all("SELECT * FROM leads WHERE email = ?", 1),
     all("SELECT * FROM contacts WHERE email = ?", 1),
-    all(`SELECT id, type, subject, body, due_at, done_at, lead_id, contact_id, deal_id, created_at FROM activities WHERE ${ACTIVITY_WHERE} ORDER BY created_at`, 2),
+    all(`SELECT id, type, subject, body, due_at, done_at, sent_to, lead_id, contact_id, deal_id, created_at FROM activities WHERE ${ACTIVITY_WHERE} ORDER BY created_at`, 3),
     all(`SELECT id, name FROM deals WHERE ${DEAL_WHERE} ORDER BY created_at`, 3),
     all(`SELECT id, kind, number, status, currency, issue_date, due_date, bill_to, snapshot, total_minor, sent_at FROM invoices WHERE ${INVOICE_WHERE}`, 2),
     all(`SELECT id, title, type_label, status, body_markdown, sent_at, completed_at FROM documents WHERE ${DOCUMENT_WHERE}`, 3),
@@ -186,7 +188,7 @@ export async function eraseSubject(db: D1Database, files: R2Bucket, secret: stri
   const objectKeys = [...mailKeys, ...fileKeys];
   for (let i = 0; i < objectKeys.length; i += R2_DELETE_BATCH) await files.delete(objectKeys.slice(i, i + R2_DELETE_BATCH));
   await db.batch([
-    run(`DELETE FROM activities WHERE ${ACTIVITY_WHERE}`, 2),
+    run(`DELETE FROM activities WHERE ${ACTIVITY_WHERE}`, 3),
     run(`DELETE FROM webhook_deliveries WHERE ${deliveryMatch}`, 3),
     run(`DELETE FROM lead_team WHERE lead_id IN (${LEAD_IDS})`, 1),
     run(`DELETE FROM lead_files WHERE lead_id IN (${LEAD_IDS})`, 1),

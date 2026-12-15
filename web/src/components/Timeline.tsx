@@ -237,6 +237,8 @@ interface TimelineProps {
 export function Timeline({ entries, canWrite, onChanged, dealOrigin }: TimelineProps) {
   // Ticks show at once; the reload after the save brings the server's done time.
   const [ticked, setTicked] = useState<Record<string, boolean>>({});
+  // A sent email shows its subject; clicking it opens the full text it went out with.
+  const [openEmail, setOpenEmail] = useState<string | null>(null);
   if (entries.length === 0)
     return (
       <p className="faint" style={{ fontSize: ".8125rem" }}>
@@ -296,6 +298,21 @@ export function Timeline({ entries, canWrite, onChanged, dealOrigin }: TimelineP
               <TaskDue task={e} done={isDone(e)} />
               {activityByline(e)}
             </time>
+          </div>
+        ),
+      };
+    }
+    if (e.sentTo) {
+      const open = openEmail === e.id;
+      return {
+        icon: ACTIVITY_ICON.email,
+        body: (
+          <div>
+            <button className="plain sent-email" type="button" aria-expanded={open} onClick={() => setOpenEmail(open ? null : e.id)}>
+              <b>Email to {e.sentTo.name || e.sentTo.email}</b> <span className="muted">{e.subject}</span>
+            </button>
+            {open && <div className="body">{e.body}</div>}
+            <time dateTime={e.at}>{activityByline(e)}, sent from Lite CRM</time>
           </div>
         ),
       };
