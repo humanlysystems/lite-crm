@@ -17,6 +17,7 @@ One organisation per install. Sign-in by passkey (required for Admins by default
 - **CSV import** (HubSpot and Pipedrive exports recognised; checked before anything is written) and **export**
 - **Reports** (win rate, days to win or lose, cost per won and lost deal, open pipeline) and an **audit log**
 - **Privacy requests**: find everything held about an email address, download it as one JSON file, or erase it (sent invoices and signed documents are kept)
+- **Backups**: the CRM backs itself up every night and keeps each backup for 7, 30 or 90 days; an Admin can back up at any moment, download a backup, or restore one to undo a mistake ([docs/backups.md](docs/backups.md))
 - **Records API**: read and change leads, contacts, companies and deals from your own tools, with keys that act as one person and see only what that person sees ([docs/api.md](docs/api.md))
 
 Free and open source under MIT or Apache-2.0, at your choice. Developed by [Humanly Systems LLC](https://humanly.is).

@@ -4,12 +4,22 @@ import { CLAIM_HELD_RETRY_SECONDS, type InvoiceDeliverJob, deliverInvoice, failD
 import type { ApprovalNotifyJob } from "../invoices/approvals";
 import { type DocumentJob, completeDocument, prepareSentDocument, remindAndExpireDocuments } from "../documents/flow";
 import { type LeadAssignedJob, type LeadsAssignedJob, type LeadTeamOwnerChangedJob, remindDueTasks, sendInvoiceApproval, sendLeadAssigned, sendLeadsAssigned, sendLeadTeamOwnerChanged } from "../notify";
+import { writeBackup } from "../backups/create";
+import { runningRestore } from "../backups/read-only";
+import { NOT_ERASED_AGAIN, NOT_RESTORED, finish, runRestore } from "../backups/restore";
+import { runScheduledBackups } from "../backups/schedule";
 import { cleanUp } from "./cleanup";
 import { reconcileInvoices } from "./invoice-reconciler";
 import { deliverWebhook, markDeliveryDead } from "./webhook-delivery";
 
+/** Settings › Backups: Back up now, and a restore (src/routes/backups.ts). */
+export type BackupJob = { type: "backup.create"; backupId: string } | { type: "backup.restore"; restoreId: string };
+
 /** Every message on the JOBS queue. */
-export type Job = EmailReceivedJob | WebhookDeliverJob | LeadAssignedJob | LeadsAssignedJob | LeadTeamOwnerChangedJob | InvoiceDeliverJob | ApprovalNotifyJob | DocumentJob;
+export type Job = EmailReceivedJob | WebhookDeliverJob | LeadAssignedJob | LeadsAssignedJob | LeadTeamOwnerChangedJob | InvoiceDeliverJob | ApprovalNotifyJob | DocumentJob | BackupJob;
+
+/** How long a job waits while a restore runs; restores take about a minute. */
+const RESTORE_WAIT_SECONDS = 60;
 
 /** Must match the dead-letter queue name in wrangler.jsonc. */
 export const DEAD_LETTER_QUEUE = "lite-crm-jobs-dlq";
@@ -70,6 +80,16 @@ async function runJob(env: Env, message: Message<Job>): Promise<void> {
       await completeDocument(env, job.documentId);
       message.ack();
       return;
+    case "backup.create":
+      // A failure marks the row failed ("Didn't finish") and is not retried: Back up now can be pressed again.
+      await writeBackup(env, job.backupId).catch((error) => logError(job.type, message.attempts, error));
+      message.ack();
+      return;
+    case "backup.restore":
+      // Throws only once the data is back and erasing again failed; the retry picks up from there.
+      await runRestore(env, job.restoreId);
+      message.ack();
+      return;
     default:
       // An unknown job from a newer or older version of the code: drop it rather than retrying forever.
       console.warn(JSON.stringify({ level: "warn", job: (job as { type?: string }).type, message: "unknown job type" }));
@@ -83,7 +103,15 @@ async function runJob(env: Env, message: Message<Job>): Promise<void> {
  */
 export async function handleJobs(batch: MessageBatch<Job>, env: Env): Promise<void> {
   if (batch.queue === DEAD_LETTER_QUEUE) return handleDeadLetters(batch, env);
+  // During a restore a job's writes would be undone by it, and its emails would describe records about to change.
+  // Every job but the backups' own waits and comes back.
+  // If the check itself fails (D1 down), each job runs, fails on its own and is retried as usual.
+  const restoring = await runningRestore(env.DB).then((r) => r !== null, () => false);
   for (const message of batch.messages) {
+    if (restoring && !message.body?.type?.startsWith("backup.")) {
+      message.retry({ delaySeconds: RESTORE_WAIT_SECONDS });
+      continue;
+    }
     try {
       await runJob(env, message);
     } catch (error) {
@@ -103,6 +131,7 @@ async function handleDeadLetters(batch: MessageBatch<Job>, env: Env): Promise<vo
     try {
       const job = message.body;
       if (job?.type === "webhook.deliver") await markDeliveryDead(env, job.deliveryId);
+      else if (job?.type === "backup.restore") await giveUpRestore(env, job.restoreId);
       else if (job?.type === "invoice.deliver") {
         // A live claim means a duplicate of this job may be mailing right now: look again once it is stale. If the
         // dead-letter retries run out first, the reconciler's backstop still fails the delivery.
@@ -121,20 +150,37 @@ async function handleDeadLetters(batch: MessageBatch<Job>, env: Env): Promise<vo
 
 /**
  * The cron (every 15 minutes): task reminders, document reminders and expiry, repairs to invoice sends a failure
- * left unfinished, then cleanup. One failing never stops the rest.
+ * left unfinished, cleanup, then the nightly backup and deleting expired ones. One failing never stops the rest.
  */
 export async function handleSchedule(env: Env, now = new Date()): Promise<void> {
+  // While a restore runs only the backups step runs: the others write records the restore would undo.
+  const restoring = await runningRestore(env.DB, now).then((r) => r !== null, () => false);
   const steps: Array<[string, () => Promise<unknown>]> = [
     ["remindDueTasks", () => remindDueTasks(env, now)],
     ["remindAndExpireDocuments", () => remindAndExpireDocuments(env, now)],
     ["reconcileInvoices", () => reconcileInvoices(env, now)],
     ["cleanUp", () => cleanUp(env.DB, now)],
+    ["backups", () => runScheduledBackups(env, now)],
   ];
   for (const [name, run] of steps) {
+    if (restoring && name !== "backups") continue;
     try {
       console.log(JSON.stringify({ level: "info", cron: name, result: await run() }));
     } catch (error) {
       logError(`cron.${name}`, 0, error);
     }
   }
+}
+
+/**
+ * A restore job that threw on every try. Before its data went back nothing changed; after, people erased since the
+ * backup are not erased again, and the result line says so rather than lifting the pause in silence.
+ */
+async function giveUpRestore(env: Env, restoreId: string): Promise<void> {
+  const restore = await env.DB.prepare("SELECT id, backup_id, started_by, status, detail FROM backup_restores WHERE id = ?")
+    .bind(restoreId)
+    .first<{ id: string; backup_id: string; started_by: string; status: string; detail: string }>();
+  if (!restore || (restore.status !== "running" && restore.status !== "restored")) return;
+  const error = restore.status === "restored" ? NOT_ERASED_AGAIN : NOT_RESTORED;
+  await finish(env.DB, restore, "failed", { ...JSON.parse(restore.detail), error });
 }

@@ -8,7 +8,8 @@ import { hmacSha256Hex } from "../lib/crypto";
  * The address is matched on leads, contacts, the bill-to email of invoices, document signers, and (through the
  * lead or contact) notes and intake emails. Invoices and documents are records the business has to keep: they
  * are listed and downloaded, never erased. Erasing deletes rather than archives, so nothing is left to restore
- * in the app; the database's own restore points keep it for their retention period (Trust page, retention).
+ * in the app. Backups made before the erasure keep it until they expire, and restoring one erases it again
+ * (src/backups/restore.ts); the database's own restore points keep it for their retention period (Trust page).
  */
 
 /** Rows of this person's leads and contacts, as subqueries; every statement binds the address once per use. */

@@ -27,6 +27,8 @@ import { customFieldRoutes } from "./routes/custom-fields";
 import { bulkRoutes } from "./routes/bulk";
 import { viewRoutes } from "./routes/views";
 import { privacyRoutes } from "./routes/privacy";
+import { backupRoutes } from "./routes/backups";
+import { pauseWritesDuringRestore } from "./backups/read-only";
 import { docTemplateRoutes } from "./routes/doc-templates";
 import { documentRoutes } from "./routes/documents";
 import { signingRoutes, verifyRoutes } from "./routes/signing";
@@ -49,6 +51,13 @@ app.use("*", requestId);
 app.onError(handleError);
 app.notFound(handleNotFound);
 app.use("/api/*", csrfGuard);
+app.use("/api/*", pauseWritesDuringRestore);
+app.use("/v1/*", pauseWritesDuringRestore);
+// Signing, invoice payment and Stripe events change records too; a restore would undo them. Stripe sends a refused
+// event again later, and a signer sees the same message.
+app.use("/s/*", pauseWritesDuringRestore);
+app.use("/i/*", pauseWritesDuringRestore);
+app.use("/hooks/*", pauseWritesDuringRestore);
 
 app.route("/api/health", healthRoutes);
 app.route("/api/auth/passkey", passkeySignInRoutes);
@@ -73,6 +82,7 @@ app.route("/api/tasks", taskRoutes);
 app.route("/api/import", importRoutes);
 app.route("/api/export", exportRoutes);
 app.route("/api/privacy", privacyRoutes);
+app.route("/api/backups", backupRoutes);
 app.route("/api/reports", reportRoutes);
 app.route("/api/audit", auditRoutes);
 app.route("/api/billing", billingRoutes);
