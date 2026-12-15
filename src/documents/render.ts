@@ -1,6 +1,6 @@
 import { escapeHtml } from "../invoices/render";
 import { type MarkdownOptions, renderMarkdown } from "../legal/markdown";
-import { type MergeValues, PLACEHOLDER, isMergeField, markPlaceholders } from "./merge";
+import { type MergeValues, PLACEHOLDER, isBlockField, isMergeField, markPlaceholders } from "./merge";
 
 // One HTML document per document copy (design §9): the in-app preview, the signer's page and both PDFs use it,
 // so they always match. The body is our Markdown subset (everything escaped first); the only raw values are
@@ -71,13 +71,26 @@ const FIELD_MARKER = /(\d+)/g;
  */
 const stepHeadingsDown = (html: string) => html.replace(/<(\/?)h([23])>/g, (_, slash: string, level: string) => `<${slash}h${Number(level) + 1}>`);
 
+/** A field inside a line. A block field (the price table) never fills there, so it shows as missing, as Send leaves it. */
 function fieldMark(name: string, values: MergeValues): string {
-  const value = isMergeField(name) ? values[name]?.replace(/\r?\n/g, " ").trim() : "";
+  const value = isMergeField(name) && !isBlockField(name) ? values[name]?.replace(/\r?\n/g, " ").trim() : "";
   return value ? `<mark class="f">${e(value)}</mark>` : `<mark class="f missing">{{${e(name)}}}</mark>`;
 }
 
-/** Documents render each ordinary line as its own paragraph, as the mock's paper (M:1545-1546); the PDF too. */
-const DOCUMENT_MARKDOWN: MarkdownOptions = { eachLineAParagraph: true };
+/**
+ * Documents render each ordinary line as its own paragraph, as the mock's paper (M:1545-1546); the PDF too. Their
+ * "|" lines are the price table {{deal.products}} fills in.
+ */
+const DOCUMENT_MARKDOWN: MarkdownOptions = { eachLineAParagraph: true, tables: true };
+
+/** A field alone on its line renders as a paragraph holding only its marker: where a block field's table goes. */
+const FIELD_LINE = /<p>\uE000(\d+)\uE001<\/p>/g;
+
+/** A filled block field in the preview: its table, tinted as a whole like any other filled field (mock quotes, frame 2). */
+function blockFieldHtml(name: string, values: MergeValues): string | null {
+  const value = isBlockField(name) && isMergeField(name) ? values[name]?.trim() : "";
+  return value ? renderMarkdown(value, DOCUMENT_MARKDOWN).replace('class="price-table"', 'class="price-table f-block"') : null;
+}
 
 /**
  * The body as HTML for the paper, title first. With `fieldValues` (a draft's preview) every {{field}} shows
@@ -89,7 +102,11 @@ export function paperBodyHtml(title: string, bodyMarkdown: string, fieldValues: 
   const fieldNames: string[] = [];
   const shielded = fieldValues ? text.replace(PLACEHOLDER, (_, name: string) => `${FIELD_OPEN}${fieldNames.push(name) - 1}${FIELD_CLOSE}`) : text;
   let html = stepHeadingsDown(renderMarkdown(shielded, DOCUMENT_MARKDOWN));
-  if (fieldValues) html = html.replace(FIELD_MARKER, (_, index: string) => fieldMark(fieldNames[Number(index)] ?? "", fieldValues));
+  if (fieldValues) {
+    html = html
+      .replace(FIELD_LINE, (whole, index: string) => blockFieldHtml(fieldNames[Number(index)] ?? "", fieldValues) ?? whole)
+      .replace(FIELD_MARKER, (_, index: string) => fieldMark(fieldNames[Number(index)] ?? "", fieldValues));
+  }
   return `<h2>${e(title)}</h2>${html}`;
 }
 
@@ -102,6 +119,14 @@ body{margin:0;background:#fff;color:#0E1726;font:13px/1.6 "IBM Plex Sans",system
 .doc-head .from{color:#5B6577;font-size:12px;text-align:right}
 .body h2{font-size:15px;font-weight:600;margin:22px 0 6px}.body h3{font-size:13px;font-weight:600;margin:18px 0 4px}
 .body p{margin:0 0 10px}.body ul{margin:0 0 10px;padding-left:20px}.body a{color:#1F6FE0}
+.price-table{margin:4px 0 14px}
+.price-table table{width:100%;border-collapse:collapse;margin-bottom:10px}
+.price-table th{text-align:left;font-weight:500;font-size:11px;color:#5B6577;padding:6px;border-bottom:1px solid #C9CFD8}
+.price-table td{padding:7px 6px;border-bottom:1px solid #E3E6EB;vertical-align:top}
+.price-table tr{break-inside:avoid}.price-table thead{display:table-header-group}
+.price-table .r{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.price-table .sums{margin-left:auto;width:260px;display:grid;grid-template-columns:1fr auto;gap:4px 16px;font-variant-numeric:tabular-nums;break-inside:avoid}
+.price-table .sums .muted{color:#5B6577}.price-table .sums .tot{font-weight:600;border-top:1px solid #C9CFD8;padding-top:6px}
 mark{background:#FFF1B8;color:inherit;border-radius:3px;padding:0 2px}
 .page{break-before:page;padding-top:8px}
 .page h2{font-size:15px;font-weight:600;margin:0 0 14px}

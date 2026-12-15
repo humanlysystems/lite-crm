@@ -71,6 +71,13 @@ button,input,textarea{font:inherit;color:inherit}
 .paper .doc-body ul{margin:0 0 10px;padding-left:20px;line-height:1.65}
 .paper .doc-body a{color:var(--accent)}
 .paper.final mark.f{background:none;padding:0}
+.paper .doc-body .price-table{margin:4px 0 14px}
+.paper table{width:100%;border-collapse:collapse;margin-bottom:10px}
+.paper th{text-align:left;font-weight:500;font-size:.72rem;color:var(--ink-3);padding:8px 6px;border-bottom:1px solid var(--line-strong)}
+.paper td{padding:10px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+.paper .r{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.paper .sums{margin-left:auto;width:260px;display:grid;grid-template-columns:1fr auto;gap:6px 16px;font-variant-numeric:tabular-nums}
+.paper .sums .tot{font-weight:650;font-size:1rem;border-top:1px solid var(--line-strong);padding-top:8px}
 .sheet-wrap{display:none;position:fixed;inset:0;z-index:10;background:rgba(14,23,38,.28);backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px);padding:16px;place-items:center}
 .sheet-wrap:target{display:grid}
 .sheet-wrap:target .sheet{animation:pop 260ms cubic-bezier(.32,.72,0,1)}
@@ -79,7 +86,7 @@ button,input,textarea{font:inherit;color:inherit}
 .sheet{width:min(440px,100%);background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--r-l);box-shadow:var(--shadow-sheet);padding:20px 22px 18px}
 .sheet h2{margin:0 0 4px;font-size:1.125rem;letter-spacing:-.015em;font-weight:700}
 .sheet p.sub{margin:0 0 16px;color:var(--ink-2);font-size:.8125rem}
-@media (max-width:760px){.signwrap{grid-template-columns:1fr}.signpanel{position:static}.paper{padding:28px 20px}.paper .parties{grid-template-columns:1fr}}`;
+@media (max-width:760px){.signwrap{grid-template-columns:1fr}.signpanel{position:static}.paper{padding:28px 20px}.paper .parties{grid-template-columns:1fr}.paper table th:nth-child(4),.paper table td:nth-child(4){display:none}.paper th,.paper td{padding:8px 3px}.paper .sums{width:100%}}`;
 
 /** Everything a signer page needs to say who is asking, read once per request. */
 export interface SignerFacts {

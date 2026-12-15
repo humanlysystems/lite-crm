@@ -13,6 +13,7 @@ import { emailApprovalRequest, emailFinal, emailSender, emailSignRequest, signer
 import { fillMergeFields, remainingPlaceholders } from "./merge";
 import { type CertificateEntry, type SignatureBlock, renderDocumentHtml } from "./render";
 import {
+  DOCUMENT_LIFETIME_DAYS,
   type DocRouteRow,
   type DocRouteSummaryRow,
   type DocumentRow,
@@ -31,9 +32,6 @@ import {
 // The life of a sent document (design §8): Send freezes the copy and writes the route; a job renders the
 // original PDF and opens step 1; each approval or signature advances the route; the last one completes it and
 // a second job renders the final PDF and mails it to everyone. Every step writes doc_events (append-only).
-
-/** Signer links and the document itself stop working this long after Send (design §8). */
-export const DOCUMENT_LIFETIME_DAYS = 30;
 
 /** Queued after Send (render the original, open step 1) and on completion (render and mail the final). */
 export interface DocumentJob {
@@ -191,13 +189,16 @@ function everyNeedGetsItsOwnRow<N, R>(needs: N[], rows: R[], fits: (need: N, row
   return needs.every((_, i) => place(i, rows.map(() => false)));
 }
 
-/** The draft's text with every field the record can fill filled in, the sender's name being the actor's. */
-async function bodyFilledForSend(db: D1Database, doc: DocumentRow, actorId: string): Promise<string> {
+/**
+ * The draft's text with every field the record can fill filled in, the sender's name being the actor's. `now` is
+ * the Send's own moment, so {{valid_until}} names the day the links it writes expire.
+ */
+async function bodyFilledForSend(db: D1Database, doc: DocumentRow, actorId: string, now: Date): Promise<string> {
   const [facts, actor] = await Promise.all([
     subjectFacts(db, doc.subject_type, doc.subject_id),
     db.prepare("SELECT name, email FROM users WHERE id = ?").bind(actorId).first<{ name: string; email: string }>(),
   ]);
-  return fillMergeFields(doc.body_markdown, await mergeValuesFor(db, facts, actor ? actor.name || actor.email : ""));
+  return fillMergeFields(doc.body_markdown, await mergeValuesFor(db, facts, actor ? actor.name || actor.email : "", now));
 }
 
 /**
@@ -212,7 +213,8 @@ export async function sendDocument(env: Env, documentId: string, version: number
   // The draft keeps its {{fields}} so the preview can show where each value comes from; Send fills them
   // with the record's values as they are now, and the filled text is what gets frozen and hashed.
   const issuer = await profileForDocument(env.DB, doc);
-  const body = await bodyFilledForSend(env.DB, doc, actorId);
+  const now = new Date();
+  const body = await bodyFilledForSend(env.DB, doc, actorId, now);
   const missing = remainingPlaceholders(body);
   if (missing.length) throw new AppError(400, "missing_fields", `Fill in ${missing.map((m) => `{{${m}}}`).join(", ")} before sending.`);
 
@@ -228,7 +230,6 @@ export async function sendDocument(env: Env, documentId: string, version: number
     if (r.role !== "approve" && !EMAIL.test(user?.email ?? r.email)) throw new AppError(400, "bad_email", `${r.name || "A recipient"} needs an email address.`);
   }
 
-  const now = new Date();
   const at = now.toISOString();
   const expires = new Date(now.getTime() + DOCUMENT_LIFETIME_DAYS * DAY).toISOString();
   const guard = "EXISTS (SELECT 1 FROM documents WHERE id = ? AND status = 'sent' AND sent_at = ? AND updated_by = ?)";

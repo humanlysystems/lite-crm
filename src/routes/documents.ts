@@ -342,6 +342,8 @@ async function fullJson(c: Context<AppEnv>, doc: DocumentRow, facts: SubjectFact
     canApprove,
     templateId,
     bodyHtml: paperBodyHtml(doc.title, doc.body_markdown, fieldValues),
+    /** A draft's deal has products: an unfilled {{deal.products}} is then misplaced, not empty. */
+    dealHasProducts: Boolean(fieldValues?.["deal.products"]),
     returned: isDraft ? await returnedNote(db, route) : null,
     declined: isDraft ? declinedNote(route) : null,
     completionTask: await completionTaskPreview(db, doc, facts, viewerName),
