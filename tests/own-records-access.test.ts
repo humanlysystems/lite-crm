@@ -25,21 +25,17 @@ async function twoRepsWithOwnRecordsOnly() {
 }
 
 describe("own records only: side doors", () => {
-  it("a deduped lead the rep can't see answers { deduped: true } without the lead", async () => {
+  it("a lead typed in with another rep's lead's email is the rep's own new lead, and shows nothing of theirs", async () => {
     const { env, admin, otherRep, rep } = await twoRepsWithOwnRecordsOnly();
     const email = uniqueEmail("dedupe");
     const theirs = await json<{ lead: { id: string } }>(env, admin.cookie, "POST", "/api/leads", { name: "Their Lead", email, ownerId: otherRep.id });
     expect(theirs.status).toBe(201);
 
-    const again = await json<Record<string, unknown>>(env, rep.cookie, "POST", "/api/leads", { name: "Same person", email });
-    expect(again.status).toBe(200);
-    expect(again.body).toEqual({ deduped: true });
-
-    // The rep's own deduped lead still comes back in full.
-    const ownEmail = uniqueEmail("own");
-    const mine = await json<{ lead: { id: string } }>(env, rep.cookie, "POST", "/api/leads", { name: "Mine", email: ownEmail });
-    const mineAgain = await json<{ lead: { id: string }; deduped: boolean }>(env, rep.cookie, "POST", "/api/leads", { name: "Mine", email: ownEmail });
-    expect(mineAgain.body).toMatchObject({ deduped: true, lead: { id: mine.body.lead.id } });
+    const mine = await json<{ lead: { id: string; name: string; owner: { id: string } } }>(env, rep.cookie, "POST", "/api/leads", { name: "Same person", email });
+    expect(mine.status).toBe(201);
+    expect(mine.body.lead).toMatchObject({ name: "Same person", owner: { id: rep.id } });
+    expect(mine.body.lead.id).not.toBe(theirs.body.lead.id);
+    expect((await json(env, rep.cookie, "GET", `/api/leads/${theirs.body.lead.id}`)).status).toBe(404);
   });
 
   it("a rep can't read or change tax IDs of a company they can't see", async () => {

@@ -79,6 +79,19 @@ export interface Lead {
   archivedAt: string | null;
   /** Custom field values by field id (lib/custom-fields.ts). */
   custom: CustomValues;
+  /** Files kept with the lead; only the list sends it, for the paperclip. */
+  fileCount?: number;
+}
+
+/** A file kept with a lead (mock user-asks, frame 1). */
+export interface LeadFile {
+  id: string;
+  name: string;
+  size: number;
+  /** Opens in a browser tab (PDF, image, text); the rest download. */
+  viewable: boolean;
+  createdAt: string;
+  createdBy: { id: string; name: string } | null;
 }
 
 export interface Contact {
@@ -160,6 +173,8 @@ export interface EventEntry {
     product?: string;
     quantityMilli?: number;
     unitPriceMinor?: number;
+    /** lead.file_added and lead.file_removed (mock user-asks): the file's name. */
+    name?: string;
   };
 }
 

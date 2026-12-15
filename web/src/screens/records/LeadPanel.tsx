@@ -8,7 +8,7 @@ import { PanelHeader, RECORD_AVATAR_STYLE } from "../../components/RecordList";
 import { TeamBox } from "../../components/TeamBox";
 import { Timeline } from "../../components/Timeline";
 import { ApiError, api } from "../../lib/api";
-import { EDITABLE_STATUSES, LEAD_STATUS_LABEL, type Lead, type LeadStatus, type TimelineEntry, announceLeadsChanged, leadName } from "../../lib/crm";
+import { EDITABLE_STATUSES, LEAD_STATUS_LABEL, type Lead, type LeadFile, type LeadStatus, type TimelineEntry, announceLeadsChanged, leadName } from "../../lib/crm";
 import { errorMessage } from "../../lib/errors";
 import { initials } from "../../lib/initials";
 import { Link } from "../../lib/router";
@@ -16,6 +16,7 @@ import { canWriteCrm, canWriteInvoices, type SessionUser } from "../../lib/types
 import { DocumentsBox } from "../documents/DocumentsBox";
 import { useLoad } from "../../lib/use-load";
 import { ConvertSheet } from "./ConvertSheet";
+import { LeadFilesBox } from "./LeadFilesBox";
 import { LeadForm } from "./LeadForm";
 
 interface LeadDetail {
@@ -23,14 +24,16 @@ interface LeadDetail {
   matchedContact: { id: string; name: string; companyName: string | null; canOpen: boolean } | null;
   suggestedCompany: { id: string; name: string } | null;
   timeline: TimelineEntry[];
+  files: LeadFile[];
 }
 
 interface LeadPanelProps {
   id: string;
   me: SessionUser;
-  flash: string;
   onClose: () => void;
   onChanged: (lead: Lead) => void;
+  /** A file was added or removed: the list's paperclip count changed. */
+  onFilesChanged: () => void;
   /** The reader took themself off a lead they could only see through its team. */
   onLeft: () => void;
 }
@@ -80,7 +83,7 @@ function DuplicateNotice({ contact }: { contact: MatchedContact }) {
   );
 }
 
-export function LeadPanel({ id, me, flash, onClose, onChanged, onLeft }: LeadPanelProps) {
+export function LeadPanel({ id, me, onClose, onChanged, onFilesChanged, onLeft }: LeadPanelProps) {
   const customFields = useCustomFields("leads");
   const detail = useLoad(() => api<LeadDetail>("GET", `/api/leads/${id}`), [id]);
   const [editing, setEditing] = useState(false);
@@ -89,7 +92,7 @@ export function LeadPanel({ id, me, flash, onClose, onChanged, onLeft }: LeadPan
 
   if (detail.error) return <p className="err" role="alert">{detail.error}</p>;
   if (!detail.data) return null;
-  const { lead, matchedContact, suggestedCompany, timeline } = detail.data;
+  const { lead, matchedContact, suggestedCompany, timeline, files } = detail.data;
   const canWrite = canWriteCrm(me);
   const editable = canWrite && lead.status !== "converted" && lead.archivedAt === null;
 
@@ -121,12 +124,6 @@ export function LeadPanel({ id, me, flash, onClose, onChanged, onLeft }: LeadPan
         }
         onClose={onClose}
       />
-      {flash && (
-        <div className="notice" role="status">
-          <Icon name="alert" />
-          <div>{flash}</div>
-        </div>
-      )}
       {lead.archivedAt && (
         <div className="notice">
           <Icon name="alert" />
@@ -212,6 +209,17 @@ export function LeadPanel({ id, me, flash, onClose, onChanged, onLeft }: LeadPan
         </dl>
       </div>
 
+      <LeadFilesBox
+        leadId={lead.id}
+        leadLabel={`${leadName(lead)}'s lead`}
+        files={files}
+        canWrite={editable}
+        onChanged={() => {
+          void detail.reload();
+          onFilesChanged();
+        }}
+      />
+
       <TeamBox
         record={{ kind: "lead", id: lead.id, owner: lead.owner, ownerRole: lead.ownerRole, team: lead.team, label: `${leadName(lead)}'s lead` }}
         canWrite={editable}
@@ -274,10 +282,9 @@ export function LeadPanel({ id, me, flash, onClose, onChanged, onLeft }: LeadPan
           open
           lead={lead}
           onClose={() => setEditing(false)}
-          onSaved={({ lead: saved }) => {
+          onSaved={(saved) => {
             setEditing(false);
-            // Edits always return the lead; only a deduped create can come back without one.
-            if (saved) onChanged(saved);
+            onChanged(saved);
             void detail.reload();
           }}
         />

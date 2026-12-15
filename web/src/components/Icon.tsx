@@ -125,6 +125,16 @@ const PATHS = {
   // Saved views (mock saved-views): the Views button's menu arrow and the open view's tick.
   down: <path d="m6 9 6 6 6-6" />,
   tick: <path d="m5 12 5 5 9-10" />,
+  // Lead files (mock user-asks): the Files box, its Upload and download buttons, and the list's paperclip.
+  file: (
+    <>
+      <path d="M6 3h8l4 4v14H6z" />
+      <path d="M14 3v4h4M9 13h6M9 17h6" />
+    </>
+  ),
+  upload: <path d="M12 16V4M7 9l5-5 5 5M5 20h14" />,
+  download: <path d="M12 4v12M7 11l5 5 5-5M5 20h14" />,
+  clip: <path d="M20 11.5l-8 8a5 5 0 01-7-7l8.5-8.5a3.3 3.3 0 014.7 4.7L9.7 17.2a1.7 1.7 0 01-2.4-2.4L15 7" />,
 } as const;
 
 export type IconName = keyof typeof PATHS;

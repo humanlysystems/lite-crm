@@ -115,18 +115,18 @@ const RESUBMIT_WINDOW_MS = DAY;
  * The one way a lead is created, by hand now and by every intake source from Plan 5, so the dedupe rules
  * (design §3) apply the same everywhere:
  *  1. Same email, open lead created in the last 24 h → no new lead; the submission is appended to that
- *     lead as a note.
+ *     lead as a note. Skipped when `mergeRecentRepeat` is false: a lead typed in by hand is always new.
  *  2. Email matches a live contact → the lead links to it (matched_contact_id). Never merged.
  *  3. (At read time) the email domain suggests a company; see suggestedCompanyFor.
  *
  * Two identical submissions in the same instant can both pass rule 1 and create two leads; accepted, since
  * the cost is one duplicate a person can archive, and preventing it would need a lock D1 doesn't offer.
  */
-export async function createLead(db: D1Database, input: NewLead, actorId: string | null): Promise<CreateLeadResult> {
+export async function createLead(db: D1Database, input: NewLead, actorId: string | null, options: { mergeRecentRepeat?: boolean } = {}): Promise<CreateLeadResult> {
   const email = normaliseEmail(input.email);
   const now = new Date();
 
-  if (email) {
+  if (email && options.mergeRecentRepeat !== false) {
     const recent = await db
       .prepare(`SELECT id FROM leads WHERE email = ? AND ${OPEN_STATUS_SQL} AND archived_at IS NULL AND created_at >= ? ORDER BY created_at DESC LIMIT 1`)
       .bind(email, iso(new Date(now.getTime() - RESUBMIT_WINDOW_MS)))

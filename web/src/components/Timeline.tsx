@@ -136,6 +136,16 @@ function dealEventLine(e: EventEntry, origin: DealOrigin | undefined): DealEvent
           </>
         ),
       };
+    case "lead.file_added":
+    case "lead.file_removed":
+      return {
+        icon: "file",
+        content: (
+          <>
+            {e.action === "lead.file_added" ? "Uploaded" : "Removed"} <b>{d.name ?? "a file"}</b>
+          </>
+        ),
+      };
     case "deal.poc_started":
       return { icon: "flag", content: "PoC started" };
     case "deal.poc_updated":

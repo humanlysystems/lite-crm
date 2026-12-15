@@ -94,6 +94,12 @@ async function intakeEmailKeys(db: D1Database, email: string): Promise<string[]>
   return results.map((r) => r.key).filter((key) => key.startsWith("mail/"));
 }
 
+/** R2 keys of the files kept on the subject's leads (meeting minutes and the like). */
+async function leadFileKeys(db: D1Database, email: string): Promise<string[]> {
+  const { results } = await db.prepare(`SELECT r2_key FROM lead_files WHERE lead_id IN (${LEAD_IDS})`).bind(email).all<{ r2_key: string }>();
+  return results.map((r) => r.r2_key);
+}
+
 const parsed = (json: string | null | undefined) => {
   try {
     return JSON.parse(json || "{}") as unknown;
@@ -140,6 +146,7 @@ export async function exportSubject(db: D1Database, files: R2Bucket, email: stri
 export async function eraseSubject(db: D1Database, files: R2Bucket, secret: string, email: string, actorId: string): Promise<ErasedCounts> {
   const summary = await summariseSubject(db, email);
   const mailKeys = await intakeEmailKeys(db, email);
+  const fileKeys = await leadFileKeys(db, email);
   const erased: ErasedCounts = {
     leads: summary.leads.length,
     contacts: summary.contacts.length,
@@ -155,11 +162,13 @@ export async function eraseSubject(db: D1Database, files: R2Bucket, secret: stri
   const deliveryMatch = `EXISTS (SELECT 1 FROM leads l WHERE l.email = ? AND instr(payload, '"' || l.id || '"') > 0)
     OR EXISTS (SELECT 1 FROM contacts c WHERE c.email = ? AND instr(payload, '"' || c.id || '"') > 0)
     OR instr(lower(payload), '"' || ? || '"') > 0`;
-  for (let i = 0; i < mailKeys.length; i += R2_DELETE_BATCH) await files.delete(mailKeys.slice(i, i + R2_DELETE_BATCH));
+  const objectKeys = [...mailKeys, ...fileKeys];
+  for (let i = 0; i < objectKeys.length; i += R2_DELETE_BATCH) await files.delete(objectKeys.slice(i, i + R2_DELETE_BATCH));
   await db.batch([
     run(`DELETE FROM activities WHERE ${ACTIVITY_WHERE}`, 2),
     run(`DELETE FROM webhook_deliveries WHERE ${deliveryMatch}`, 3),
     run(`DELETE FROM lead_team WHERE lead_id IN (${LEAD_IDS})`, 1),
+    run(`DELETE FROM lead_files WHERE lead_id IN (${LEAD_IDS})`, 1),
     // An API retry with the same key must not answer with the erased lead's id.
     run(`DELETE FROM idempotency_keys WHERE lead_id IN (${LEAD_IDS})`, 1),
     run(`DELETE FROM api_idempotency WHERE record_id IN (${LEAD_IDS}) OR record_id IN (${CONTACT_IDS})`, 2),

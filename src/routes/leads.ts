@@ -10,6 +10,7 @@ import { CustomChangesBody, customUpdate, withCustomFieldNames } from "../crm/cu
 import { CommonFilterParams, createdSql, customFiltersSql, joinSql, ownerSql } from "../crm/list-filters";
 import { matchingIds } from "../crm/bulk-ids";
 import { normaliseEmail } from "../crm/normalise";
+import { LEAD_FILES_PER_LEAD, LEAD_FILE_MAX_BYTES, LEAD_FILE_SELECT, type LeadFileRow, cleanFileName, fileTooLarge, leadFileHeaders, leadFileJson, leadFileKind, listLeadFiles } from "../crm/lead-files";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline } from "../crm/timeline";
 import { canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleFilter } from "../crm/visibility";
@@ -17,7 +18,10 @@ import { type ColumnValues, changeDetail, changedFields, ifWritten, versionedUpd
 import { addMemberStatements, ownerChangeTeamStatements, parseTeam, removeMemberStatements } from "../crm/teams";
 import { dealEventData, emitSafely, leadEventData } from "../events";
 import { announceNewLead } from "../intake/pipeline";
+import { auditStatement, auditStatementAfterChange } from "../audit";
+import { readBodyCapped } from "../lib/body";
 import { AppError } from "../lib/errors";
+import { newId } from "../lib/ids";
 import { queueLeadAssigned, queueLeadTeamOwnerChanged } from "../notify";
 import { nowIso } from "../lib/time";
 import { parseJson } from "../lib/validate";
@@ -60,8 +64,8 @@ const VIEW_SQL = {
   all: "1 = 1",
 } as const;
 
-/** A converted lead's team moved to its deal, and an archived lead is put away: neither team changes. */
-function assertTeamEditable(lead: LeadRow): void {
+/** A converted lead's team moved to its deal, and an archived lead is put away: neither team nor files change. */
+function assertLeadEditable(lead: LeadRow): void {
   if (lead.status === "converted") throw new AppError(409, "locked", "This lead has been converted and can no longer be changed.");
   if (lead.archived_at) throw new AppError(409, "archived", "Restore this lead before changing it.");
 }
@@ -74,6 +78,30 @@ function leadWorkers(row: LeadRow, scope: string | null): string[] {
   const team = parseTeam(row).map((member) => member.id);
   const works = scope !== null && (row.owner_id === scope || team.includes(scope));
   return works ? [row.owner_id, ...team].filter((v): v is string => v !== null) : [];
+}
+
+async function loadLeadFile(db: D1Database, leadId: string, fileId: string): Promise<LeadFileRow> {
+  const row = await db.prepare(`${LEAD_FILE_SELECT} WHERE f.id = ? AND f.lead_id = ?`).bind(fileId, leadId).first<LeadFileRow>();
+  if (!row) throw notFound();
+  return row;
+}
+
+/** The list's paperclip numbers (mock user-asks, frame 1b), for one page of leads. */
+async function leadFileCounts(db: D1Database, leadIds: string[]): Promise<Map<string, number>> {
+  if (leadIds.length === 0) return new Map();
+  const { results } = await db
+    .prepare("SELECT lead_id, COUNT(*) AS n FROM lead_files WHERE lead_id IN (SELECT value FROM json_each(?)) GROUP BY lead_id")
+    .bind(JSON.stringify(leadIds))
+    .all<{ lead_id: string; n: number }>();
+  return new Map(results.map((r) => [r.lead_id, r.n]));
+}
+
+function decodeFileNameHeader(header: string | undefined): string {
+  try {
+    return decodeURIComponent(header ?? "");
+  } catch {
+    throw new AppError(400, "bad_file_name", "This file has no name.");
+  }
 }
 
 async function loadLead(db: D1Database, id: string): Promise<LeadRow> {
@@ -178,7 +206,8 @@ export const leadRoutes = new Hono<AppEnv>()
       firstPageTotal(c.env.DB, !params.cursor, "leads l", where, filterBinds),
     ]);
     const page = pageOf(results, params.limit);
-    return c.json({ leads: page.items.map(leadJson), nextCursor: page.nextCursor, total });
+    const fileCounts = await leadFileCounts(c.env.DB, page.items.map((row) => row.id));
+    return c.json({ leads: page.items.map((row) => ({ ...leadJson(row), fileCount: fileCounts.get(row.id) ?? 0 })), nextCursor: page.nextCursor, total });
   })
 
   // "Select all that match": the same filters as the list, ids only.
@@ -234,13 +263,12 @@ export const leadRoutes = new Hono<AppEnv>()
         customValues: custom ? JSON.parse(custom.json) : {},
       },
       actor.id,
+      // A lead typed in by hand is always a new lead, even when another lead has the same email (mock user-asks,
+      // ask 4): people track one person's separate requests as separate leads. Intake sources still merge repeats.
+      { mergeRecentRepeat: false },
     );
-    if (!result.deduped) await announceNewLead(c.env, result.leadId, ownerId, actor.id);
-    const row = await loadLead(c.env.DB, result.leadId);
-    // Dedupe can land on another rep's lead. Under "own records only" the rep must not get that lead's body
-    // (contact details, message, owner) back; they only learn it was merged, as the intake sources do.
-    if (result.deduped && !(await canSeeRecord(c.env.DB, await ownerScope(c), "leads", row.id))) return c.json({ deduped: true }, 200);
-    return c.json({ lead: leadJson(row), deduped: result.deduped }, result.deduped ? 200 : 201);
+    await announceNewLead(c.env, result.leadId, ownerId, actor.id);
+    return c.json({ lead: leadJson(await loadLead(c.env.DB, result.leadId)) }, 201);
   })
 
   .get("/:id", async (c) => {
@@ -270,6 +298,7 @@ export const leadRoutes = new Hono<AppEnv>()
       // The suggestion feeds conversion, which may only attach a company the rep can open: always the strict scope.
       suggestedCompany: await suggestedCompanyFor(c.env.DB, row.email, scope),
       timeline: await loadTimeline(c.env.DB, "lead", id, related, leadWorkers(row, scope)),
+      files: await listLeadFiles(c.env.DB, id),
     });
   })
 
@@ -292,7 +321,7 @@ export const leadRoutes = new Hono<AppEnv>()
     const id = c.req.param("id");
     const userId = c.req.param("userId");
     const lead = await loadLead(db, id);
-    assertTeamEditable(lead);
+    assertLeadEditable(lead);
     if (lead.owner_id === userId) throw new AppError(400, "already_owner", "They own this lead already.");
     const person = await db.prepare(`SELECT u.id FROM users u WHERE u.id = ? AND u.active = 1 AND ${worksDealsSql("u")}`).bind(userId).first();
     if (!person) throw new AppError(400, "invalid_team_member", "Pick an active Admin, Manager or Sales person.");
@@ -303,11 +332,68 @@ export const leadRoutes = new Hono<AppEnv>()
   .delete("/:id/team/:userId", requireWriter, async (c) => {
     const db = c.env.DB;
     const id = c.req.param("id");
-    assertTeamEditable(await loadLead(db, id));
+    assertLeadEditable(await loadLead(db, id));
     await db.batch(removeMemberStatements(db, "leads", id, c.req.param("userId"), c.get("user").id, await ownerScope(c)));
     // Taking yourself off a lead you can only see through the team leaves nothing to show you.
     if (!(await canSeeRecord(db, await ownerScope(c), "leads", id))) return c.json({ lead: null });
     return c.json({ lead: leadJson(await loadLead(db, id)) });
+  })
+
+  // ---------- files: meeting minutes, proposals, spreadsheets kept with the lead ----------
+
+  // Raw body, one file per request; the name comes URL-encoded in X-File-Name and the type from the bytes.
+  .post("/:id/files", requireWriter, async (c) => {
+    const db = c.env.DB;
+    const id = c.req.param("id");
+    assertLeadEditable(await loadLead(db, id));
+    const name = cleanFileName(decodeFileNameHeader(c.req.header("X-File-Name")));
+    const count = await db.prepare("SELECT COUNT(*) AS n FROM lead_files WHERE lead_id = ?").bind(id).first<{ n: number }>();
+    if ((count?.n ?? 0) >= LEAD_FILES_PER_LEAD) throw new AppError(409, "too_many_files", `A lead can keep up to ${LEAD_FILES_PER_LEAD} files. Remove one first.`);
+    const bytes = await readBodyCapped(c.req.raw, LEAD_FILE_MAX_BYTES).catch((error: unknown) => {
+      throw error instanceof AppError && error.status === 413 ? fileTooLarge() : error;
+    });
+    if (bytes.byteLength === 0) throw new AppError(400, "empty_file", "This file is empty.");
+    const kind = leadFileKind(name, bytes);
+    const fileId = newId();
+    const key = `lead-files/${id}/${fileId}`;
+    const actorId = c.get("user").id;
+    await c.env.FILES.put(key, bytes);
+    try {
+      await db.batch([
+        db
+          .prepare("INSERT INTO lead_files (id, lead_id, name, kind, size, r2_key, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+          .bind(fileId, id, name, kind, bytes.byteLength, key, nowIso(), actorId),
+        auditStatement(db, { actorId, action: "lead.file_added", objectType: "lead", objectId: id, detail: { fileId, name } }),
+      ]);
+    } catch (error) {
+      // No row points at the object, so nothing could ever serve or remove it: take it back out.
+      await c.env.FILES.delete(key).catch(() => undefined);
+      throw error;
+    }
+    const row = await db.prepare(`${LEAD_FILE_SELECT} WHERE f.id = ?`).bind(fileId).first<LeadFileRow>();
+    return c.json({ file: leadFileJson(row!) }, 201);
+  })
+
+  // Opens in the tab for a PDF, image or text file; ?download=1, and every other kind, saves it instead.
+  .get("/:id/files/:fileId", async (c) => {
+    const row = await loadLeadFile(c.env.DB, c.req.param("id"), c.req.param("fileId"));
+    const object = await c.env.FILES.get(row.r2_key);
+    if (!object) throw notFound();
+    return new Response(object.body, { headers: leadFileHeaders(row.kind, row.name, row.size, c.req.query("download") === "1") });
+  })
+
+  // Deleted for good, row and bytes: the remove sheet says it can't be undone.
+  .delete("/:id/files/:fileId", requireWriter, async (c) => {
+    const db = c.env.DB;
+    const id = c.req.param("id");
+    assertLeadEditable(await loadLead(db, id));
+    const row = await loadLeadFile(db, id, c.req.param("fileId"));
+    await db.batch([
+      db.prepare("DELETE FROM lead_files WHERE id = ?").bind(row.id),
+      auditStatementAfterChange(db, { actorId: c.get("user").id, action: "lead.file_removed", objectType: "lead", objectId: id, detail: { fileId: row.id, name: row.name } }),
+    ]);
+    await c.env.FILES.delete(row.r2_key);
+    return c.json({ ok: true });
   })
 
   .route("/", archiveRoutes(ARCHIVE_CONFIG.leads));

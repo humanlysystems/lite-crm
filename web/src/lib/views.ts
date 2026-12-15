@@ -113,7 +113,7 @@ export function createdFrom(token: string, now = new Date()): string {
 /** The list API's query for these filters. Custom fields not in `fields` (deleted since) are left out. */
 export function filterQuery(list: ViewList, filters: Filters, fields: CustomField[]): URLSearchParams {
   const q = new URLSearchParams();
-  if (list === "leads") q.set("view", filters.seg || "open");
+  if (list === "leads") q.set("view", filters.seg || "all");
   if (filters.owner) q.set("owner", filters.owner);
   if (filters.status) q.set("status", filters.status);
   if (filters.source) q.set("site", filters.source === "manual" ? "" : filters.source.replace(/^site:/, ""));

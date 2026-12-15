@@ -47,6 +47,7 @@ export interface DealRow extends OwnerColumns {
   archived_at: string | null;
   next_task_subject?: string | null;
   next_task_due?: string | null;
+  next_task_id?: string | null;
   /** JSON array of the team (deal_team), oldest first: [{ id, name, email, role }]. */
   team_json: string;
   owner_role: string | null;
@@ -75,7 +76,9 @@ export const DEAL_SELECT = `SELECT ${DEAL_COLUMNS} ${DEAL_FROM}`;
 export const NEXT_TASK_COLUMNS = `(SELECT a.subject FROM activities a WHERE a.deal_id = d.id AND a.type = 'task' AND a.done_at IS NULL AND a.archived_at IS NULL
     ORDER BY a.due_at IS NULL, a.due_at, a.created_at LIMIT 1) AS next_task_subject,
   (SELECT a.due_at FROM activities a WHERE a.deal_id = d.id AND a.type = 'task' AND a.done_at IS NULL AND a.archived_at IS NULL
-    ORDER BY a.due_at IS NULL, a.due_at, a.created_at LIMIT 1) AS next_task_due`;
+    ORDER BY a.due_at IS NULL, a.due_at, a.created_at LIMIT 1) AS next_task_due,
+  (SELECT a.id FROM activities a WHERE a.deal_id = d.id AND a.type = 'task' AND a.done_at IS NULL AND a.archived_at IS NULL
+    ORDER BY a.due_at IS NULL, a.due_at, a.created_at LIMIT 1) AS next_task_id`;
 
 /** The board card shows the deal's next open task, so the board query carries it along. */
 export const BOARD_SELECT = `SELECT ${DEAL_COLUMNS},
@@ -143,7 +146,7 @@ export function dealJson(row: DealRow, related: string | null = null) {
     archivedAt: row.archived_at,
     // Only the board query selects the next task; elsewhere the key is left out rather than sent as null.
     ...(row.next_task_subject !== undefined
-      ? { nextTask: row.next_task_subject ? { subject: row.next_task_subject, dueAt: row.next_task_due ?? null } : null }
+      ? { nextTask: row.next_task_subject ? { id: row.next_task_id ?? "", subject: row.next_task_subject, dueAt: row.next_task_due ?? null } : null }
       : {}),
   };
 }
