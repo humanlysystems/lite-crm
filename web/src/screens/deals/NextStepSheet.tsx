@@ -66,7 +66,9 @@ export function NextStepSheet({ deal, onClose, onSaved }: { deal: Deal; onClose:
         await api("PATCH", `/api/activities/${task.id}`, { dueAt, ...(subject !== task.subject ? { subject } : {}) });
       } else {
         await api("POST", "/api/activities", { type: "task", subject, dueAt, dealId: deal.id });
-        await clearTypedStep();
+        // The task is saved, so the sheet closes even if clearing the typed line fails (say, someone edited the deal
+        // meanwhile): a retry here would add the task twice, and a leftover line only repeats the step on the deal page.
+        await clearTypedStep().catch(() => undefined);
       }
     });
   }

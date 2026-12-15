@@ -382,17 +382,18 @@ export const leadRoutes = new Hono<AppEnv>()
     return new Response(object.body, { headers: leadFileHeaders(row.kind, row.name, row.size, c.req.query("download") === "1") });
   })
 
-  // Deleted for good, row and bytes: the remove sheet says it can't be undone.
+  // Deleted for good, row and bytes: the remove sheet says it can't be undone. The bytes go first, so a failure
+  // leaves the row in place and a retry still finds the file; a row whose object is gone only answers 404.
   .delete("/:id/files/:fileId", requireWriter, async (c) => {
     const db = c.env.DB;
     const id = c.req.param("id");
     assertLeadEditable(await loadLead(db, id));
     const row = await loadLeadFile(db, id, c.req.param("fileId"));
+    await c.env.FILES.delete(row.r2_key);
     await db.batch([
       db.prepare("DELETE FROM lead_files WHERE id = ?").bind(row.id),
       auditStatementAfterChange(db, { actorId: c.get("user").id, action: "lead.file_removed", objectType: "lead", objectId: id, detail: { fileId: row.id, name: row.name } }),
     ]);
-    await c.env.FILES.delete(row.r2_key);
     return c.json({ ok: true });
   })
 

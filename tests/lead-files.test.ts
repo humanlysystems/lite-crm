@@ -167,4 +167,19 @@ describe("lead files", () => {
     expect(await env.DB.prepare("SELECT 1 FROM lead_files WHERE id = ?").bind(file.id).first()).toBeNull();
     expect(await env.FILES.get(key)).toBeNull();
   });
+
+  it("erasing also deletes a stored file whose row is missing, and the download lists each lead's files", async () => {
+    const { env, cookie } = await sessionAs("admin");
+    const email = `erase-${crypto.randomUUID().slice(0, 8)}@riverbendauto.example`;
+    const lead = await newLead(env, cookie, { email });
+    await upload(env, cookie, lead.id, "minutes.pdf", PDF);
+    const stray = `lead-files/${lead.id}/left-by-a-failed-upload`;
+    await env.FILES.put(stray, PDF);
+
+    const download = await json<{ leads: { id: string; files: { name: string; size: number }[] }[] }>(env, cookie, "POST", "/api/privacy/download", { email });
+    expect(download.body.leads.find((l) => l.id === lead.id)?.files).toMatchObject([{ name: "minutes.pdf", size: PDF.byteLength }]);
+
+    expect((await json(env, cookie, "POST", "/api/privacy/erase", { email, confirm: email })).status).toBe(200);
+    expect((await env.FILES.list({ prefix: `lead-files/${lead.id}/` })).objects).toEqual([]);
+  });
 });

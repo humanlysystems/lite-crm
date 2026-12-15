@@ -95,9 +95,22 @@ async function intakeEmailKeys(db: D1Database, email: string): Promise<string[]>
 }
 
 /** R2 keys of the files kept on the subject's leads (meeting minutes and the like). */
-async function leadFileKeys(db: D1Database, email: string): Promise<string[]> {
-  const { results } = await db.prepare(`SELECT r2_key FROM lead_files WHERE lead_id IN (${LEAD_IDS})`).bind(email).all<{ r2_key: string }>();
-  return results.map((r) => r.r2_key);
+/**
+ * Every stored file under the person's leads, found by key prefix rather than from lead_files: an object whose row was
+ * never written (a failed upload) or already removed (a failed delete) is still the person's and still erased.
+ */
+async function leadFileKeys(db: D1Database, files: R2Bucket, email: string): Promise<string[]> {
+  const { results } = await db.prepare(LEAD_IDS).bind(email).all<{ id: string }>();
+  const keys: string[] = [];
+  for (const { id } of results) {
+    let cursor: string | undefined;
+    do {
+      const page = await files.list({ prefix: `lead-files/${id}/`, cursor });
+      keys.push(...page.objects.map((o) => o.key));
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+  }
+  return keys;
 }
 
 const parsed = (json: string | null | undefined) => {
@@ -112,7 +125,7 @@ const parsed = (json: string | null | undefined) => {
 export async function exportSubject(db: D1Database, files: R2Bucket, email: string): Promise<Record<string, unknown>> {
   const [leadFields, contactFields] = await Promise.all([loadCustomFields(db, "leads"), loadCustomFields(db, "contacts")]);
   const all = async (sql: string, count: number) => (await db.prepare(sql).bind(...binds(email, count)).all<Record<string, string | null>>()).results;
-  const [leads, contacts, activities, deals, invoices, documents, keys] = await Promise.all([
+  const [leads, contacts, activities, deals, invoices, documents, keys, leadFiles] = await Promise.all([
     all("SELECT * FROM leads WHERE email = ?", 1),
     all("SELECT * FROM contacts WHERE email = ?", 1),
     all(`SELECT id, type, subject, body, due_at, done_at, lead_id, contact_id, deal_id, created_at FROM activities WHERE ${ACTIVITY_WHERE} ORDER BY created_at`, 2),
@@ -120,6 +133,7 @@ export async function exportSubject(db: D1Database, files: R2Bucket, email: stri
     all(`SELECT id, kind, number, status, currency, issue_date, due_date, bill_to, snapshot, total_minor, sent_at FROM invoices WHERE ${INVOICE_WHERE}`, 2),
     all(`SELECT id, title, type_label, status, body_markdown, sent_at, completed_at FROM documents WHERE ${DOCUMENT_WHERE}`, 3),
     intakeEmailKeys(db, email),
+    all(`SELECT lead_id, id, name, kind, size, created_at FROM lead_files WHERE lead_id IN (${LEAD_IDS}) ORDER BY created_at`, 1),
   ]);
   const intakeEmails = await Promise.all(
     keys.map(async (key) => ({ key, text: (await (await files.get(key))?.text()) ?? "(The original message is no longer stored.)" })),
@@ -127,7 +141,14 @@ export async function exportSubject(db: D1Database, files: R2Bucket, email: stri
   return {
     email,
     exportedAt: new Date().toISOString(),
-    leads: leads.map(({ custom_values, extra, raw, ...lead }) => ({ ...lead, extra: parsed(extra), raw: parsed(raw), customFields: valuesByName(leadFields, custom_values ?? "{}") })),
+    // Files are listed by name and size; each one downloads from the lead in the app.
+    leads: leads.map(({ custom_values, extra, raw, ...lead }) => ({
+      ...lead,
+      extra: parsed(extra),
+      raw: parsed(raw),
+      customFields: valuesByName(leadFields, custom_values ?? "{}"),
+      files: leadFiles.filter((f) => f.lead_id === lead.id).map(({ lead_id: _leadId, ...file }) => file),
+    })),
     contacts: contacts.map(({ custom_values, source_json, ...contact }) => ({ ...contact, source: parsed(source_json), customFields: valuesByName(contactFields, custom_values ?? "{}") })),
     activities,
     deals,
@@ -146,7 +167,7 @@ export async function exportSubject(db: D1Database, files: R2Bucket, email: stri
 export async function eraseSubject(db: D1Database, files: R2Bucket, secret: string, email: string, actorId: string): Promise<ErasedCounts> {
   const summary = await summariseSubject(db, email);
   const mailKeys = await intakeEmailKeys(db, email);
-  const fileKeys = await leadFileKeys(db, email);
+  const fileKeys = await leadFileKeys(db, files, email);
   const erased: ErasedCounts = {
     leads: summary.leads.length,
     contacts: summary.contacts.length,
