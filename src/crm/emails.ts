@@ -2,6 +2,7 @@ import { PLACEHOLDER, remainingPlaceholders } from "../documents/merge";
 import { AppError } from "../lib/errors";
 import { COMPANY_NAME_KEY, getSetting } from "../settings-repo";
 import { notFound } from "./common";
+import { visibleFilter } from "./visibility";
 
 // Sending one email from a lead, contact, company or deal (mock email-templates, frames 1 to 4), and the fields a
 // template fills. The fields use the documents' {{…}} syntax, so one rule holds everywhere: anything still in braces
@@ -31,10 +32,13 @@ const CONTACT_COLUMNS = `c.id, trim(c.first_name || ' ' || c.last_name) AS name,
 /**
  * The people an email from this record can go to, each with an address: the lead itself, the contact itself, a
  * deal's contacts or a company's people. Archived contacts are left out. The record's own visibility is checked by
- * the caller; a deal's or company's people are reachable through it, as its page lists them.
+ * the caller.
  */
-export async function emailRecipients(db: D1Database, kind: EmailRecordKind, id: string): Promise<EmailRecipient[]> {
-  const live = "c.archived_at IS NULL AND c.email IS NOT NULL AND c.email <> ''";
+export async function emailRecipients(db: D1Database, kind: EmailRecordKind, id: string, related: string | null): Promise<EmailRecipient[]> {
+  // A deal's or company's people are limited the way its page lists them (relatedScope), so no one outside that list
+  // can be named, filled in or emailed from here.
+  const listed = visibleFilter(related, "contacts", "c");
+  const live = `c.archived_at IS NULL AND c.email IS NOT NULL AND c.email <> ''${listed.sql}`;
   const statement =
     kind === "lead"
       ? db.prepare("SELECT id, name, email, '' AS firstName, company_name AS company FROM leads WHERE id = ? AND email IS NOT NULL AND email <> ''")
@@ -43,14 +47,15 @@ export async function emailRecipients(db: D1Database, kind: EmailRecordKind, id:
         : kind === "deal"
           ? db.prepare(`SELECT ${CONTACT_COLUMNS} JOIN deal_contacts dc ON dc.contact_id = c.id WHERE dc.deal_id = ? AND ${live} ORDER BY dc.created_at`)
           : db.prepare(`SELECT ${CONTACT_COLUMNS} WHERE c.company_id = ? AND ${live} ORDER BY c.first_name, c.last_name`);
-  const { results } = await statement.bind(id).all<EmailRecipient>();
+  const extra = kind === "lead" ? [] : listed.binds;
+  const { results } = await statement.bind(id, ...extra).all<EmailRecipient>();
   // A lead has one name field; its first word stands in for a first name.
   return results.map((r) => ({ ...r, firstName: r.firstName || r.name.split(/\s+/)[0] || "" }));
 }
 
 /** The one recipient picked in the To row; anyone not on the record's list answers 400. */
-export async function pickRecipient(db: D1Database, kind: EmailRecordKind, id: string, to: string): Promise<EmailRecipient> {
-  const recipient = (await emailRecipients(db, kind, id)).find((r) => r.id === to);
+export async function pickRecipient(db: D1Database, kind: EmailRecordKind, id: string, to: string, related: string | null): Promise<EmailRecipient> {
+  const recipient = (await emailRecipients(db, kind, id, related)).find((r) => r.id === to);
   if (!recipient) throw new AppError(400, "no_recipient", "Pick someone with an email address on this record.");
   return recipient;
 }
@@ -82,12 +87,8 @@ export function assertNothingLeftToFill(subject: string, body: string): void {
   if (left.length > 0) throw new AppError(400, "unfilled_fields", `Fill in ${left.map((name) => `{{${name}}}`).join(", ")} before sending.`);
 }
 
-/** How many emails this person sent from the CRM in the last 24 hours. */
-export async function sentToday(db: D1Database, userId: string): Promise<number> {
-  const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-  const row = await db.prepare("SELECT count(*) AS n FROM activities WHERE created_by = ? AND sent_to IS NOT NULL AND created_at > ?").bind(userId, since).first<{ n: number }>();
-  return row?.n ?? 0;
-}
+/** Start of the window the daily limit counts. */
+export const sendWindowStart = () => new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
 export interface EmailTemplateRow {
   id: string;

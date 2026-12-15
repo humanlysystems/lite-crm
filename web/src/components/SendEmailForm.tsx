@@ -52,18 +52,33 @@ export function SendEmailForm({ kind, id, tabs, onSaved, onLogInstead }: { kind:
     };
   }, [kind, id]);
 
-  /** Fills the picked template for the person in To; "No template" leaves what is typed. */
-  async function pickTemplate(next: string) {
-    setTemplateId(next);
-    if (!next || !to) return;
+  // Only the latest fill lands: picking templates or people quickly can't leave an older answer in the form.
+  const latestFill = useRef(0);
+
+  /** Fills the template for this person; "No template" leaves what is typed. */
+  async function fill(nextTemplate: string, person: string) {
+    const request = ++latestFill.current;
+    if (!nextTemplate || !person) return;
     try {
-      const filled = await api<{ subject: string; body: string }>("POST", "/api/emails/fill", { kind, id, to, templateId: next });
+      const filled = await api<{ subject: string; body: string }>("POST", "/api/emails/fill", { kind, id, to: person, templateId: nextTemplate });
+      if (request !== latestFill.current) return;
       setSubject(filled.subject);
       setBody(filled.body);
       setError("");
     } catch (e) {
-      setError(errorMessage(e));
+      if (request === latestFill.current) setError(errorMessage(e));
     }
+  }
+
+  function pickTemplate(next: string) {
+    setTemplateId(next);
+    void fill(next, to);
+  }
+
+  // A template filled for one person names them, so picking someone else fills it again for that person.
+  function pickRecipient(next: string) {
+    setTo(next);
+    void fill(templateId, next);
   }
 
   const left = leftToFill(`${subject}\n${body}`);
@@ -97,7 +112,7 @@ export function SendEmailForm({ kind, id, tabs, onSaved, onLogInstead }: { kind:
         {setup && recipients.length === 0 ? (
           <span className="faint">{NOBODY[kind]}</span>
         ) : recipients.length > 1 ? (
-          <select aria-label="To" value={to} onChange={(e) => setTo(e.target.value)}>
+          <select aria-label="To" value={to} onChange={(e) => pickRecipient(e.target.value)}>
             {recipients.map((r) => (
               <option key={r.id} value={r.id}>
                 {r.name ? `${r.name} <${r.email}>` : r.email}
@@ -110,7 +125,7 @@ export function SendEmailForm({ kind, id, tabs, onSaved, onLogInstead }: { kind:
       </div>
       <label className="mail-row">
         <span>Template</span>
-        <select aria-label="Template" value={templateId} disabled={!to} onChange={(e) => void pickTemplate(e.target.value)}>
+        <select aria-label="Template" value={templateId} disabled={!to} onChange={(e) => pickTemplate(e.target.value)}>
           <option value="">No template</option>
           {setup?.templates.map((t) => (
             <option key={t.id} value={t.id}>

@@ -150,4 +150,40 @@ describe("sending email from a record", () => {
       await env.DB.prepare("DELETE FROM settings WHERE key = 'own_records_only'").run();
     }
   });
+
+  it("lists only the company's people the sender may see", async () => {
+    const { env, cookie, sent } = await sessionAs("sales");
+    const admin = await seedUser(env, { role: "admin" });
+    const adminCookie = await signIn(env, sent, admin.email);
+    const rep = await seedUser(env, { role: "sales" });
+    const repCookie = await signIn(env, sent, rep.email);
+    const company = await json<{ company: { id: string } }>(env, repCookie, "POST", "/api/companies", { name: "Harborview Logistics" });
+    const companyId = company.body.company.id;
+    const mine = await json<{ contact: { id: string } }>(env, repCookie, "POST", "/api/contacts", { firstName: "Ada", email: "ada.cole@harborview.example", companyId });
+    // Another rep's contact at the same company, added before records were limited to their owners.
+    const theirs = await json<{ contact: { id: string } }>(env, cookie, "POST", "/api/contacts", { firstName: "Owen", email: "owen.price@harborview.example", companyId });
+    expect(theirs.status).toBe(201);
+    expect((await json(env, adminCookie, "PUT", "/api/settings/general", { ownRecordsOnly: true, relatedRecordsOfOthers: "hidden" })).status).toBe(200);
+    try {
+
+      const listed = await json<{ recipients: { id: string }[] }>(env, repCookie, "GET", `/api/emails/recipients?kind=company&id=${companyId}`);
+      expect(listed.body.recipients.map((r) => r.id)).toEqual([mine.body.contact.id]);
+      const res = await send(env, repCookie, { kind: "company", id: companyId, to: theirs.body.contact.id, subject: "Hi", body: "Hi" });
+      expect(res.body.error.code).toBe("no_recipient");
+    } finally {
+      await env.DB.prepare("DELETE FROM settings WHERE key IN ('own_records_only', 'related_records_of_others')").run();
+    }
+  });
+
+  it("erases a sent email by the address it went to, after that address changed", async () => {
+    const { env, cookie } = await sessionAs("admin");
+    const lead = await newLead(env, cookie);
+    const oldEmail = (await env.DB.prepare("SELECT email FROM leads WHERE id = ?").bind(lead.id).first<{ email: string }>())!.email;
+    expect((await send(env, cookie, { kind: "lead", id: lead.id, to: lead.id, subject: "Hi", body: "Hi Nora" })).status).toBe(201);
+    expect((await json(env, cookie, "PATCH", `/api/leads/${lead.id}`, { version: lead.version, email: "nora.new@riverbendauto.example" })).status).toBe(200);
+
+    expect((await json(env, cookie, "POST", "/api/privacy/erase", { email: oldEmail, confirm: oldEmail })).status).toBe(200);
+    const left = await env.DB.prepare("SELECT count(*) AS n FROM activities WHERE sent_to = ?").bind(oldEmail).first<{ n: number }>();
+    expect(left?.n).toBe(0);
+  });
 });

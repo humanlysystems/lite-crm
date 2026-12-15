@@ -12,9 +12,9 @@ import {
   fillEmailFields,
   loadEmailTemplate,
   pickRecipient,
-  sentToday,
+  sendWindowStart,
 } from "../crm/emails";
-import { assertVisible } from "../crm/visibility";
+import { assertVisible, relatedScope } from "../crm/visibility";
 import { sendMail } from "../email/send-mail";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
@@ -76,7 +76,7 @@ export const emailRoutes = new Hono<AppEnv>()
     if (!query.success) throw new AppError(400, "invalid_input", "Some fields are missing or not valid.");
     const { kind, id } = query.data;
     await assertCanSendFrom(c, kind, id);
-    const recipients = await emailRecipients(c.env.DB, kind, id);
+    const recipients = await emailRecipients(c.env.DB, kind, id, await relatedScope(c));
     const sender = c.get("user");
     // The composer's foot says who it is from and where replies go (mock frame 1), as the send below sets them.
     return c.json({ recipients: recipients.map(({ id: recipientId, name, email }) => ({ id: recipientId, name, email })), from: await senderName(c, sender), replyTo: sender.email });
@@ -86,7 +86,7 @@ export const emailRoutes = new Hono<AppEnv>()
   .post("/fill", async (c) => {
     const body = await parseJson(c, FillBody);
     await assertCanSendFrom(c, body.kind, body.id);
-    const recipient = await pickRecipient(c.env.DB, body.kind, body.id, body.to);
+    const recipient = await pickRecipient(c.env.DB, body.kind, body.id, body.to, await relatedScope(c));
     const template = await loadEmailTemplate(c.env.DB, body.templateId);
     const values = await emailValues(c.env.DB, body.kind, body.id, recipient, c.get("user"));
     return c.json({ subject: fillEmailFields(template.subject, values), body: fillEmailFields(template.body, values) });
@@ -97,31 +97,37 @@ export const emailRoutes = new Hono<AppEnv>()
     const db = c.env.DB;
     const sender = c.get("user");
     await assertCanSendFrom(c, body.kind, body.id);
-    const recipient = await pickRecipient(db, body.kind, body.id, body.to);
+    const recipient = await pickRecipient(db, body.kind, body.id, body.to, await relatedScope(c));
     assertNothingLeftToFill(body.subject, body.body);
-    if ((await sentToday(db, sender.id)) >= EMAILS_PER_DAY) {
-      throw new AppError(429, "daily_limit", `You've sent ${EMAILS_PER_DAY} emails in the last 24 hours, the most one person can send. Try again later.`);
-    }
-    // Sent before it is written down: a failed send leaves nothing claiming it went out. Replies go to the sender's
-    // own mailbox, not to the CRM's sending address.
-    await sendMail(c.env, {
-      from: { email: c.env.MAIL_FROM, name: await senderName(c, sender) },
-      replyTo: sender.email,
-      to: recipient.email,
-      subject: body.subject,
-      text: body.body,
-    });
     const id = newId();
     const now = nowIso();
     const links = activityLinks(body.kind, body.id, recipient.id);
-    await db.batch([
-      db
-        .prepare(
-          `INSERT INTO activities (id, type, subject, body, lead_id, contact_id, company_id, deal_id, sent_to, sent_to_name, created_at, updated_at, created_by, updated_by)
-           VALUES (?, 'email', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(id, body.subject, body.body, links.lead_id, links.contact_id, links.company_id, links.deal_id, recipient.email, recipient.name, now, now, sender.id, sender.id),
-      auditStatement(db, { actorId: sender.id, action: "activity.created", objectType: body.kind, objectId: body.id, detail: { activityId: id, type: "email", sent: true } }),
-    ]);
+    // The email is written down before it is sent, in one statement that also checks the daily limit, so requests in
+    // parallel can't pass the limit together and a sent email always has its timeline line. A failed send removes it.
+    const reserved = await db
+      .prepare(
+        `INSERT INTO activities (id, type, subject, body, lead_id, contact_id, company_id, deal_id, sent_to, sent_to_name, created_at, updated_at, created_by, updated_by)
+         SELECT ?, 'email', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE (SELECT count(*) FROM activities WHERE created_by = ? AND sent_to IS NOT NULL AND created_at > ?) < ?`,
+      )
+      .bind(id, body.subject, body.body, links.lead_id, links.contact_id, links.company_id, links.deal_id, recipient.email, recipient.name, now, now, sender.id, sender.id, sender.id, sendWindowStart(), EMAILS_PER_DAY)
+      .run();
+    if (!reserved.meta.changes) {
+      throw new AppError(429, "daily_limit", `You've sent ${EMAILS_PER_DAY} emails in the last 24 hours, the most one person can send. Try again later.`);
+    }
+    try {
+      // Replies go to the sender's own mailbox, not to the CRM's sending address.
+      await sendMail(c.env, {
+        from: { email: c.env.MAIL_FROM, name: await senderName(c, sender) },
+        replyTo: sender.email,
+        to: recipient.email,
+        subject: body.subject,
+        text: body.body,
+      });
+    } catch (error) {
+      await db.prepare("DELETE FROM activities WHERE id = ?").bind(id).run();
+      throw error;
+    }
+    await auditStatement(db, { actorId: sender.id, action: "activity.created", objectType: body.kind, objectId: body.id, detail: { activityId: id, type: "email", sent: true } }).run();
     return c.json({ activity: { id, subject: body.subject, sentTo: recipient.email, createdAt: now } }, 201);
   });

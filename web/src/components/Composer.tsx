@@ -65,13 +65,23 @@ export function Composer({ kind, id, onSaved }: { kind: RecordKind; id: string; 
   const tabs = (
     <div className="tabs" role="group" aria-label="Kind">
       {TABS.map((t) => (
-        <button key={t.type} type="button" aria-pressed={t.type === type} onClick={() => setType(t.type)}>
+        <button
+          key={t.type}
+          type="button"
+          aria-pressed={t.type === type}
+          onClick={() => {
+            setType(t.type);
+            // The Email tab always opens on writing and sending; logging stays one click away.
+            setLogEmail(false);
+          }}
+        >
           {t.label}
         </button>
       ))}
     </div>
   );
-  if (type === "email" && !logEmail) return <SendEmailForm kind={kind} id={id} tabs={tabs} onSaved={onSaved} onLogInstead={() => setLogEmail(true)} />;
+  // Keyed by record: text written for one record never carries over to the next one opened.
+  if (type === "email" && !logEmail) return <SendEmailForm key={`${kind}:${id}`} kind={kind} id={id} tabs={tabs} onSaved={onSaved} onLogInstead={() => setLogEmail(true)} />;
 
   return (
     <form className="composer" onSubmit={save} aria-label="Add to timeline">
