@@ -7,7 +7,7 @@ import { nowIso } from "../lib/time";
 import { openSecret, sealSecret } from "../lib/secret-box";
 import { getSetting } from "../settings-repo";
 import type { Role } from "../types";
-import { type ListedMessage, type MailReader, MailboxAccessEnded, type Provider, mailReader, refreshAccess } from "./providers";
+import { type ListedMessage, type MailReader, MailboxAccessEnded, MessageGone, type Provider, mailReader, refreshAccess } from "./providers";
 import type { MailPerson } from "./text";
 
 // One sync run for one mailbox: read the emails since the last run, keep those with a lead's or contact's address,
@@ -135,8 +135,10 @@ interface RunContext {
   owner: Owner;
   reader: MailReader;
   scope: string | null;
-  /** Teammates' addresses, the team's list and the person's own list: mail with any of these alone is never logged. */
-  skip: (address: string) => boolean;
+  /** Teammates and the workspace's own domain: never matched to a record, but an email with them is still logged. */
+  isColleague: (address: string) => boolean;
+  /** The team's and the person's "Don't log mail with" lists: an email with any of these anywhere is not logged. */
+  isBlocked: (address: string) => boolean;
 }
 
 const LINK_COLUMN: Record<Target["table"], string> = { leads: "lead_id", contacts: "contact_id", deals: "deal_id" };
@@ -146,7 +148,8 @@ async function logMessage(run: RunContext, message: ListedMessage): Promise<numb
   const { env, mailbox, owner } = run;
   const db = env.DB;
   const everyone = [message.from, ...message.to, ...message.cc].filter((p): p is MailPerson => p !== null);
-  const others = [...new Map(everyone.filter((p) => p.address !== mailbox.address && !run.skip(p.address)).map((p) => [p.address, p])).values()];
+  if (everyone.some((p) => run.isBlocked(p.address))) return 0;
+  const others = [...new Map(everyone.filter((p) => p.address !== mailbox.address && !run.isColleague(p.address)).map((p) => [p.address, p])).values()];
   if (others.length === 0) return 0;
   const targets = await matchRecords(db, others, run.scope);
   if (targets.length === 0) return 0;
@@ -155,19 +158,22 @@ async function logMessage(run: RunContext, message: ListedMessage): Promise<numb
   const key = await sha256Hex(message.messageId.trim().toLowerCase());
   const claim = await db.prepare("INSERT INTO synced_emails (message_key, mailbox_id, created_at) VALUES (?, ?, ?) ON CONFLICT (message_key) DO NOTHING").bind(key, mailbox.id, nowIso()).run();
   if (!claim.meta.changes) return 0;
+  // Until the rows are in, the claim is let go on any failure, so a later run can log the email.
+  const release = () => db.prepare("DELETE FROM synced_emails WHERE message_key = ?").bind(key).run();
   let content;
   try {
     content = await run.reader.content(message);
   } catch (error) {
-    await db.prepare("DELETE FROM synced_emails WHERE message_key = ?").bind(key).run();
+    await release();
+    // Deleted or moved since it was listed: skipped, so one such email can't hold the mailbox back.
+    if (error instanceof MessageGone) return 0;
     throw error;
   }
 
   const outgoing = message.from?.address === mailbox.address;
   const now = nowIso();
   const sender = message.from ? message.from.name || message.from.address : "";
-  await db.batch(
-    targets.map((t) =>
+  const inserts = targets.map((t) =>
       db
         .prepare(
           `INSERT INTO activities (id, type, subject, body, done_at, owner_id, ${LINK_COLUMN[t.table]}, sent_to, sent_to_name, created_at, updated_at, created_by, updated_by,
@@ -194,8 +200,13 @@ async function logMessage(run: RunContext, message: ListedMessage): Promise<numb
           outgoing ? t.person.name || t.person.address : sender,
           content.attachments.length ? JSON.stringify(content.attachments) : null,
         ),
-    ),
   );
+  try {
+    await db.batch(inserts);
+  } catch (error) {
+    await release();
+    throw error;
+  }
   return 1;
 }
 
@@ -235,6 +246,21 @@ async function openRefreshToken(env: Env, mailbox: MailboxRow): Promise<string> 
   }
 }
 
+/**
+ * Microsoft gives a new refresh token on every use. A run that overlapped another may hold the one that run already
+ * used up, so before calling the access ended it tries once more with the token stored now.
+ */
+async function refreshLatest(env: Env, mailbox: MailboxRow) {
+  try {
+    return await refreshAccess(env, mailbox.provider, await openRefreshToken(env, mailbox));
+  } catch (error) {
+    if (!(error instanceof MailboxAccessEnded)) throw error;
+    const stored = await env.DB.prepare("SELECT refresh_token FROM mailboxes WHERE id = ?").bind(mailbox.id).first<{ refresh_token: string }>();
+    if (!stored || stored.refresh_token === mailbox.refresh_token) throw error;
+    return refreshAccess(env, mailbox.provider, await openRefreshToken(env, { ...mailbox, refresh_token: stored.refresh_token }));
+  }
+}
+
 export async function syncMailbox(env: Env, mailboxId: string, now = new Date()): Promise<number> {
   const db = env.DB;
   const mailbox = await db.prepare("SELECT * FROM mailboxes WHERE id = ?").bind(mailboxId).first<MailboxRow>();
@@ -245,15 +271,24 @@ export async function syncMailbox(env: Env, mailboxId: string, now = new Date())
   let logged = 0;
   let readUntil = mailbox.synced_until;
   try {
-    const tokens = await refreshAccess(env, mailbox.provider, await openRefreshToken(env, mailbox));
+    const tokens = await refreshLatest(env, mailbox);
     if (tokens.refreshToken) {
       await db.prepare("UPDATE mailboxes SET refresh_token = ? WHERE id = ?").bind(await sealSecret(env.AUTH_SECRET, TOKEN_PURPOSE, tokens.refreshToken), mailbox.id).run();
     }
     const reader = mailReader(mailbox.provider, tokens.accessToken);
     const { results } = await db.prepare("SELECT lower(email) AS email FROM users").all<{ email: string }>();
     const teammates = new Set(results.map((r) => r.email));
-    const lists = [workspaceDomain(env), ...(await teamExclusions(db)), ...parseList(mailbox.excluded)].filter(Boolean);
-    const run: RunContext = { env, mailbox, owner, reader, scope: await ownerScope(db, owner), skip: (address) => teammates.has(address) || isExcluded(address, lists) };
+    const colleagues = [workspaceDomain(env)].filter(Boolean);
+    const blocked = [...(await teamExclusions(db)), ...parseList(mailbox.excluded)];
+    const run: RunContext = {
+      env,
+      mailbox,
+      owner,
+      reader,
+      scope: await ownerScope(db, owner),
+      isColleague: (address) => teammates.has(address) || isExcluded(address, colleagues),
+      isBlocked: (address) => isExcluded(address, blocked),
+    };
     const read = await reader.list(mailbox.synced_until, now);
     for (const message of read.messages) logged += await logMessage(run, message);
     readUntil = read.readUntil;

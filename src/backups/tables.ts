@@ -3,17 +3,19 @@
  * migration adds is backed up and restored without touching this file.
  */
 
-/** Rows that mean nothing at another moment: sign-in sessions and links, passkey and mailbox sign-in challenges, retry keys. */
-const LEFT_OUT = new Set(["sessions", "login_tokens", "webauthn_challenges", "oauth_states", "idempotency_keys", "api_idempotency", "backups", "backup_restores", "restore_carry", "restore_applied"]);
+/**
+ * Rows that mean nothing at another moment: sign-in sessions and links, passkey and mailbox sign-in challenges, retry
+ * keys; and connected mailboxes, whose sealed access stays out of backup files and which a restore never reconnects.
+ */
+const LEFT_OUT = new Set(["sessions", "login_tokens", "webauthn_challenges", "oauth_states", "mailboxes", "idempotency_keys", "api_idempotency", "backups", "backup_restores", "restore_carry", "restore_applied"]);
 
 /**
  * In the backup, but a restore leaves them as they are now (mock backups, frame 2): people and their sign-in
  * methods, so nobody is locked out and nobody removed comes back; API keys, which act as a person; outgoing and
  * incoming webhooks, whose secrets an Admin may have changed since (a restore must never bring back an old one);
- * connected mailboxes, whose access a person may have ended since (a restore must never reconnect one); and the audit
- * log, which records what happened, including the restore itself, and is never rewound.
+ * and the audit log, which records what happened, including the restore itself, and is never rewound.
  */
-export const KEPT_AS_NOW = new Set(["users", "passkeys", "api_keys", "webhooks", "inbound_hooks", "mailboxes", "audit_log"]);
+export const KEPT_AS_NOW = new Set(["users", "passkeys", "api_keys", "webhooks", "inbound_hooks", "audit_log"]);
 
 export const KEEP_DAYS_KEY = "backup_keep_days";
 

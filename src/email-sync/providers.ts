@@ -102,10 +102,14 @@ export async function revokeAccess(provider: Provider, refreshToken: string): Pr
   await fetch("https://oauth2.googleapis.com/revoke", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token: refreshToken }) }).catch(() => undefined);
 }
 
+/** The email is no longer in the mailbox (deleted, or moved and given a new id) since it was listed. */
+export class MessageGone extends Error {}
+
 /** GET with the access token. A 401 means the access was taken back between the refresh and this call. */
 async function getJson<T>(provider: Provider, accessToken: string, url: string, headers: Record<string, string> = {}): Promise<T> {
   const response = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}`, ...headers } });
   if (response.status === 401) throw new MailboxAccessEnded(provider);
+  if (response.status === 404) throw new MessageGone(`${provider} answered 404`);
   if (!response.ok) throw new Error(`${provider} answered ${response.status}`);
   return (await response.json()) as T;
 }
@@ -151,6 +155,17 @@ const OVERLAP_MS = 5 * 60 * 1000;
 /** Gmail is read in spans of at most a week, so one listing stays small even for a busy mailbox. */
 const GMAIL_SPAN_MS = 7 * 24 * 60 * 60 * 1000;
 const GMAIL_LIST_PAGES = 10;
+/** A span too busy to list in GMAIL_LIST_PAGES pages is read again in quarters, down to this. */
+const GMAIL_MIN_SPAN_MS = 60 * 60 * 1000;
+/** Gmail allows a mailbox 250 quota units a second and each header read costs 5, so they go 10 at a time. */
+const GMAIL_PARALLEL_READS = 10;
+
+/** Runs `work` over `items` with at most `limit` running at once, keeping the order. */
+async function mapLimited<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (let i = 0; i < items.length; i += limit) results.push(...(await Promise.all(items.slice(i, i + limit).map(work))));
+  return results;
+}
 
 const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
 const GRAPH = "https://graph.microsoft.com/v1.0";
@@ -186,27 +201,38 @@ function walkGmailParts(part: GmailPart, found: { plain: string | null; html: st
 
 const headerValue = (headers: { name: string; value: string }[] | undefined, name: string): string => headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? "";
 
+/** The ids of the emails in [start, end), newest first; `cutOff` when there were more than GMAIL_LIST_PAGES pages. */
+async function listGmailIds(get: <T>(url: string) => Promise<T>, start: number, end: number): Promise<{ ids: string[]; cutOff: boolean }> {
+  const query = `after:${Math.floor(start / 1000)} before:${Math.ceil(end / 1000)} -in:drafts -in:chats`;
+  const ids: string[] = [];
+  let pageToken = "";
+  for (let page = 0; page < GMAIL_LIST_PAGES; page++) {
+    const listed = await get<{ messages?: { id: string }[]; nextPageToken?: string }>(`${GMAIL}/messages?maxResults=500&q=${encodeURIComponent(query)}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`);
+    ids.push(...(listed.messages ?? []).map((m) => m.id));
+    if (!listed.nextPageToken) return { ids, cutOff: false };
+    pageToken = listed.nextPageToken;
+  }
+  return { ids, cutOff: true };
+}
+
 function gmailReader(accessToken: string): MailReader {
   const get = <T>(url: string) => getJson<T>("google", accessToken, url);
   return {
     async list(since, now) {
       const start = Date.parse(since);
-      const end = Math.min(start + GMAIL_SPAN_MS, now.getTime());
-      // Gmail lists newest first, by id only. after:/before: take seconds.
-      const query = `after:${Math.floor(start / 1000)} before:${Math.ceil(end / 1000)} -in:drafts -in:chats`;
-      const ids: string[] = [];
-      let pageToken = "";
-      for (let page = 0; page < GMAIL_LIST_PAGES; page++) {
-        const listed = await get<{ messages?: { id: string }[]; nextPageToken?: string }>(`${GMAIL}/messages?maxResults=500&q=${encodeURIComponent(query)}${pageToken ? `&pageToken=${pageToken}` : ""}`);
-        ids.push(...(listed.messages ?? []).map((m) => m.id));
-        if (!listed.nextPageToken) break;
-        pageToken = listed.nextPageToken;
+      let span = GMAIL_SPAN_MS;
+      let listed = await listGmailIds(get, start, Math.min(start + span, now.getTime()));
+      // Gmail lists newest first, so a cut-off listing would lose the oldest emails: list a shorter span instead.
+      while (listed.cutOff && span > GMAIL_MIN_SPAN_MS) {
+        span /= 4;
+        listed = await listGmailIds(get, start, Math.min(start + span, now.getTime()));
       }
+      const { ids } = listed;
+      const end = Math.min(start + span, now.getTime());
       // The oldest ones first; the newer rest of the span waits for the next run.
       const batch = ids.slice(-MESSAGES_PER_RUN);
       const headerNames = ["From", "To", "Cc", "Subject", "Message-ID"].map((h) => `metadataHeaders=${h}`).join("&");
-      const messages = await Promise.all(
-        batch.map(async (id): Promise<ListedMessage> => {
+      const messages = await mapLimited(batch, GMAIL_PARALLEL_READS, async (id): Promise<ListedMessage> => {
           const m = await get<{ id: string; internalDate: string; payload?: GmailPart }>(`${GMAIL}/messages/${id}?format=metadata&${headerNames}`);
           const headers = m.payload?.headers;
           return {
@@ -219,10 +245,10 @@ function gmailReader(accessToken: string): MailReader {
             cc: parseAddressList(headerValue(headers, "Cc")),
             hasAttachments: true,
           };
-        }),
-      );
+      });
       messages.sort((a, b) => a.at.localeCompare(b.at));
-      const readUntil = ids.length > batch.length ? messages.at(-1)!.at : caughtUpTo(since, end, now);
+      // after: counts whole seconds, so the next run starts a second early and sees the rest of that second too.
+      const readUntil = ids.length > batch.length ? new Date(Math.max(start, Date.parse(messages.at(-1)!.at) - 1000)).toISOString() : caughtUpTo(since, end, now);
       return { messages, readUntil };
     },
     async content(message) {

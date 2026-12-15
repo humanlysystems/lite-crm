@@ -24,7 +24,7 @@ interface GmailFixture {
 }
 
 /** A fake Gmail and Google sign-in. `tokenError` makes every token call answer invalid_grant. */
-function stubGoogle(messages: GmailFixture[], opts: { tokenError?: boolean; address?: string } = {}) {
+function stubGoogle(messages: GmailFixture[], opts: { tokenError?: boolean; address?: string; goneIds?: string[] } = {}) {
   const calls: string[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
     const url = input instanceof Request ? input.url : String(input);
@@ -49,6 +49,7 @@ function stubGoogle(messages: GmailFixture[], opts: { tokenError?: boolean; addr
       ];
       return Response.json({ id: m.id, internalDate: String(Date.parse(m.at)), payload: { headers } });
     }
+    if (m && opts.goneIds?.includes(m.id)) return new Response(null, { status: 404 });
     if (m) {
       const parts = [{ mimeType: "text/plain", body: { data: b64url(m.text) } }, ...(m.files ?? []).map((filename) => ({ mimeType: "application/octet-stream", filename, body: { attachmentId: "a1" } }))];
       return Response.json({ id: m.id, payload: { mimeType: "multipart/mixed", parts } });
@@ -194,6 +195,41 @@ describe("syncing", () => {
     expect(await timeline(env, cookie, `/api/leads/${friend.body.lead.id}`)).toHaveLength(0);
   });
 
+  it("logs an email with a teammate on it, but not one with an excluded address anywhere on it", async () => {
+    const base = await sessionAs("sales");
+    const env = { ...base.env, ...PROVIDER_SECRETS };
+    const cookie = base.cookie;
+    const teammate = await seedUser(env, { role: "sales", email: "kim.lee@acme.example" });
+    const lead = await json<{ lead: { id: string } }>(env, cookie, "POST", "/api/leads", { name: "Ada Cole", email: "ada@cole.example" });
+    const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    stubGoogle([
+      { id: "t1", at: at(60), from: "ada@cole.example", to: "marco@acmefleet.example", cc: teammate.email, subject: "With Kim", messageId: "<t1@cole.example>", text: "Hi both" },
+      { id: "t2", at: at(50), from: "ada@cole.example", to: "marco@acmefleet.example", cc: "lawyer@counsel.example", subject: "Private", messageId: "<t2@cole.example>", text: "Private" },
+    ]);
+    const mailbox = await connectGmail(env, cookie);
+    await json(env, cookie, "PUT", "/api/email-sync/me/excluded", { excluded: ["counsel.example"] });
+    expect(await syncMailbox(env, mailbox.id)).toBe(1);
+    expect((await timeline(env, cookie, `/api/leads/${lead.body.lead.id}`)).map((e) => e.subject)).toEqual(["With Kim"]);
+  });
+
+  it("skips an email deleted after it was listed and carries on", async () => {
+    const base = await sessionAs("sales");
+    const env = { ...base.env, ...PROVIDER_SECRETS };
+    const cookie = base.cookie;
+    const lead = await json<{ lead: { id: string } }>(env, cookie, "POST", "/api/leads", { name: "Ada Cole", email: "ada@cole.example" });
+    const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    stubGoogle(
+      [
+        { id: "d1", at: at(60), from: "ada@cole.example", to: "marco@acmefleet.example", subject: "Deleted", messageId: "<d1@cole.example>", text: "Gone" },
+        { id: "d2", at: at(50), from: "ada@cole.example", to: "marco@acmefleet.example", subject: "Kept", messageId: "<d2@cole.example>", text: "Here" },
+      ],
+      { goneIds: ["d1"] },
+    );
+    const mailbox = await connectGmail(env, cookie);
+    expect(await syncMailbox(env, mailbox.id)).toBe(1);
+    expect((await timeline(env, cookie, `/api/leads/${lead.body.lead.id}`)).map((e) => e.subject)).toEqual(["Kept"]);
+  });
+
   it("stops when Google ends the access, and tells the person once", async () => {
     const base = await sessionAs("sales");
     const env = { ...base.env, ...PROVIDER_SECRETS };
@@ -239,6 +275,11 @@ describe("syncing", () => {
 
     expect((await json(env, cookie, "POST", "/api/email-sync/me/disconnect", { remove: true })).status).toBe(200);
     expect((await json<{ mailbox: null }>(env, cookie, "GET", "/api/email-sync/me")).body.mailbox).toBeNull();
+    expect(await timeline(env, cookie, `/api/leads/${lead.body.lead.id}`)).toHaveLength(0);
+
+    // Connecting the same mailbox again doesn't bring the removed emails back.
+    const again = await connectGmail(env, cookie);
+    expect(await syncMailbox(env, again.id)).toBe(0);
     expect(await timeline(env, cookie, `/api/leads/${lead.body.lead.id}`)).toHaveLength(0);
   });
 

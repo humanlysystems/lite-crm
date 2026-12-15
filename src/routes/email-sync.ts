@@ -85,7 +85,8 @@ async function disconnect(c: Context<AppEnv>, mailbox: MailboxRow, remove: boole
   const removals = remove
     ? [
         db.prepare("DELETE FROM activities WHERE source_ref LIKE 'sync:%' AND substr(source_ref, 6, 64) IN (SELECT message_key FROM synced_emails WHERE mailbox_id = ?)").bind(mailbox.id),
-        db.prepare("DELETE FROM synced_emails WHERE mailbox_id = ?").bind(mailbox.id),
+        // Marked removed, not deleted: like Remove from timeline, these never come back, even if the mailbox is connected again.
+        db.prepare("UPDATE synced_emails SET removed_at = coalesce(removed_at, ?) WHERE mailbox_id = ?").bind(nowIso(), mailbox.id),
       ]
     : [];
   await db.batch([
@@ -161,7 +162,18 @@ export const emailSyncRoutes = new Hono<AppEnv>()
     if (!code || c.req.query("error")) return backToProfile(c, "denied");
     const tokens = await exchangeCode(c.env, provider, code, started.verifier);
     if (!tokens) return backToProfile(c, "failed");
-    await saveMailbox(c, provider, await mailboxAddress(provider, tokens.accessToken), tokens.refreshToken);
+    // A sign-in finished in a second tab after the first one connected: the new access is given back, the first kept.
+    const existing = await ownMailbox(c);
+    if (existing && existing.state !== "stopped") {
+      await revokeAccess(provider, tokens.refreshToken);
+      return backToProfile(c, "failed");
+    }
+    try {
+      await saveMailbox(c, provider, await mailboxAddress(provider, tokens.accessToken), tokens.refreshToken);
+    } catch (error) {
+      console.error(JSON.stringify({ message: "email_sync.connect_failed", provider, error: String(error) }));
+      return backToProfile(c, "failed");
+    }
     return backToProfile(c, "connected");
   })
 
