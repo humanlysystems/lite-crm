@@ -4,7 +4,7 @@ import { errorMessage } from "./errors";
 
 /**
  * A list endpoint that pages by cursor ({ [key]: T[], nextCursor, total }). `url` changes (a filter) start over;
- * `more()` appends the next page. `replace` patches one row in place after an edit in the panel. `total` is how many
+ * `more()` appends the next page. `replace` patches one row in place after an edit in the panel, keeping list-only keys the edit didn't send. `total` is how many
  * rows the filter matches in all, which the server counts on the first page only.
  */
 /** `url` null waits: nothing loads until the caller knows what to ask for (a saved view still loading). */
@@ -54,6 +54,6 @@ export function usePaged<T extends { id: string }>(url: string | null, key: stri
     error,
     reload,
     more: cursor ? { onMore: () => void fetchPage(cursor), busy } : null,
-    replace: (row: T) => setRows((prev) => prev?.map((r) => (r.id === row.id ? row : r)) ?? prev),
+    replace: (row: T) => setRows((prev) => prev?.map((r) => (r.id === row.id ? { ...r, ...row } : r)) ?? prev),
   };
 }

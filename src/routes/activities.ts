@@ -32,8 +32,8 @@ const CreateBody = z
   .refine((b) => b.type === "task" || b.dueAt == null, { message: "only tasks have a due date" });
 
 const UpdateBody = z
-  .object({ done: z.boolean().optional(), subject: text(200).optional(), body: text(10_000).optional() })
-  .refine((b) => b.done !== undefined || b.subject !== undefined || b.body !== undefined);
+  .object({ done: z.boolean().optional(), subject: text(200).optional(), body: text(10_000).optional(), dueAt: z.iso.datetime().nullable().optional() })
+  .refine((b) => b.done !== undefined || b.subject !== undefined || b.body !== undefined || b.dueAt !== undefined);
 
 /** A 10k-character body plus a 200-character subject, escaped worst case, is past the default 64 KB cap. */
 const ACTIVITY_JSON_BYTES = jsonCapForText(10_200);
@@ -153,16 +153,19 @@ export const activityRoutes = new Hono<AppEnv>()
       if (other?.limited && !(await worksWith(c.env.DB, row, scope, belongsTo))) throw notFound();
     }
     if (body.done !== undefined && row.type !== "task") throw new AppError(400, "invalid_input", "Only tasks can be marked done.");
-    // Anyone who can write may tick a task off; only the author or an Admin may reword what someone wrote.
+    if (body.dueAt !== undefined && row.type !== "task") throw new AppError(400, "invalid_input", "Only tasks have a due date.");
+    // Anyone who can write may tick a task off or move its date (the next-step sheet on a pipeline card); only the
+    // author or an Admin may reword what someone wrote.
     if ((body.subject !== undefined || body.body !== undefined) && row.created_by !== actor.id && actor.role !== "admin") {
       throw new AppError(403, "forbidden", "Only the person who wrote this, or an Admin, can edit it.");
     }
     const now = nowIso();
     const doneAt = body.done === undefined ? row.done_at : body.done ? (row.done_at ?? now) : null;
     await c.env.DB.prepare(
-      `UPDATE activities SET done_at = ?, subject = COALESCE(?, subject), body = COALESCE(?, body), updated_at = ?, updated_by = ? WHERE id = ?`,
+      `UPDATE activities SET done_at = ?, subject = COALESCE(?, subject), body = COALESCE(?, body),
+              due_at = CASE WHEN ? THEN ? ELSE due_at END, updated_at = ?, updated_by = ? WHERE id = ?`,
     )
-      .bind(doneAt, body.subject ?? null, body.body ?? null, now, actor.id, id)
+      .bind(doneAt, body.subject ?? null, body.body ?? null, body.dueAt !== undefined ? 1 : 0, body.dueAt ?? null, now, actor.id, id)
       .run();
     return c.json({ activity: { id, doneAt } });
   });

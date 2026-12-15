@@ -8,13 +8,14 @@ import { api } from "../../lib/api";
 import { newDealCurrency, useProfiles } from "../../lib/business-profiles";
 import { type Deal, type DealAttention, type Stage, useCurrencies } from "../../lib/deals";
 import { errorMessage } from "../../lib/errors";
-import { shortWhen } from "../../lib/format";
+import { dueDay } from "../../lib/format";
 import { formatMoney } from "../../lib/money";
 import { navigate } from "../../lib/router";
 import { canWriteCrm, type Me } from "../../lib/types";
 import { useLoad } from "../../lib/use-load";
 import { CloseDialog } from "./CloseDialog";
 import { DealForm } from "./DealForm";
+import { NextStepSheet } from "./NextStepSheet";
 
 /** A column's head: every open deal in the stage, counted and summed per currency, whether loaded or not. */
 interface ColumnSummary {
@@ -146,6 +147,7 @@ export function PipelineView({ me }: { me: Me }) {
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [creating, setCreating] = useState<{ stageId?: string } | null>(null);
   const [closing, setClosing] = useState<{ deal: Deal; outcome: "won" | "lost" } | null>(null);
+  const [steppingDeal, setSteppingDeal] = useState<Deal | null>(null);
   const [error, setError] = useState("");
   const drag = useRef<DragState | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -231,7 +233,7 @@ export function PipelineView({ me }: { me: Me }) {
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     const target = event.target as HTMLElement;
     const card = target.closest<HTMLElement>(".card");
-    if (!card || target.closest(".more") || event.button !== 0) return;
+    if (!card || target.closest(".more, .next.edit") || event.button !== 0) return;
     // In select mode a card is ticked on click (onBoardClick), so a touch that starts a scroll ticks nothing.
     if (selecting) return;
     const rect = card.getBoundingClientRect();
@@ -428,6 +430,7 @@ export function PipelineView({ me }: { me: Me }) {
                     deal={deal}
                     canWrite={canWrite}
                     onMenu={openMenu}
+                    onNextStep={setSteppingDeal}
                     tick={selecting && ticked ? { ticked: ticked.has(deal.id), toggle: () => bulk.selection?.toggle(deal.id) } : null}
                   />
                 ))}
@@ -497,6 +500,16 @@ export function PipelineView({ me }: { me: Me }) {
           navigate(`/deals/${deal.id}`);
         }}
       />
+      {steppingDeal && (
+        <NextStepSheet
+          deal={steppingDeal}
+          onClose={() => setSteppingDeal(null)}
+          onSaved={() => {
+            setSteppingDeal(null);
+            void board.reload();
+          }}
+        />
+      )}
       {closing && (
         <CloseDialog
           deal={closing.deal}
@@ -521,7 +534,7 @@ interface CardTick {
   toggle: () => void;
 }
 
-function DealCard({ deal, canWrite, onMenu, tick }: { deal: Deal; canWrite: boolean; onMenu: (deal: Deal, trigger: HTMLElement) => void; tick: CardTick | null }) {
+function DealCard({ deal, canWrite, onMenu, onNextStep, tick }: { deal: Deal; canWrite: boolean; onMenu: (deal: Deal, trigger: HTMLElement) => void; onNextStep: (deal: Deal) => void; tick: CardTick | null }) {
   const edge = deal.attention ? EDGE_COLOR[deal.attention] : undefined;
   const className = ["card", edge ? "edge" : "", tick?.ticked ? "ticked" : ""].filter(Boolean).join(" ");
   return (
@@ -539,7 +552,7 @@ function DealCard({ deal, canWrite, onMenu, tick }: { deal: Deal; canWrite: bool
       <span className="t">{deal.name}</span>
       {/* The mock gives every card a company line; a deal without one says so quietly. */}
       {deal.company ? <span className="co">{deal.company.name}</span> : <span className="co faint">No company</span>}
-      <CardNextStep deal={deal} />
+      <CardNextStep deal={deal} onEdit={canWrite && !tick && deal.outcome === "open" && !deal.archivedAt ? () => onNextStep(deal) : null} />
       <div className="row2">
         <span className="money num">{formatMoney(deal.amount, deal.currency)}</span>
         <span style={{ flex: 1 }} />
@@ -549,31 +562,30 @@ function DealCard({ deal, canWrite, onMenu, tick }: { deal: Deal; canWrite: bool
   );
 }
 
-/** The card's next-step line: the soonest open task, else the deal's next-step text, else a warning. */
-function CardNextStep({ deal }: { deal: Deal }) {
+/**
+ * The card's next-step line: the soonest open task, else the deal's next-step text, else a warning. On a deal the
+ * person can work, the line is a button that opens the Next step sheet (mock user-asks, frames 3 and 4).
+ */
+function CardNextStep({ deal, onEdit }: { deal: Deal; onEdit: (() => void) | null }) {
   const next = deal.nextTask;
-  if (next) {
-    const late = next.dueAt ? Date.parse(next.dueAt) < Date.now() : false;
+  const late = next?.dueAt ? Date.parse(next.dueAt) < Date.now() : false;
+  // "Fleet demo, Thu 17 Dec", as the mocks write a card's step.
+  const text = next ? `${next.subject}${next.dueAt ? `, ${dueDay(next.dueAt)}` : ""}` : deal.nextStep || "No next step";
+  const stale = late || (!next && !deal.nextStep);
+  const icon = !next && !deal.nextStep ? "alert" : "calendar";
+  const className = ["next", stale ? "stale" : ""].filter(Boolean).join(" ");
+  if (!onEdit) {
     return (
-      <div className={late ? "next stale" : "next"}>
-        <Icon name="calendar" />
-        {next.subject}
-        {next.dueAt ? `, ${shortWhen(next.dueAt)}` : ""}
-      </div>
-    );
-  }
-  if (deal.nextStep) {
-    return (
-      <div className="next">
-        <Icon name="calendar" />
-        {deal.nextStep}
+      <div className={className}>
+        <Icon name={icon} />
+        {text}
       </div>
     );
   }
   return (
-    <div className="next stale">
-      <Icon name="alert" />
-      No next step
-    </div>
+    <button className={`${className} edit`} type="button" aria-label={next || deal.nextStep ? `Change next step: ${text}` : "Add a next step"} onClick={onEdit}>
+      <Icon name={icon} />
+      {text}
+    </button>
   );
 }

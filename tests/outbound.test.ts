@@ -6,6 +6,7 @@ import { RETRY_DELAYS_SECONDS, deliverWebhook, signatureHeader } from "../src/jo
 import { hmacSha256Hex } from "../src/lib/crypto";
 import { openSecret, sealSecret } from "../src/lib/secret-box";
 import { webhookUrlProblem } from "../src/lib/webhook-url";
+import { intakeLead } from "../src/intake/pipeline";
 import { remindDueTasks } from "../src/notify";
 import { json, seedUser, sessionAs } from "./helpers";
 
@@ -130,7 +131,10 @@ describe("events", () => {
     const owner = await env.DB.prepare("SELECT webhook_id FROM webhook_deliveries WHERE id = ?").bind(queued[0]!.deliveryId).first<{ webhook_id: string }>();
     expect(owner!.webhook_id).toBe(webhook.id);
 
-    await json(env, cookie, "POST", "/api/leads", { name: "Ada again", email: "ada@events.example" });
+    // The same person sends a form within 24 hours: folded into Ada's lead, so no new lead.created.
+    const again = { name: "Ada again", email: "ada@events.example" };
+    const result = await intakeLead(env, { fields: again, extra: {} }, { site: "s", form: "f", defaultOwnerId: null, ownHosts: [], ref: "f", channel: "Test" }, again);
+    expect(result).toMatchObject({ leadId: res.body.lead.id, deduped: true });
     expect(deliverJobs(jobs)).toHaveLength(1);
   });
 

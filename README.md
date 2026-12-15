@@ -4,7 +4,7 @@ A small CRM that runs entirely on your own Cloudflare account: Workers, D1, R2, 
 
 One organisation per install. Sign-in by passkey (required for Admins by default, optionally for everyone) or emailed link; only people an Admin invites can get in. Each install has its own `/privacy`, `/terms` and `/security` pages.
 
-- **Leads** from website forms (embed script), an API, inbound webhooks (generic, Google Ads) and email
+- **Leads** from website forms (embed script), an API, inbound webhooks (generic, Google Ads) and email, or typed in by hand; files such as meeting minutes kept on each lead (PDF, Office, text and images, up to 10 MB each)
 - **Contacts, companies and deals** with activity timelines, tasks and reminders, duplicate checks and search
 - **Custom fields** on leads, contacts, companies and deals (text, number, date, dropdown, checkbox, link), up to 30 per record type
 - **Saved views**: filter leads, contacts, companies and the pipeline by owner, status, dates, amounts and custom fields, and keep the filters as a named view for yourself or the whole team
@@ -105,7 +105,7 @@ Everything else (company name, time zone, currencies, stages, close reasons, peo
 
 ## Leads from your website or other systems
 
-Four ways in; all end in the same lead, deduplicated by email (a repeat within 24 hours becomes a note on the open lead).
+Four ways in; all end in the same lead, deduplicated by email (a repeat within 24 hours becomes a note on the open lead). A lead typed in by hand is always a new lead, even when another lead has the same email.
 
 - **Website form** (Settings › Websites and forms): add your site and a form, then paste the embed script, or point your own form at `POST /f/<formId>`. Only the site's own origins may post; Turnstile is optional.
 - **API** (Settings › API keys): for a server, such as your website's own backend. Send JSON with the key:

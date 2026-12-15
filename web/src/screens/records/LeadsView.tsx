@@ -28,7 +28,10 @@ const COLUMNS: Column<Lead>[] = [
     show: "mobile",
     cell: (l) => (
       <div className="who">
-        <b>{l.name || l.email}</b>
+        <span className="who-name">
+          <b>{l.name || l.email}</b>
+          <FileCount count={l.fileCount ?? 0} />
+        </span>
         <span>{l.name ? l.email : ""}</span>
       </div>
     ),
@@ -47,9 +50,22 @@ const COLUMNS: Column<Lead>[] = [
   { header: "Received", show: "wide", align: "right", cell: (l) => <span className="num faint">{shortWhen(l.createdAt)}</span> },
 ];
 
+/** The paperclip after a lead's name (mock user-asks, frame 1b). Only with the panel closed: `wide` hides it. */
+function FileCount({ count }: { count: number }) {
+  if (count === 0) return null;
+  const label = count === 1 ? "1 file" : `${count} files`;
+  return (
+    <span className="clip wide" title={label} aria-label={label} role="img">
+      <Icon name="clip" />
+      {count}
+    </span>
+  );
+}
+
 export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: string | null }) {
   const saved = useListView("leads");
-  const view = (saved.filters.seg ?? "open") as View;
+  // Leads opens on All (mock user-asks, ask 5); a saved view keeps its own filter.
+  const view = (saved.filters.seg ?? "all") as View;
   const setView = (seg: View) => saved.setFilters({ ...saved.filters, seg });
   const [sites, setSites] = useState<string[]>([]);
   useEffect(() => {
@@ -60,7 +76,6 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
   }, []);
   const controls = useViewControls(saved, me, { sites });
   const [creating, setCreating] = useState(false);
-  const [flash, setFlash] = useState("");
   const list = usePaged<Lead>(saved.query === null ? null : `/api/leads?${saved.query}`, "leads");
   const bulk = useBulk({
     list: "leads",
@@ -84,7 +99,7 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
         {controls.viewsButton}
         <div className="seg" role="group" aria-label="Filter">
           {VIEWS.map((v) => (
-            <button key={v.view} type="button" aria-pressed={view === v.view} className={v.view === "all" ? "hide-m" : undefined} onClick={() => setView(v.view)}>
+            <button key={v.view} type="button" aria-pressed={view === v.view} className={v.view === "unassigned" ? "hide-m" : undefined} onClick={() => setView(v.view)}>
               {v.label}
               {v.view === "unassigned" && counts && counts.unassigned > 0 && <span className="faint"> {counts.unassigned}</span>}
             </button>
@@ -113,10 +128,7 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
             rows={list.rows}
             columns={COLUMNS}
             selectedId={selectedId}
-            onOpen={(id) => {
-              setFlash("");
-              navigate(`/leads/${id}`);
-            }}
+            onOpen={(id) => navigate(`/leads/${id}`)}
             onClose={close}
             more={list.more}
             total={list.total}
@@ -140,13 +152,13 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
                   key={selectedId}
                   id={selectedId}
                   me={me}
-                  flash={flash}
                   onClose={close}
                   onChanged={(lead) => {
                     list.replace(lead);
                     // A status or owner change can move it out of this filter; refresh quietly.
                     if (view !== "all" || hasFilters(saved.filters)) void list.reload();
                   }}
+                  onFilesChanged={() => void list.reload()}
                   onLeft={() => {
                     void list.reload();
                     close();
@@ -162,13 +174,11 @@ export function LeadsView({ me, selectedId }: { me: SessionUser; selectedId: str
       <LeadForm
         open={creating}
         onClose={() => setCreating(false)}
-        onSaved={({ lead, deduped }) => {
+        onSaved={(lead) => {
           setCreating(false);
-          setFlash(deduped ? "This person already sent something in the last 24 hours, so it was added to their open lead." : "");
           announceLeadsChanged();
           void list.reload();
-          // No lead back: it was merged into a lead owned by someone this person can't see, so stay on the list.
-          if (lead) navigate(`/leads/${lead.id}`);
+          navigate(`/leads/${lead.id}`);
         }}
       />
     </>

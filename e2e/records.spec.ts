@@ -54,15 +54,14 @@ test("add a lead, work it, and see it on the timeline", async ({ page }) => {
   await expect(task).toBeChecked();
 });
 
-test("a second submission within a day goes onto the open lead", async ({ page }) => {
+test("a lead typed in with an email already on a lead is a new lead", async ({ page }) => {
   await signInAs(page, "sales");
   const email = `${tag()}@lumen.example`;
   await addLead(page, { name: "Tomás Ferreira", email });
   const firstUrl = page.url();
   await addLead(page, { name: "Tomás F", email, message: "Following up" });
-  expect(page.url()).toBe(firstUrl);
-  await expect(panel(page).getByRole("status")).toContainText("already sent something in the last 24 hours");
-  await expect(panel(page).getByText("Submitted again")).toBeVisible();
+  expect(page.url()).not.toBe(firstUrl);
+  await expect(panel(page).getByRole("heading", { name: "Tomás F" })).toBeVisible();
 });
 
 test("a lead whose email belongs to a contact says so and links to it", async ({ page }) => {

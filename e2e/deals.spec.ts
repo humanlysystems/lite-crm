@@ -88,7 +88,8 @@ test("move a deal by dragging its card", async ({ page, isMobile }) => {
 
   // The move is saved, not just drawn: it survives a reload and shows on the deal.
   await page.reload();
-  await target.getByRole("article", { name }).click();
+  // The card's name opens the deal; the middle of the card is its next-step button.
+  await target.getByRole("article", { name }).getByText(name, { exact: true }).click();
   await expect(page.getByText("Moved from Discovery to Evaluation")).toBeVisible();
 });
 

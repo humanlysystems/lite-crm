@@ -15,9 +15,9 @@ const uniqueEmail = (domain = "lead.example") => `p${crypto.randomUUID().slice(0
 describe("creating leads", () => {
   it("creates an open lead owned by the creator", async () => {
     const { env, cookie, user } = await sessionAs("sales");
-    const res = await json<{ lead: Lead; deduped: boolean }>(env, cookie, "POST", "/api/leads", { name: "Halima Rahman", email: uniqueEmail() });
+    const res = await json<{ lead: Lead }>(env, cookie, "POST", "/api/leads", { name: "Halima Rahman", email: uniqueEmail() });
     expect(res.status).toBe(201);
-    expect(res.body).toMatchObject({ deduped: false, lead: { status: "new", version: 1, owner: { id: user.id } } });
+    expect(res.body).toMatchObject({ lead: { status: "new", version: 1, owner: { id: user.id } } });
   });
 
   it("can be left unassigned", async () => {
@@ -33,28 +33,41 @@ describe("creating leads", () => {
 });
 
 describe("dedupe", () => {
-  it("appends a second submission within 24 hours to the open lead", async () => {
+  const received = (email: string, name: string, message = "") => ({ name, email, phone: "", companyName: "", title: "", message, consent: "", ownerId: null, source: { site: "acmelabs.example", form: "Contact us" } });
+
+  it("folds a second submission from a form within 24 hours into the open lead", async () => {
     const { env, cookie } = await sessionAs("sales");
     const email = uniqueEmail();
     const first = await json<{ lead: Lead }>(env, cookie, "POST", "/api/leads", { name: "Omar", email });
-    const again = await json<{ lead: Lead; deduped: boolean }>(env, cookie, "POST", "/api/leads", { name: "Omar H", email: email.toUpperCase(), message: "Any news?" });
-    expect(again.status).toBe(200);
-    expect(again.body).toMatchObject({ deduped: true, lead: { id: first.body.lead.id } });
+    const again = await createLead(env.DB, received(email.toUpperCase(), "Omar H", "Any news?"), null);
+    expect(again).toEqual({ leadId: first.body.lead.id, deduped: true });
     const detail = await json<Detail>(env, cookie, "GET", `/api/leads/${first.body.lead.id}`);
-    expect(detail.body.timeline).toContainEqual(expect.objectContaining({ kind: "activity", type: "note", subject: "Submitted again" }));
+    expect(detail.body.timeline).toContainEqual(expect.objectContaining({ kind: "activity", type: "note", subject: "Submitted again via acmelabs.example Contact us" }));
   });
 
-  it("creates a new lead when the earlier one is closed or older than 24 hours", async () => {
+  it("makes a new lead every time one is typed in by hand, even with the same email", async () => {
+    const { env, cookie } = await sessionAs("sales");
+    const email = uniqueEmail();
+    const first = await json<{ lead: Lead }>(env, cookie, "POST", "/api/leads", { name: "Omar", email });
+    const second = await json<{ lead: Lead }>(env, cookie, "POST", "/api/leads", { name: "Omar, second project", email: email.toUpperCase() });
+    expect(second.status).toBe(201);
+    expect(second.body.lead.id).not.toBe(first.body.lead.id);
+    expect(second.body.lead.email).toBe(email);
+    const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM leads WHERE email = ?").bind(email).first<{ n: number }>();
+    expect(count?.n).toBe(2);
+  });
+
+  it("makes a new lead from a form when the earlier one is closed or older than 24 hours", async () => {
     const { env, cookie } = await sessionAs("sales");
     const email = uniqueEmail();
     const first = (await json<{ lead: Lead }>(env, cookie, "POST", "/api/leads", { name: "Jonas", email })).body.lead;
     await env.DB.prepare("UPDATE leads SET created_at = '2020-01-01T00:00:00.000Z' WHERE id = ?").bind(first.id).run();
-    expect((await json(env, cookie, "POST", "/api/leads", { name: "Jonas", email })).status).toBe(201);
+    expect((await createLead(env.DB, received(email, "Jonas"), null)).deduped).toBe(false);
 
     const email2 = uniqueEmail();
     const closed = (await json<{ lead: Lead }>(env, cookie, "POST", "/api/leads", { name: "Ethan", email: email2 })).body.lead;
     await json(env, cookie, "PATCH", `/api/leads/${closed.id}`, { status: "disqualified", version: 1 });
-    expect((await json(env, cookie, "POST", "/api/leads", { name: "Ethan", email: email2 })).status).toBe(201);
+    expect((await createLead(env.DB, received(email2, "Ethan"), null)).deduped).toBe(false);
   });
 
   it("links a lead whose email belongs to a contact, without merging", async () => {

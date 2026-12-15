@@ -53,7 +53,7 @@ export interface Deal {
   /** Custom field values by field id (lib/custom-fields.ts). */
   custom: CustomValues;
   /** Board only. */
-  nextTask?: { subject: string; dueAt: string | null } | null;
+  nextTask?: { id: string; subject: string; dueAt: string | null } | null;
   /** Board only: why the deal needs attention, by the rule Reports › Pipeline counts. */
   attention?: DealAttention | null;
 }

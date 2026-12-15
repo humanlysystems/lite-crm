@@ -2,7 +2,7 @@ import { type ChangeEvent, type FormEvent, useCallback, useContext, useEffect, u
 import { Icon } from "../../components/Icon";
 import { SaveStatus } from "../../components/SaveStatus";
 import { Sheet } from "../../components/Sheet";
-import { ApiError, api } from "../../lib/api";
+import { api, uploadFile } from "../../lib/api";
 import { type BusinessProfile, type BusinessProfileSummary, formatNumber, loadProfiles, profileCode, profileName } from "../../lib/business-profiles";
 import { useCurrencies } from "../../lib/deals";
 import type { TaxId } from "../../lib/invoices";
@@ -83,16 +83,7 @@ const profilePath = (id: string, tab: ProfileTab = "details") => `${LIST_PATH}/$
 
 /** Uploads the raw file; the server reads its type from the bytes, not the name. */
 async function uploadImage(profileId: string, slot: Slot, file: File): Promise<void> {
-  const res = await fetch(`/api/billing/profiles/${encodeURIComponent(profileId)}/${slot}`, {
-    method: "PUT",
-    headers: { "X-Requested-With": "lite-crm" },
-    credentials: "same-origin",
-    body: file,
-  });
-  if (!res.ok) {
-    const data = (await res.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null;
-    throw new ApiError(res.status, data?.error?.code ?? "internal", data?.error?.message ?? "Upload failed. Try again.");
-  }
+  await uploadFile("PUT", `/api/billing/profiles/${encodeURIComponent(profileId)}/${slot}`, file);
 }
 
 const fieldsOf = (p: BusinessProfile): Fields => ({

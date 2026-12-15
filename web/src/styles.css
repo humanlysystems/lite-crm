@@ -435,6 +435,10 @@ dl.cycle dd { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 .card .money { font-weight: 600; }
 .card .next { color: var(--ink-2); font-size: .75rem; margin-top: 6px; display: flex; gap: 6px; align-items: center; }
 .card .next.stale { color: var(--warn); }
+/* On a deal you can work, the next-step line is a button that opens the Next step sheet (mock user-asks, frame 3). */
+.card .next.edit { border: 0; background: transparent; padding: 2px 4px; margin-left: -4px; width: calc(100% + 8px); border-radius: 4px; font: inherit; font-size: .75rem; text-align: left; cursor: pointer; }
+.card .next.edit:hover { background: var(--hover); color: var(--ink); }
+.card .next.edit.stale:hover { color: var(--warn); }
 .card .more { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; border-radius: 6px; border: 0; background: transparent; color: var(--ink-3); display: grid; place-items: center; }
 .card .more:hover { background: var(--hover); color: var(--ink); }
 .card.ghost { opacity: .35; }
@@ -473,6 +477,22 @@ dl.cycle dd { margin: 0; font-weight: 600; letter-spacing: -.01em; }
 .cost .remove, .people .remove { height: 22px; padding: 0 6px; font-size: .75rem; opacity: 0; }
 .cost:hover .remove, .people li:hover .remove, .cost .remove:focus-visible, .people .remove:focus-visible { opacity: 1; }
 @media (hover: none) { .cost .remove, .people .remove { opacity: 1; } }
+/* Lead files (mock user-asks, frame 1): name and size, who and when under it; download, then Remove on hover. */
+.files { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.files li { display: flex; align-items: center; gap: 10px; padding: 6px 4px; border-radius: 6px; min-width: 0; }
+.files li:hover { background: var(--hover); }
+.files li > .i { color: var(--ink-2); flex: none; }
+.files .name { min-width: 0; flex: 1; }
+.files .name a { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.files .meta { font-size: .75rem; color: var(--ink-2); }
+.files .icon-only { width: 28px; height: 28px; padding: 0; display: inline-grid; place-items: center; flex: none; }
+.files .remove { height: 28px; padding: 0 6px; font-size: .75rem; flex: none; opacity: 0; }
+.files li:hover .remove, .files .remove:focus-visible { opacity: 1; }
+@media (hover: none) { .files .remove { opacity: 1; } }
+/* The list's paperclip after a lead's name (mock user-asks, frame 1b). */
+.who .who-name { display: flex; align-items: center; min-width: 0; font-size: inherit; color: inherit; }
+.clip { display: inline-flex; align-items: center; gap: 2px; margin-left: 6px; color: var(--ink-2); font-size: .75rem; font-weight: 500; flex: none; }
+.clip .i { width: 14px; height: 14px; }
 /* Deal team: Remove sits at the row's end, where People has its role select. */
 .people.team .remove { margin-left: auto; }
 /* Owner and team as overlapping avatars (pipeline cards); past three, "+N". */

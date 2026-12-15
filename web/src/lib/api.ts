@@ -71,3 +71,20 @@ export async function api<T>(method: Method, path: string, body?: unknown): Prom
   }
   return data as T;
 }
+
+/**
+ * Sends a file as the raw request body (no JSON, no form encoding); the server reads its type from the bytes.
+ * Answers with the server's JSON, or throws ApiError with its user-safe message.
+ */
+export async function uploadFile<T>(method: "PUT" | "POST", path: string, file: File, headers: Record<string, string> = {}): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, { method, headers: { ...headers, "X-Requested-With": "lite-crm" }, credentials: "same-origin", body: file });
+  } catch {
+    throw new ApiError(0, "network", "Can't reach the server. Check your connection and try again.");
+  }
+  const data = (await res.json().catch(() => null)) as ({ error?: { code?: string; message?: string } } & T) | null;
+  if (res.status === 401) announceSignedOutInThisTab();
+  if (!res.ok) throw new ApiError(res.status, data?.error?.code ?? "internal", data?.error?.message ?? "Upload failed. Try again.");
+  return data as T;
+}

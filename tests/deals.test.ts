@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { daysPerStage, pocProgress } from "../src/crm/deals";
-import { json, sessionAs } from "./helpers";
+import { json, seedUser, sessionAs, signIn } from "./helpers";
 
 type Deal = { id: string; version: number; outcome: string; stage: { id: string; name: string }; amount: number; currency: string; owner: { id: string } | null };
 type Err = { error: { code: string } };
@@ -49,6 +49,29 @@ describe("deals", () => {
     const board = await json<{ stages: unknown[]; deals: (Deal & { nextTask: { subject: string } | null })[] }>(env, cookie, "GET", "/api/deals/board");
     expect(board.body.stages).toHaveLength(5);
     expect(board.body.deals.find((d) => d.id === deal.id)?.nextTask?.subject).toBe("Send proposal");
+  });
+
+  it("the card's next step: its task id on the board, and its date moved by anyone who can work it", async () => {
+    const { env, cookie, sent } = await sessionAs("admin");
+    const deal = await newDeal(env, cookie);
+    const task = (await json<{ activity: { id: string } }>(env, cookie, "POST", "/api/activities", { type: "task", subject: "Fleet demo", dealId: deal.id })).body.activity;
+    const board = await json<{ deals: (Deal & { nextTask: { id: string; subject: string; dueAt: string | null } | null })[] }>(env, cookie, "GET", "/api/deals/board");
+    expect(board.body.deals.find((d) => d.id === deal.id)?.nextTask).toEqual({ id: task.id, subject: "Fleet demo", dueAt: null });
+
+    // A teammate books the date; only the author or an Admin may reword the step.
+    const teammate = await seedUser(env, { role: "manager" });
+    const teammateCookie = await signIn(env, sent, teammate.email);
+    expect((await json(env, teammateCookie, "PATCH", `/api/activities/${task.id}`, { dueAt: "2026-12-17T14:00:00.000Z" })).status).toBe(200);
+    expect((await json(env, teammateCookie, "PATCH", `/api/activities/${task.id}`, { subject: "Demo" })).status).toBe(403);
+    const after = await json<{ deals: (Deal & { nextTask: { dueAt: string | null } | null })[] }>(env, cookie, "GET", "/api/deals/board");
+    expect(after.body.deals.find((d) => d.id === deal.id)?.nextTask?.dueAt).toBe("2026-12-17T14:00:00.000Z");
+
+    // Clearing the date, and a date on something that isn't a task.
+    expect((await json(env, cookie, "PATCH", `/api/activities/${task.id}`, { dueAt: null })).status).toBe(200);
+    const due = await env.DB.prepare("SELECT due_at FROM activities WHERE id = ?").bind(task.id).first<{ due_at: string | null }>();
+    expect(due?.due_at).toBeNull();
+    const note = (await json<{ activity: { id: string } }>(env, cookie, "POST", "/api/activities", { type: "note", body: "Called", dealId: deal.id })).body.activity;
+    expect((await json(env, cookie, "PATCH", `/api/activities/${note.id}`, { dueAt: "2026-12-17T14:00:00.000Z" })).status).toBe(400);
   });
 
   it("lost needs a lost reason; closing locks edits; reopen needs a note and keeps the closure", async () => {
