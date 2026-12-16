@@ -1,4 +1,4 @@
-import { CustomChangesBody, customUpdate, withCustomFieldNames } from "../crm/custom-fields";
+import { CustomChangesBody, RECORD_JSON_BYTES, customUpdate, withCustomFieldNames } from "../crm/custom-fields";
 import { type Context, Hono } from "hono";
 import { dealAttention, usualStageDays } from "../crm/deal-attention";
 import { z } from "zod";
@@ -565,7 +565,7 @@ export const dealRoutes = new Hono<AppEnv>()
   })
 
   .post("/", requireWriter, async (c) => {
-    const body = await parseJson(c, CreateBody);
+    const body = await parseJson(c, CreateBody, RECORD_JSON_BYTES);
     const actor = c.get("user");
     const db = c.env.DB;
     // A deal you create is yours unless you say otherwise, as with leads.
@@ -616,7 +616,7 @@ export const dealRoutes = new Hono<AppEnv>()
     return c.json({ ...detail, timeline: withRemoveRights(detail.timeline, c.get("user")) });
   })
 
-  .patch("/:id", requireWriter, async (c) => c.json({ deal: dealJson(await updateDeal(c, c.req.param("id"), await parseJson(c, UpdateBody)), await relatedScope(c)) }))
+  .patch("/:id", requireWriter, async (c) => c.json({ deal: dealJson(await updateDeal(c, c.req.param("id"), await parseJson(c, UpdateBody, RECORD_JSON_BYTES)), await relatedScope(c)) }))
 
   /** Moves an open deal to another stage and records the move in stage history, in one guarded batch. */
   .post("/:id/stage", requireWriter, async (c) => c.json({ deal: dealJson(await moveDealStage(c, c.req.param("id"), await parseJson(c, StageBody)), await relatedScope(c)) }))

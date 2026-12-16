@@ -3,7 +3,11 @@
  * line ends, a UTF-8 BOM at the start ignored. Also accepts semicolons when the header row has more of them
  * than commas (European Excel exports).
  */
-export function parseCsv(input: string, options: { keepBlankRows?: boolean } = {}): string[][] {
+/** Thrown by parseCsv when a row has more cells than `maxColumns`. */
+export class CsvTooWideError extends Error {}
+
+export function parseCsv(input: string, options: { keepBlankRows?: boolean; maxColumns?: number } = {}): string[][] {
+  const maxColumns = options.maxColumns ?? Number.POSITIVE_INFINITY;
   const text = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input;
   const lineEnd = text.search(/\r?\n/);
   const firstLine = lineEnd === -1 ? text : text.slice(0, lineEnd);
@@ -25,6 +29,8 @@ export function parseCsv(input: string, options: { keepBlankRows?: boolean } = {
     else if (ch === delimiter) {
       row.push(field);
       field = "";
+      // Checked as cells arrive: a line of nothing but commas would otherwise be millions of empty cells.
+      if (row.length >= maxColumns) throw new CsvTooWideError();
     } else if (ch === "\n" || ch === "\r") {
       if (ch === "\r" && text[i + 1] === "\n") i++;
       row.push(field);

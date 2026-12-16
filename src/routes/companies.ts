@@ -19,7 +19,7 @@ import {
   updatedSinceSql,
 } from "../crm/common";
 import { guardRecord, ownerScope, relatedScope, visibleColumn, visibleFilter } from "../crm/visibility";
-import { CustomChangesBody, customUpdate, parseCustomValues, withCustomFieldNames } from "../crm/custom-fields";
+import { CustomChangesBody, RECORD_JSON_BYTES, customUpdate, parseCustomValues, withCustomFieldNames } from "../crm/custom-fields";
 import { CommonFilterParams, createdSql, customFiltersSql, joinSql, ownerSql } from "../crm/list-filters";
 import { InvalidDomainError, normaliseDomain } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
@@ -175,7 +175,7 @@ export const companyRoutes = new Hono<AppEnv>()
   })
 
   .post("/", requireWriter, async (c) => {
-    const body = await parseJson(c, CreateBody);
+    const body = await parseJson(c, CreateBody, RECORD_JSON_BYTES);
     const actor = c.get("user");
     const ownerId = body.ownerId === undefined ? actor.id : body.ownerId;
     assertOwnerChangeAllowed(actor, null, ownerId);
@@ -215,7 +215,7 @@ export const companyRoutes = new Hono<AppEnv>()
     });
   })
 
-  .patch("/:id", requireWriter, async (c) => c.json({ company: companyJson(await updateCompany(c, c.req.param("id"), await parseJson(c, UpdateBody))) }))
+  .patch("/:id", requireWriter, async (c) => c.json({ company: companyJson(await updateCompany(c, c.req.param("id"), await parseJson(c, UpdateBody, RECORD_JSON_BYTES))) }))
 
   .route("/", archiveRoutes(ARCHIVE_CONFIG.companies));
 

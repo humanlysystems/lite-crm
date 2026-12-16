@@ -138,6 +138,14 @@ describe("CSV", () => {
     ]);
   });
 
+  it("refuses an import with a row wider than any real export", async () => {
+    const { env, cookie } = await sessionAs("admin");
+    const csv = `First name,Last name\nAda,Lovelace${",".repeat(100_000)}`;
+    const res = await json<{ error: { code: string; message: string } }>(env, cookie, "POST", "/api/import/contacts/preview", { csv, fileName: "wide.csv" });
+    expect(res.status).toBe(400);
+    expect(res.body.error.message).toMatch(/more than 200 columns/);
+  });
+
   it("guards formulas and quotes what needs it", () => {
     expect(safeCell("=HYPERLINK(\"x\")")).toBe("\"'=HYPERLINK(\"\"x\"\")\"");
     expect(safeCell("+1 555")).toBe("'+1 555");

@@ -6,7 +6,7 @@ import { ARCHIVE_CONFIG, archiveRoutes } from "../crm/archive";
 import { ConvertBody, convertLead } from "../crm/convert";
 import { ListPaging, VersionBody, firstPageTotal, notFound, pageOf, parseQuery, requireWriter, text, updatedSinceBinds, updatedSinceSql } from "../crm/common";
 import { LEAD_SELECT, type LeadRow, OPEN_STATUS_SQL, createLead, leadJson, suggestedCompanyFor } from "../crm/leads";
-import { CustomChangesBody, customUpdate, withCustomFieldNames } from "../crm/custom-fields";
+import { CustomChangesBody, RECORD_JSON_BYTES, customUpdate, withCustomFieldNames } from "../crm/custom-fields";
 import { CommonFilterParams, createdSql, customFiltersSql, joinSql, ownerSql } from "../crm/list-filters";
 import { matchingIds } from "../crm/bulk-ids";
 import { normaliseEmail } from "../crm/normalise";
@@ -261,7 +261,7 @@ export const leadRoutes = new Hono<AppEnv>()
   })
 
   .post("/", requireWriter, async (c) => {
-    const body = await parseJson(c, CreateBody);
+    const body = await parseJson(c, CreateBody, RECORD_JSON_BYTES);
     const actor = c.get("user");
     // A lead you type in yourself is yours unless you say otherwise.
     const ownerId = body.ownerId === undefined ? actor.id : body.ownerId;
@@ -322,7 +322,7 @@ export const leadRoutes = new Hono<AppEnv>()
     });
   })
 
-  .patch("/:id", requireWriter, async (c) => c.json({ lead: await leadJsonFor(c, await updateLead(c, c.req.param("id"), await parseJson(c, UpdateBody))) }))
+  .patch("/:id", requireWriter, async (c) => c.json({ lead: await leadJsonFor(c, await updateLead(c, c.req.param("id"), await parseJson(c, UpdateBody, RECORD_JSON_BYTES))) }))
 
   /** Lead → contact (+ company, + deal) in one guarded batch; see convertLead. */
   .post("/:id/convert", requireWriter, async (c) => {

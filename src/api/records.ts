@@ -1,8 +1,8 @@
 import { type Context, Hono } from "hono";
 import { z } from "zod";
 import { parseQuery } from "../crm/common";
-import { type CustomField, loadCustomFields } from "../crm/custom-fields";
-import { DEFAULT_JSON_BODY_BYTES, readTextCapped } from "../lib/body";
+import { type CustomField, MAX_FIELDS_PER_TYPE, MAX_FIELD_NAME, RECORD_JSON_BYTES, loadCustomFields } from "../crm/custom-fields";
+import { readTextCapped } from "../lib/body";
 import { hmacWithAuthSecret } from "../lib/crypto";
 import { AppError, handleError, handleNotFound } from "../lib/errors";
 import { nowIso } from "../lib/time";
@@ -41,7 +41,8 @@ const RECORD_ROUTES: Record<ApiRecordType, RecordRoutes> = {
 };
 
 const IdempotencyHeader = z.string().trim().min(1).max(200);
-const MAX_BODY_BYTES = 4 * DEFAULT_JSON_BODY_BYTES;
+// Custom fields come by name here, so an escaped field name per value on top of what the app's own handler takes.
+const MAX_BODY_BYTES = RECORD_JSON_BYTES + MAX_FIELDS_PER_TYPE * 2 * MAX_FIELD_NAME * 6;
 const PublicListQuery = z.object({
   limit: z.string().max(4).optional(),
   cursor: z.string().max(64).optional(),

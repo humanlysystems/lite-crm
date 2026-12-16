@@ -84,6 +84,20 @@ describe("custom fields", () => {
     expect(again.body.lead.version).toBe(saved.body.lead.version);
   });
 
+  it("takes a record with every field filled to its longest", async () => {
+    const { env, cookie } = await sessionAs("admin");
+    const custom: Record<string, string> = {};
+    for (let i = 0; i < 30; i += 1) {
+      const existing = (await json<FieldLists>(env, cookie, "GET", "/api/custom-fields")).body.contacts.length;
+      if (existing >= 30) break;
+      custom[(await addField(env, cookie, "contacts", { name: `Notes ${i}`, type: "long_text" })).id] = "\u0001".repeat(5000);
+    }
+    const res = await json(env, cookie, "POST", "/api/contacts", { firstName: "Iris", custom });
+    // Every test in this file shares one database: give the other tests their room back.
+    await env.DB.prepare("DELETE FROM custom_fields WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(Object.keys(custom))).run();
+    expect(res.status).toBe(201);
+  });
+
   it("keeps values on contacts, companies and deals too", async () => {
     const { env, cookie } = await sessionAs("admin");
     const newsletter = await addField(env, cookie, "contacts", { name: "Newsletter", type: "checkbox" });
@@ -118,6 +132,9 @@ describe("custom fields", () => {
     await json(env, cookie, "PATCH", `/api/custom-fields/${tier.id}`, { choices: ["Platinum", "Silver", "Bronze"], renames: [["Gold", "Platinum"]] });
     const renamed = await json<{ lead: Lead }>(env, cookie, "GET", `/api/leads/${gold.id}`);
     expect(renamed.body.lead.custom[tier.id]).toBe("Platinum");
+    // The record counts as changed, so a sync asking for what changed since its last run sees it.
+    const stamped = await env.DB.prepare("SELECT updated_at > created_at AS later FROM leads WHERE id = ?").bind(gold.id).first<{ later: number }>();
+    expect(stamped?.later).toBe(1);
 
     // A choice dropped with nothing added: removed, and cleared from its records.
     await json(env, cookie, "PATCH", `/api/custom-fields/${tier.id}`, { choices: ["Platinum", "Silver"] });

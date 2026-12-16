@@ -1,0 +1,3 @@
+# A private CRM: nothing here belongs in a search index.
+User-agent: *
+Disallow: /
