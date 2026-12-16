@@ -265,11 +265,12 @@ async function afterCompletion(db: D1Database, doc: DocumentRow, route: DocRoute
     .prepare("SELECT detail FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.final_emailed' ORDER BY at DESC, id DESC LIMIT 1")
     .bind(doc.id)
     .first<{ detail: string }>();
-  // Only a recorded list says who got the signed PDF (migration 0038 recorded one for every document completed
-  // before). Without one, its sending is still under way or the record failed, and the page shows no "emailed" line.
+  // Only a recorded list of route row ids says who got the signed PDF. Without one (a document completed before
+  // completion kept the list, its sending still under way, or a failed record) the page shows no "emailed" line.
   const items: AfterCompletionItem[] = [];
-  if (emailed) {
-    const rowIds = new Set((JSON.parse(emailed.detail) as { rowIds?: string[] }).rowIds ?? []);
+  const recordedRowIds = emailed ? (JSON.parse(emailed.detail) as { rowIds?: string[] }).rowIds : undefined;
+  if (recordedRowIds) {
+    const rowIds = new Set(recordedRowIds);
     items.push({ kind: "emailed", names: [...new Set(route.filter((r) => rowIds.has(r.id)).map((r) => r.name || r.email))], at: doc.completed_at ?? doc.updated_at });
   }
   const { results } = await db
