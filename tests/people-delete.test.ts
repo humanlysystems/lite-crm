@@ -177,7 +177,8 @@ describe("deleting a person", () => {
 
     expect((await remove(admin, approver.id, null)).status).toBe(200);
     const rule = JSON.parse((await env.DB.prepare("SELECT value FROM settings WHERE key = 'invoice_approval'").first<{ value: string }>())!.value) as { steps: string[][] };
-    expect(rule.steps).toEqual([[other.id]]);
+    // The step that named only them stays, open to any approver: the rule keeps its two approvals.
+    expect(rule.steps).toEqual([[], [other.id]]);
     const waiting = await env.DB.prepare("SELECT user_id FROM route_recipients WHERE id = ?").bind(rowId).first<{ user_id: string | null }>();
     expect(waiting?.user_id).toBeNull();
   });

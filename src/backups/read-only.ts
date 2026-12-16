@@ -12,13 +12,17 @@ export interface RunningRestore {
   backupCreatedAt: string;
 }
 
-/** The restore that has the CRM read-only now, if any. One that crashed stops counting after STALE_AFTER_MS. */
+/**
+ * The restore that has the CRM read-only now, if any. One that crashed before its data went back stops counting
+ * after STALE_AFTER_MS. Once its data is back ('restored') it counts until people erased since the backup are erased
+ * again, however long that takes: lifting the pause earlier would show and change their restored records.
+ */
 export async function runningRestore(db: D1Database, now = new Date()): Promise<RunningRestore | null> {
   return db
     .prepare(
       `SELECT r.started_at AS startedAt, coalesce(u.name, '') AS byName, coalesce(b.created_at, '') AS backupCreatedAt
        FROM backup_restores r LEFT JOIN users u ON u.id = r.started_by LEFT JOIN backups b ON b.id = r.backup_id
-       WHERE r.status IN ('running', 'restored') AND r.started_at > ? ORDER BY r.started_at DESC LIMIT 1`,
+       WHERE (r.status = 'running' AND r.started_at > ?) OR r.status = 'restored' ORDER BY r.started_at DESC LIMIT 1`,
     )
     .bind(iso(new Date(now.getTime() - STALE_AFTER_MS)))
     .first<RunningRestore>();
@@ -34,9 +38,8 @@ const READABLE_WHILE_ERASING = ["/api/auth/", "/api/me", "/api/backups/status", 
  * True while a restore has put its data back but not yet erased again the people erased since the backup. Their
  * records are back in the tables until then, so nothing that reads records is answered.
  */
-async function erasingAgain(db: D1Database, now = new Date()): Promise<boolean> {
-  const row = await db.prepare("SELECT 1 AS yes FROM backup_restores WHERE status = 'restored' AND started_at > ? LIMIT 1").bind(iso(new Date(now.getTime() - STALE_AFTER_MS))).first();
-  return row !== null;
+async function erasingAgain(db: D1Database): Promise<boolean> {
+  return (await db.prepare("SELECT 1 AS yes FROM backup_restores WHERE status = 'restored' LIMIT 1").first()) !== null;
 }
 
 /**

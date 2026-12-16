@@ -1,3 +1,4 @@
+import { runningRestore } from "../backups/read-only";
 import { effectiveRoles, isLimitedSalesperson, worksDeals, worksDealsSql } from "../auth/roles";
 import { OWN_RECORDS_KEY, type RecordTable, canSeeRecord } from "../crm/visibility";
 import { sendMail } from "../email/send-mail";
@@ -31,6 +32,8 @@ export interface MailboxRow {
   state: "on" | "paused" | "stopped";
   state_changed_at: string | null;
   synced_until: string;
+  /** JSON array of provider ids: what is read so far of a busy second at synced_until (providers.ts MailListing). */
+  synced_seen: string;
   last_synced_at: string | null;
   excluded: string;
   connected_at: string;
@@ -158,6 +161,16 @@ interface RunContext {
 
 const LINK_COLUMN: Record<Target["table"], string> = { leads: "lead_id", contacts: "contact_id", deals: "deal_id" };
 
+/** True while the mailbox row exists and is on; binds the mailbox id. */
+const MAILBOX_ON = "EXISTS (SELECT 1 FROM mailboxes WHERE id = ? AND state = 'on')";
+/** True unless the email was removed for everyone or by this owner; binds the key twice and the owner id. */
+const NOT_REMOVED =
+  "NOT EXISTS (SELECT 1 FROM synced_emails WHERE message_key = ? AND removed_at IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM synced_email_removals WHERE message_key = ? AND user_id = ?)";
+
+async function removedFor(db: D1Database, key: string, userId: string): Promise<boolean> {
+  return (await db.prepare("SELECT 1 FROM synced_email_removals WHERE message_key = ? AND user_id = ?").bind(key, userId).first()) !== null;
+}
+
 /** Logs one email on its records. Returns 1 when it was added, 0 when it had no records or was logged already. */
 async function logMessage(run: RunContext, message: ListedMessage): Promise<number> {
   const { env, mailbox, owner } = run;
@@ -169,11 +182,16 @@ async function logMessage(run: RunContext, message: ListedMessage): Promise<numb
   const targets = await matchRecords(db, others, run.scope);
   if (targets.length === 0) return 0;
 
-  // Claimed before its text is read. A removed email keeps its claim with removed_at set and is never logged again.
-  // When another mailbox claimed it first, this one still adds it to the records only its owner can open: each
-  // record's row has its own source_ref, so a record that already has the email is skipped.
+  // Claimed before its text is read, and only while the mailbox is still on. A removed email keeps its claim with
+  // removed_at set and is never logged again; one this owner took off their timelines is never logged by their
+  // mailbox again. When another mailbox claimed it first, this one still adds it to the records only its owner can
+  // open: each record's row has its own source_ref, so a record that already has the email is skipped.
   const key = await sha256Hex(message.messageId.trim().toLowerCase());
-  const claim = await db.prepare("INSERT INTO synced_emails (message_key, mailbox_id, created_at) VALUES (?, ?, ?) ON CONFLICT (message_key) DO NOTHING").bind(key, mailbox.id, nowIso()).run();
+  if (await removedFor(db, key, owner.id)) return 0;
+  const claim = await db
+    .prepare(`INSERT INTO synced_emails (message_key, mailbox_id, created_at) SELECT ?, ?, ? WHERE ${MAILBOX_ON} ON CONFLICT (message_key) DO NOTHING`)
+    .bind(key, mailbox.id, nowIso(), mailbox.id)
+    .run();
   const claimedHere = Boolean(claim.meta.changes);
   if (!claimedHere) {
     const existing = await db.prepare("SELECT removed_at FROM synced_emails WHERE message_key = ?").bind(key).first<{ removed_at: string | null }>();
@@ -182,9 +200,10 @@ async function logMessage(run: RunContext, message: ListedMessage): Promise<numb
     const { results: present } = await db.prepare(`SELECT source_ref FROM activities WHERE source_ref IN (${refs.map(() => "?").join(", ")})`).bind(...refs).all<{ source_ref: string }>();
     if (present.length === refs.length) return 0;
   }
-  // Until the rows are in, a claim made here is let go on any failure, so a later run can log the email.
+  // Until the rows are in, a claim made here is let go on any failure, so a later run can log the email. Never a
+  // claim someone removed in the meantime: that row is the record that the email must not come back.
   const release = async () => {
-    if (claimedHere) await db.prepare("DELETE FROM synced_emails WHERE message_key = ?").bind(key).run();
+    if (claimedHere) await db.prepare("DELETE FROM synced_emails WHERE message_key = ? AND mailbox_id = ? AND removed_at IS NULL").bind(key, mailbox.id).run();
   };
   let content;
   try {
@@ -202,9 +221,12 @@ async function logMessage(run: RunContext, message: ListedMessage): Promise<numb
   const inserts = targets.map((t) =>
       db
         .prepare(
+          // Checked again as the rows go in: the owner may have disconnected or removed this email while its text
+          // was being read, and a run that started before must not put it back.
           `INSERT INTO activities (id, type, subject, body, done_at, owner_id, ${LINK_COLUMN[t.table]}, sent_to, sent_to_name, created_at, updated_at, created_by, updated_by,
                                    source_ref, email_direction, synced_from, email_party, attachment_names)
-           VALUES (?, 'email', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           SELECT ?, 'email', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE ${MAILBOX_ON} AND ${NOT_REMOVED}
            ON CONFLICT (source_ref) WHERE source_ref IS NOT NULL DO NOTHING`,
         )
         .bind(
@@ -225,6 +247,10 @@ async function logMessage(run: RunContext, message: ListedMessage): Promise<numb
           mailbox.provider,
           outgoing ? t.person.name || t.person.address : sender,
           content.attachments.length ? JSON.stringify(content.attachments) : null,
+          mailbox.id,
+          key,
+          key,
+          owner.id,
         ),
   );
   let added = 0;
@@ -234,7 +260,9 @@ async function logMessage(run: RunContext, message: ListedMessage): Promise<numb
     await release();
     throw error;
   }
-  return claimedHere || added > 0 ? 1 : 0;
+  // Nothing went in: the mailbox was disconnected or paused, or the email removed, while its text was read.
+  if (added === 0) await release();
+  return added > 0 ? 1 : 0;
 }
 
 /** Marks the mailbox stopped and tells its owner once, when the provider ended the access. */
@@ -288,6 +316,16 @@ async function refreshLatest(env: Env, mailbox: MailboxRow) {
  * One run for one mailbox. Does nothing for a mailbox that is paused, stopped or gone, or whose owner was deactivated
  * or no longer has Admin, Manager or Sales. Returns how many emails it logged.
  */
+/** The stored ids read of a busy second; anything unreadable starts the second over (read again, never logged twice). */
+function parseSeen(stored: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(stored);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function syncMailbox(env: Env, mailboxId: string, now = new Date()): Promise<number> {
   const db = env.DB;
   const mailbox = await db.prepare("SELECT * FROM mailboxes WHERE id = ?").bind(mailboxId).first<MailboxRow>();
@@ -297,6 +335,7 @@ export async function syncMailbox(env: Env, mailboxId: string, now = new Date())
 
   let logged = 0;
   let readUntil = mailbox.synced_until;
+  let seen: string[] = [];
   try {
     const tokens = await refreshLatest(env, mailbox);
     if (tokens.refreshToken) {
@@ -316,9 +355,10 @@ export async function syncMailbox(env: Env, mailboxId: string, now = new Date())
       isColleague: (address) => teammates.has(address) || isExcluded(address, colleagues),
       isBlocked: (address) => isExcluded(address, blocked),
     };
-    const read = await reader.list(mailbox.synced_until, now);
+    const read = await reader.list(mailbox.synced_until, now, parseSeen(mailbox.synced_seen));
     for (const message of read.messages) logged += await logMessage(run, message);
     readUntil = read.readUntil;
+    seen = read.seen;
   } catch (error) {
     if (error instanceof MailboxAccessEnded) {
       await stopMailbox(env, mailbox, owner);
@@ -326,15 +366,30 @@ export async function syncMailbox(env: Env, mailboxId: string, now = new Date())
     }
     throw error;
   }
-  // Never moves back: a slow run that overlapped a newer one can't make the next run read everything again.
+  // Never moves back: a slow run that overlapped a newer one can't make the next run read everything again. Every
+  // expression reads the row as it was, so the ids read follow the second they belong to. Two runs in the same
+  // second keep the last one's: at worst some emails are read again, and none is logged twice.
+  const seenJson = JSON.stringify(seen);
   await db
-    .prepare("UPDATE mailboxes SET synced_until = max(synced_until, ?), last_synced_at = ? WHERE id = ?")
-    .bind(readUntil, now.toISOString(), mailbox.id)
+    .prepare(
+      `UPDATE mailboxes SET synced_seen = CASE WHEN ? >= synced_until THEN ? ELSE synced_seen END,
+              synced_until = max(synced_until, ?), last_synced_at = ? WHERE id = ?`,
+    )
+    .bind(readUntil, seenJson, readUntil, now.toISOString(), mailbox.id)
     .run();
   return logged;
 }
 
 /** The cron's part: one sync job per mailbox that is on. */
+/**
+ * The 5-minute cron. While a restore holds the CRM no runs are queued: each would only wait out the pause, and the
+ * next tick after it queues a fresh one. If the check fails, runs are queued and wait as any job does.
+ */
+export async function queueMailboxSyncsUnlessRestoring(env: Env): Promise<number> {
+  const restoring = await runningRestore(env.DB).then((r) => r !== null, () => false);
+  return restoring ? 0 : queueMailboxSyncs(env);
+}
+
 export async function queueMailboxSyncs(env: Env): Promise<number> {
   const { results } = await env.DB.prepare(`SELECT m.id FROM mailboxes m JOIN users u ON u.id = m.user_id WHERE m.state = 'on' AND u.active = 1 AND ${worksDealsSql("u")}`).all<{ id: string }>();
   // sendBatch takes at most 100 messages.

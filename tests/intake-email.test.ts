@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { type EmailReceivedJob, InboundLimitReached, MAX_EMAIL_BYTES, dmarcPassedFor, forwardedSender, processEmail, receiveEmail } from "../src/intake/email-intake";
+import { type EmailReceivedJob, InboundLimitReached, MAX_EMAIL_BYTES, forwardedSender, processEmail, receiveEmail } from "../src/intake/email-intake";
+import { dmarcPassedFor, firstHeaderField, parseAuthenticationResults, readHeaderBlock } from "../src/intake/authentication-results";
 import { loadTimeline } from "../src/crm/timeline";
 import { handleJobs } from "../src/jobs/queue";
 import { bccByUser, forwardedByUser, htmlOnly, plainFromStranger } from "./fixtures/emails";
@@ -27,11 +28,13 @@ function fakeMessage(raw: string, opts: { to?: string; from?: string; size?: num
   const envelopeFrom = opts.from ?? "omar@haddad-group.example";
   const headers = new Headers();
   const authResults = opts.authResults ?? (opts.authenticated ? [cloudflareAuthResults(envelopeFrom)] : []);
+  // Email Routing prepends its field to the raw message; headers.get would join them all into one string.
   for (const value of authResults) headers.append("Authentication-Results", value);
+  const withAuthResults = authResults.map((value) => `Authentication-Results: ${value}\r\n`).join("") + raw;
   const message = {
     from: envelopeFrom,
     to: opts.to ?? LEADS,
-    raw: new Response(raw).body!,
+    raw: new Response(withAuthResults).body!,
     rawSize: opts.size ?? raw.length,
     headers,
     setReject: (reason: string) => void rejected.push(reason),
@@ -98,18 +101,19 @@ describe("email() handler", () => {
     expect(jobs).toHaveLength(1);
   });
 
-  it("lets a teammate's authenticated mail past a flood that filled the shared limit", async () => {
+  it("counts a teammate's authenticated mail on its own key, past a flood that filled every stranger key", async () => {
     const { env, jobs } = await emailEnv();
     const teammate = await seedUser(env, { role: "sales", email: "dana.reed@lakeview-team.example" });
     const keys: string[] = [];
-    const floodFull: RateLimit = {
+    // A stranger claiming the team's domain filled the address, domain and shared keys.
+    const strangerKeysFull: RateLimit = {
       limit: async ({ key }: { key: string }) => {
         keys.push(key);
-        return { success: key !== "email:all" };
+        return { success: key.startsWith("mail-team:") };
       },
     };
-    await receiveEmail(fakeMessage(plainFromStranger, { from: teammate.email, authenticated: true }).message, { ...env, INTAKE_LIMITER: floodFull });
-    expect(keys).not.toContain("email:all");
+    await receiveEmail(fakeMessage(plainFromStranger, { from: teammate.email, authenticated: true }).message, { ...env, INTAKE_LIMITER: strangerKeysFull });
+    expect(keys).toEqual(["mail-team:dana.reed@lakeview-team.example"]);
     expect(jobs).toHaveLength(1);
   });
 
@@ -299,17 +303,144 @@ describe("dmarcPassedFor", () => {
     expect(dmarcPassedFor("mx.cloudflare.net; spf=pass smtp.mailfrom=sam@acme.example", "acme.example")).toBe(false);
   });
 
-  it("is not fooled by a pass inside a comment, or one contradicted by another result", () => {
-    expect(dmarcPassedFor("mx.cloudflare.net; dmarc=fail (dmarc=pass header.from=acme.example) header.from=acme.example", "acme.example")).toBe(false);
-    // A sender can add its own Authentication-Results header; a non-pass result alongside makes it ambiguous.
-    expect(dmarcPassedFor(`${pass}, mx.cloudflare.net; dmarc=none header.from=acme.example`, "acme.example")).toBe(false);
+  it("trusts only a field that names Cloudflare", () => {
+    expect(dmarcPassedFor("relay.evil.example; dmarc=pass header.from=acme.example", "acme.example")).toBe(false);
+    expect(dmarcPassedFor("mx.cloudflare.net.evil.example; dmarc=pass header.from=acme.example", "acme.example")).toBe(false);
   });
 
-  it("trusts only the header Cloudflare added, which comes first", () => {
-    expect(dmarcPassedFor("relay.evil.example; dmarc=pass header.from=acme.example", "acme.example")).toBe(false);
-    // Cloudflare reported no DMARC result; the pass below it is the sender's own header.
-    expect(dmarcPassedFor("mx.cloudflare.net; spf=pass smtp.mailfrom=sam@acme.example, mx.cloudflare.net; dmarc=pass header.from=acme.example", "acme.example")).toBe(false);
-    expect(dmarcPassedFor(`${pass}, mx.cloudflare.net; dmarc=pass header.from=acme.example`, "acme.example")).toBe(true);
+  it("reads quotes and comments as data, never as structure", () => {
+    expect(dmarcPassedFor("mx.cloudflare.net; dmarc=fail (dmarc=pass header.from=acme.example) header.from=acme.example", "acme.example")).toBe(false);
+    // A quoted "(" can't open a comment that hides the real result.
+    expect(dmarcPassedFor('mx.cloudflare.net; spf=pass smtp.mailfrom="("@evil.example; dmarc=fail header.from=acme.example', "acme.example")).toBe(false);
+    // A quoted ";" or "," can't cut the field short of its pass.
+    expect(dmarcPassedFor('mx.cloudflare.net; spf=pass smtp.mailfrom="a,b;c"@acme.example; dmarc=pass header.from=acme.example', "acme.example")).toBe(true);
+    // A quote or comment left open makes the field unreadable.
+    expect(dmarcPassedFor('mx.cloudflare.net; spf=pass smtp.mailfrom="open@acme.example; dmarc=pass header.from=acme.example', "acme.example")).toBe(false);
+    expect(dmarcPassedFor("mx.cloudflare.net; spf=pass ) dmarc=pass header.from=acme.example", "acme.example")).toBe(false);
+  });
+});
+
+describe("parseAuthenticationResults", () => {
+  const domain = "acme.example";
+  it("counts a DMARC result with a method version like any other", () => {
+    expect(dmarcPassedFor("mx.cloudflare.net; dmarc=pass header.from=acme.example; dmarc/1=fail header.from=acme.example", domain)).toBe(false);
+    expect(dmarcPassedFor("mx.cloudflare.net; dmarc/1=pass header.from=acme.example", domain)).toBe(true);
+  });
+
+  it("treats a field that breaks the grammar as no result", () => {
+    expect(dmarcPassedFor("mx.cloudflare.net nonsense; dmarc=pass header.from=acme.example", domain)).toBe(false);
+    expect(dmarcPassedFor("mx.cloudflare.net; dmarc=pass1 header.from=acme.example", domain)).toBe(false);
+    expect(dmarcPassedFor("mx.cloudflare.net; dmarc=pass x-header.from=acme.example", domain)).toBe(false);
+    expect(dmarcPassedFor("mx.cloudflare.net; dmarc=pass header.from=acme.example garbage", domain)).toBe(false);
+    expect(dmarcPassedFor("mx.cloudflare.net", domain)).toBe(false);
+  });
+
+  it("reads space around the property dot, a quoted authserv-id, a version and the no-result form", () => {
+    expect(dmarcPassedFor("mx.cloudflare.net; dmarc=pass header . from=acme.example", domain)).toBe(true);
+    expect(dmarcPassedFor('"mx.cloudflare.net"; dmarc=pass header.from=acme.example', domain)).toBe(true);
+    expect(dmarcPassedFor("mx.cloudflare.net 1; dmarc=pass header.from=acme.example", domain)).toBe(true);
+    expect(parseAuthenticationResults("mx.cloudflare.net; none")).toEqual({ authservId: "mx.cloudflare.net", results: [] });
+  });
+
+  it("reads every property value form the grammar allows", () => {
+    expect(dmarcPassedFor('mx.cloudflare.net; dmarc=pass header.from=acme.example policy.foo=""', domain)).toBe(true);
+    expect(dmarcPassedFor('mx.cloudflare.net; spf=pass smtp.mailfrom="sam" (comment) @acme.example; dmarc=pass header.from=acme.example', domain)).toBe(true);
+    expect(dmarcPassedFor("mx.cloudflare.net; dmarc=pass header.from=acme.example policy.-rule=x", domain)).toBe(true);
+    expect(dmarcPassedFor("mx.cloudflare.net; spf=pass smtp.mailfrom=jos\u00e9@acme.example; dmarc=pass header.from=acme.example", domain)).toBe(true);
+    expect(dmarcPassedFor('mx.cloudflare.net; spf=pass smtp.mailfrom=sam."smith" (x) . jr@acme.example; dmarc=pass header.from=acme.example', domain)).toBe(true);
+  });
+
+  it("rejects malformed values, separators, reason order and empty results", () => {
+    for (const field of [
+      'mx.cloudflare.net; dmarc=pass header.from=acme."example"',
+      "mx.cloudflare.net; spf=pass smtp.mailfrom=a@@b; dmarc=pass header.from=acme.example",
+      "mx.cloudflare.net; dmarc=pass header.from=acme.example reason=x",
+      "mx.cloudflare.net; dmarc=pass reason=x reason=y header.from=acme.example",
+      'mx.cloudflare.net; dmarc=pass reason="ok"header.from=acme.example',
+      '"mx.cloudflare.net"1; dmarc=pass header.from=acme.example',
+      "mx.cloudflare.net; dmarc=pass header.from=acme.example; none",
+      "mx.cloudflare.net; dmarc=pass header.from=acme.example;",
+      "mx.cloudflare.net; dmarc=pass header.from=evil.example header.from=acme.example",
+      "mx.cloudflare.net; dkim=pass header.b=Ab(c; dmarc=pass header.from=acme.example",
+      "mx.cloudflare.net; spf=pass smtp.mailfrom=sam@ (x) acme.example; dmarc=pass header.from=acme.example",
+      "mx.cloudflare.net; dkim=pass header.i=@example; dmarc=pass header.from=acme.example",
+    ])
+      expect(dmarcPassedFor(field, domain), field).toBe(false);
+    expect(parseAuthenticationResults("mx.cloudflare.net;")).toBeNull();
+  });
+
+  it("keeps the case of property values", () => {
+    expect(parseAuthenticationResults('mx.cloudflare.net; dkim=pass header.b="Ab+c/D="')?.results[0]?.properties.get("header.b")).toBe("Ab+c/D=");
+  });
+
+  it("reads a field shaped like the ones Cloudflare writes", () => {
+    const field =
+      'mx.cloudflare.net; dkim=pass header.d=acme.example header.s=s1 header.b=Ab+c/D=; dmarc=pass header.from=acme.example policy.dmarc=reject; spf=pass (mx.cloudflare.net: domain of sam@acme.example designates 192.0.2.1 as permitted sender) smtp.mailfrom="sam"@acme.example; arc=none smtp.remote-ip=2001:db8::1';
+    expect(dmarcPassedFor(field, domain)).toBe(true);
+    expect(dmarcPassedFor(field.replace("dmarc=pass", "dmarc=fail"), domain)).toBe(false);
+  });
+});
+
+describe("readHeaderBlock", () => {
+  const streamOf = (...chunks: (string | Uint8Array)[]) =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk);
+        controller.close();
+      },
+    });
+  const cap = 256 * 1024;
+
+  it("finds the end of the headers across chunk boundaries, with CRLF or LF", async () => {
+    expect(await readHeaderBlock(streamOf("A: 1\r", "\n\r", "\nbody"))).toBe("A: 1");
+    expect(await readHeaderBlock(streamOf("A: 1\n", "\nbody"))).toBe("A: 1");
+    expect(await readHeaderBlock(streamOf("A: 1\r\nB: 2"))).toBe("A: 1\r\nB: 2");
+  });
+
+  it("stops at an empty first line, so body text never reads as a header", async () => {
+    expect(await readHeaderBlock(streamOf("\r\nAuthentication-Results: mx.cloudflare.net; dmarc=pass header.from=acme.example\r\n\r\n"))).toBe("");
+    expect(await readHeaderBlock(streamOf("\r", "\nAuthentication-Results: x\r\n\r\n"))).toBe("");
+  });
+
+  it("keeps a block of exactly the cap however the break is split, and counts bytes, not characters", async () => {
+    const block = `X: ${"a".repeat(cap - 3)}`;
+    expect(await readHeaderBlock(streamOf(`${block}\r\n\r\nbody`))).toBe(block);
+    expect(await readHeaderBlock(streamOf(`${block}\r`, "\n\r\nbody"))).toBe(block);
+    expect(await readHeaderBlock(streamOf(`${block}a\r\n\r\nbody`))).toBeNull();
+    expect(await readHeaderBlock(streamOf(`X: ${"\u00e9".repeat(140000)}\r\n\r\nbody`))).toBeNull();
+  });
+});
+
+describe("firstHeaderField", () => {
+  it("returns the topmost field, unfolded, and ignores the ones below it", () => {
+    const block = "Authentication-Results: mx.cloudflare.net;\r\n dmarc=pass header.from=acme.example\r\nauthentication-results: mx.cloudflare.net; dmarc=fail\r\nSubject: x";
+    expect(firstHeaderField(block, "Authentication-Results")).toBe("mx.cloudflare.net; dmarc=pass header.from=acme.example");
+    expect(firstHeaderField("Subject: x", "Authentication-Results")).toBeNull();
+    expect(firstHeaderField("Authentication-Results : mx.cloudflare.net; dmarc=fail\r\nAuthentication-Results: x; dmarc=pass", "Authentication-Results")).toBe("mx.cloudflare.net; dmarc=fail");
+  });
+});
+
+describe("Cloudflare's field in the raw message", () => {
+  it("decides from the topmost field only, whatever the sender added below it", async () => {
+    const { env, jobs } = await emailEnv();
+    const sam = await seedUser(env, { role: "sales", email: "sam.raw@acme.example" });
+    // Cloudflare's field failed DMARC; the sender's own pass below it, even one naming Cloudflare, counts for nothing.
+    const forged = fakeMessage(forwardedByUser(sam.email), {
+      from: sam.email,
+      authResults: [cloudflareAuthResults(sam.email, "fail"), "mx.cloudflare.net; dmarc=pass header.from=acme.example", "dmarc=pass header.from=acme.example"],
+    });
+    await receiveEmail(forged.message, env);
+    expect(jobs.at(-1)!.senderAuthenticated).toBe(false);
+    // Cloudflare's pass on top stays a pass, whatever the sender wrote below it.
+    const genuine = fakeMessage(forwardedByUser(sam.email), { from: sam.email, authResults: [cloudflareAuthResults(sam.email), "relay.example; dmarc=fail header.from=acme.example"] });
+    await receiveEmail(genuine.message, env);
+    expect(jobs.at(-1)!.senderAuthenticated).toBe(true);
+    // A header block too long to read whole counts as no result, even with Cloudflare's pass on top.
+    const padded = fakeMessage(`X-Padding: ${"a".repeat(300 * 1024)}\r\n${forwardedByUser(sam.email)}`, { from: sam.email, authResults: [cloudflareAuthResults(sam.email)] });
+    await receiveEmail(padded.message, env);
+    expect(jobs.at(-1)!.senderAuthenticated).toBe(false);
+    // The whole message, Cloudflare's field included, still reaches R2.
+    expect(await (await env.FILES.get(jobs.at(-1)!.key))!.text()).toContain("Authentication-Results: mx.cloudflare.net");
   });
 });
 

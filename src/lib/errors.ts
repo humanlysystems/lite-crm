@@ -13,11 +13,22 @@ export class AppError extends Error {
   }
 }
 
+/**
+ * A failure after a write committed. Callers that charged for the write keep the charge: the write's effects (emails,
+ * an approval round) still happen. The error handler answers with the wrapped failure.
+ */
+export class AfterCommitError extends Error {
+  constructor(readonly failure: unknown) {
+    super(failure instanceof Error ? failure.message : String(failure));
+  }
+}
+
 function envelope(c: Context<AppEnv>, code: string, message: string) {
   return { error: { code, message, requestId: c.get("requestId") ?? "unknown" } };
 }
 
-export const handleError: ErrorHandler<AppEnv> = (err, c) => {
+export const handleError: ErrorHandler<AppEnv> = (thrown, c) => {
+  const err = thrown instanceof AfterCommitError && thrown.failure instanceof Error ? thrown.failure : thrown;
   if (err instanceof AppError) {
     return c.json(envelope(c, err.code, err.message), err.status);
   }

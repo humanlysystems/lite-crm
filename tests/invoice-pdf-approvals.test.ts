@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sendInvoiceApproval } from "../src/notify";
+import { takeSend } from "../src/email/send-allowance";
 import { app } from "../src/app";
 import { hmacSha256Hex, sha256Hex } from "../src/lib/crypto";
 import { SendCommittedError, deliverCommittedSend } from "../src/invoices/send";
@@ -155,6 +157,35 @@ describe("seal", () => {
 });
 
 describe("approval before delivery", () => {
+  it("asks only approvers who can see the invoice's deal when Sales see only their own records", async () => {
+    const { env, cookie, user, jobs } = await sessionAs("sales");
+    const otherRep = await sessionAs("sales");
+    const accounts = await sessionAs("accounts");
+    await grant(env, otherRep.user.id, "can_approve_invoices");
+    await grant(env, accounts.user.id, "can_approve_invoices");
+    await setting(env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [] }));
+    await setting(env, "own_records_only", "1");
+    try {
+      const { dealId } = await wonDeal(env, user.id);
+      const inv = await newInvoice(env, cookie, dealId);
+      expect((await send(env, cookie, inv)).status).toBe(200);
+      const notice = jobs.find((j) => j.type === "notify.invoice_approval") as { userIds: string[] };
+      expect(notice.userIds).toContain(accounts.user.id);
+      expect(notice.userIds).not.toContain(otherRep.user.id);
+      // A queued request naming someone who can't see the deal (queued before they lost sight of it) skips them.
+      const sent: string[] = [];
+      const mailEnv = { ...env, EMAIL: { send: async (m: { to: string }) => void sent.push(m.to) } } as unknown as typeof env;
+      await sendInvoiceApproval(mailEnv, { type: "notify.invoice_approval", invoiceId: inv.id, event: "requested", userIds: [accounts.user.id, otherRep.user.id] });
+      expect(sent).toEqual([accounts.user.email]);
+      // A returned notice carries the comment: it goes only to people who can still see the deal.
+      sent.length = 0;
+      await sendInvoiceApproval(mailEnv, { type: "notify.invoice_approval", invoiceId: inv.id, event: "returned", userIds: [user.id, otherRep.user.id], note: "Fix the total" });
+      expect(sent).toEqual([user.email]);
+    } finally {
+      await env.DB.prepare("DELETE FROM settings WHERE key IN ('own_records_only', 'invoice_approval')").run();
+    }
+  });
+
   it("holds an invoice for any approver, refuses self-approval, and numbers it only on approval", async () => {
     const { env, cookie, user, jobs } = await sessionAs("sales", { name: "Sam Sales" });
     const approver = await sessionAs("accounts", { name: "Nadia Saleh" });
@@ -177,7 +208,18 @@ describe("approval before delivery", () => {
     const list = await json<{ mine: { id: string }[] }>(approver.env, approver.cookie, "GET", "/api/approvals");
     expect(list.body.mine.map((i) => i.id)).toContain(inv.id);
 
+    // The hold dates from the submit; the email it pays for goes out at the approval, so it counts from then.
+    await env.DB.prepare("UPDATE mail_sends SET at = ? WHERE id LIKE ?").bind(new Date(Date.now() - 2 * 86_400_000).toISOString(), `approval:${inv.id}:%`).run();
+    // While the invoice waits, its hold still counts however old it is: 99 other sends fill the allowance.
+    const fill = Array.from({ length: 99 }, (_, i) => env.DB.prepare("INSERT INTO mail_sends (id, user_id, kind, at) VALUES (?, ?, 'record_email', ?)").bind(`fill:${i}`, user.id, new Date().toISOString()));
+    await env.DB.batch(fill);
+    await expect(takeSend(env.DB, user.id, "record_email")).rejects.toMatchObject({ code: "daily_limit" });
+    await env.DB.prepare("DELETE FROM mail_sends WHERE id LIKE 'fill:%'").run();
+    // A hold kept under the old per-invoice id is re-dated the same way.
+    await env.DB.prepare("UPDATE mail_sends SET id = ? WHERE id LIKE ?").bind(`approval:${inv.id}`, `approval:${inv.id}:%`).run();
     const approved = await json<{ invoice: Full }>(approver.env, approver.cookie, "POST", `/api/invoices/${inv.id}/approve`, { note: "Checked" });
+    const hold = await env.DB.prepare("SELECT at FROM mail_sends WHERE id = ?").bind(`approval:${inv.id}`).first<{ at: string }>();
+    expect(Date.now() - Date.parse(hold!.at)).toBeLessThan(60_000);
     expect(approved.body.invoice.status).toBe("sent");
     expect(approved.body.invoice.number).toMatch(/^INV-\d{4}$/);
     expect(approver.jobs.some((j) => j.type === "invoice.deliver")).toBe(true);
@@ -390,6 +432,15 @@ describe("approval before delivery", () => {
     expect(JSON.stringify(history)).not.toContain("total");
   });
 
+  it("keeps a person named twice in one step once, so they can't clear it alone", async () => {
+    const approver = await sessionAs("manager");
+    await grant(approver.env, approver.user.id, "can_approve_invoices");
+    const admin = await sessionAs("admin");
+    const saved = await json<{ steps: string[][] }>(admin.env, admin.cookie, "PUT", "/api/billing/approval", { mode: "off", thresholds: {}, steps: [[approver.user.id, approver.user.id]] });
+    expect(saved.body.steps).toEqual([[approver.user.id]]);
+    await json(admin.env, admin.cookie, "PUT", "/api/billing/approval", { mode: "off", thresholds: {}, steps: [] });
+  });
+
   it("runs named steps in order and returns to draft with a comment", async () => {
     const { env, cookie, user, jobs } = await sessionAs("sales");
     const first = await sessionAs("manager", { name: "First Approver" });
@@ -435,6 +486,37 @@ describe("approval before delivery", () => {
     await send(env, cookie, inv);
     expect((await json(ana.env, ana.cookie, "POST", `/api/invoices/${inv.id}/approve`, {})).body).toMatchObject({ invoice: { status: "awaiting_approval" } });
     expect((await json<Err>(ana.env, ana.cookie, "POST", `/api/invoices/${inv.id}/approve`, {})).body.error.code).toBe("not_your_step");
+    expect((await json<{ invoice: Full }>(ben.env, ben.cookie, "POST", `/api/invoices/${inv.id}/approve`, {})).body.invoice.status).toBe("sent");
+  });
+
+  it("opens a step to any approver when the person it names lost the right to approve, or is the one sending", async () => {
+    const { env, cookie, user } = await sessionAs("sales");
+    const ana = await sessionAs("accounts", { name: "Ana Approver" });
+    const ben = await sessionAs("manager", { name: "Ben Approver" });
+    await grant(env, ana.user.id, "can_approve_invoices");
+    await grant(env, ben.user.id, "can_approve_invoices");
+    await grant(env, user.id, "can_approve_invoices");
+    await setting(env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [[ana.user.id], [user.id]] }));
+    await env.DB.prepare("UPDATE users SET can_approve_invoices = 0 WHERE id = ?").bind(ana.user.id).run();
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    const { results } = await env.DB.prepare("SELECT user_id FROM route_recipients WHERE subject_id = ? AND status = 'waiting' ORDER BY step").bind(inv.id).all<{ user_id: string | null }>();
+    expect(results.map((r) => r.user_id)).toEqual([null, null]);
+    expect((await json(ben.env, ben.cookie, "POST", `/api/invoices/${inv.id}/approve`, {})).status).toBe(200);
+    expect((await json<{ invoice: Full }>(ana.env, ana.cookie, "POST", `/api/invoices/${inv.id}/approve`, {})).status).toBe(403);
+  });
+
+  it("opens a waiting step to any approver when the person it names loses the right to approve", async () => {
+    const { env, cookie, user } = await sessionAs("sales");
+    const ana = await sessionAs("accounts", { name: "Ana Approver" });
+    const ben = await sessionAs("manager", { name: "Ben Approver" });
+    const admin = await sessionAs("admin");
+    await grant(env, ana.user.id, "can_approve_invoices");
+    await grant(env, ben.user.id, "can_approve_invoices");
+    await setting(env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [[ana.user.id]] }));
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    expect((await json(admin.env, admin.cookie, "PATCH", `/api/users/${ana.user.id}`, { canApproveInvoices: false })).status).toBe(200);
     expect((await json<{ invoice: Full }>(ben.env, ben.cookie, "POST", `/api/invoices/${inv.id}/approve`, {})).body.invoice.status).toBe("sent");
   });
 

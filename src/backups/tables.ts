@@ -14,9 +14,10 @@ const LEFT_OUT = new Set(["sessions", "login_tokens", "webauthn_challenges", "oa
  * In the backup, but a restore leaves them as they are now (mock backups, frame 2): people and their sign-in
  * methods, so nobody is locked out and nobody removed comes back; API keys, which act as a person; outgoing and
  * incoming webhooks, whose secrets an Admin may have changed since (a restore must never bring back an old one);
- * and the audit log, which records what happened, including the restore itself, and is never rewound.
+ * and the audit log, which records what happened, including the restore itself, and is never rewound. Also the
+ * synced emails people took off their timelines: a restore must not let those come back.
  */
-export const KEPT_AS_NOW = new Set(["users", "passkeys", "api_keys", "webhooks", "inbound_hooks", "audit_log"]);
+export const KEPT_AS_NOW = new Set(["users", "passkeys", "api_keys", "webhooks", "inbound_hooks", "audit_log", "synced_email_removals"]);
 
 export const KEEP_DAYS_KEY = "backup_keep_days";
 

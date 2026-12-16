@@ -3,6 +3,8 @@ import { COMPANY_NAME_KEY, getSetting, getTimeZone } from "./settings-repo";
 import { DAY, iso, nowIso } from "./lib/time";
 import type { ApprovalNotifyJob } from "./invoices/approvals";
 import { formatAmount } from "./invoices/render";
+import { peopleWhoCanSee } from "./crm/visibility";
+import type { Role } from "./types";
 
 /** Queued when a lead is given to someone other than the person giving it (design §5). */
 export interface LeadAssignedJob {
@@ -187,11 +189,41 @@ export async function remindDueTasks(env: Env, now = new Date()): Promise<{ sent
   return { sent, skipped };
 }
 
+/**
+ * Of the people a queued "please approve" names, those who still may act and see it when the email goes out: an
+ * active approver who is named on a waiting row of the step now open, or who can see the invoice's deal.
+ */
+async function approversToAsk(db: D1Database, invoice: { id: string; deal_id: string | null }, userIds: readonly string[]): Promise<string[]> {
+  if (!userIds.length) return [];
+  const { results } = await db
+    .prepare(
+      `SELECT u.id, u.role, u.extra_roles,
+              EXISTS (SELECT 1 FROM route_recipients r WHERE r.subject_type = 'invoice' AND r.subject_id = ?1 AND r.status = 'waiting' AND r.user_id = u.id
+                        AND r.step = (SELECT min(step) FROM route_recipients WHERE subject_type = 'invoice' AND subject_id = ?1 AND status = 'waiting')) AS named
+         FROM users u WHERE u.active = 1 AND u.can_approve_invoices = 1 AND u.id IN (SELECT value FROM json_each(?2))`,
+    )
+    // One JSON value, not one parameter per person: D1 limits the parameters of a statement.
+    .bind(invoice.id, JSON.stringify(userIds))
+    .all<{ id: string; role: Role; extra_roles: string | null; named: number }>();
+  const seeing = new Set(await peopleWhoCanSee(db, results.filter((u) => u.named !== 1), "deals", invoice.deal_id));
+  return results.filter((u) => u.named === 1 || seeing.has(u.id)).map((u) => u.id);
+}
+
+/** Of these people, those still active and able to see the invoice's deal: a returned notice carries its comment. */
+async function peopleStillSeeing(db: D1Database, invoice: { deal_id: string | null }, userIds: readonly string[]): Promise<string[]> {
+  if (!userIds.length) return [];
+  const { results } = await db
+    .prepare("SELECT id, role, extra_roles FROM users WHERE active = 1 AND id IN (SELECT value FROM json_each(?))")
+    .bind(JSON.stringify(userIds))
+    .all<{ id: string; role: Role; extra_roles: string | null }>();
+  return peopleWhoCanSee(db, results, "deals", invoice.deal_id);
+}
+
 /** "Please approve" to each approver of an opened step, or "returned" to the submitter (Plan 9b). */
 export async function sendInvoiceApproval(env: Env, job: ApprovalNotifyJob): Promise<void> {
-  const invoice = await env.DB.prepare("SELECT id, kind, status, currency, total_minor, bill_to FROM invoices WHERE id = ?")
+  const invoice = await env.DB.prepare("SELECT id, kind, status, currency, total_minor, bill_to, deal_id FROM invoices WHERE id = ?")
     .bind(job.invoiceId)
-    .first<{ id: string; kind: string; status: string; currency: string; total_minor: number; bill_to: string }>();
+    .first<{ id: string; kind: string; status: string; currency: string; total_minor: number; bill_to: string; deal_id: string | null }>();
   if (!invoice) return;
   // Stale job: the invoice was approved, returned or sent back since. Nothing to ask anyone.
   if (job.event === "requested" && invoice.status !== "awaiting_approval") return;
@@ -199,7 +231,8 @@ export async function sendInvoiceApproval(env: Env, job: ApprovalNotifyJob): Pro
   const what = invoice.kind === "credit_note" ? "credit note" : "invoice";
   const amount = `${invoice.currency} ${formatAmount(invoice.total_minor, invoice.currency)}`;
   const link = `${env.APP_ORIGIN}/invoices/${invoice.id}`;
-  for (const userId of job.userIds) {
+  const userIds = job.event === "requested" ? await approversToAsk(env.DB, invoice, job.userIds) : await peopleStillSeeing(env.DB, invoice, job.userIds);
+  for (const userId of userIds) {
     const to = await recipient(env.DB, userId);
     if (!to) continue;
     if (job.event === "requested") {

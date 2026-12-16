@@ -1,11 +1,12 @@
 import { auditStatement } from "../audit";
 import type { Role } from "../types";
 import { emitSafely } from "../events";
-import { relatedScopeOfUser } from "../crm/visibility";
+import { type RecordTable, peopleWhoCanSee, relatedScopeOfUser } from "../crm/visibility";
 import { DEFAULT_PROFILE_ID_SQL } from "../invoices/billing-settings";
 import { dataUrl } from "../invoices/images";
 import { sha256Hex } from "../lib/crypto";
-import { AppError } from "../lib/errors";
+import { AfterCommitError, AppError } from "../lib/errors";
+import { takeSend } from "../email/send-allowance";
 import { newId } from "../lib/ids";
 import { DAY, HOUR, nowIso } from "../lib/time";
 import { embeddedFontCss, htmlToPdf } from "../pdf/browser";
@@ -265,9 +266,12 @@ export async function sendDocument(env: Env, documentId: string, version: number
     ),
     ...rows.map((r) =>
       env.DB.prepare(
+        // A named approver who lost the right to approve or was deactivated after the checks above becomes "any
+        // approver", checked as the batch commits, so the step can't wait on someone who will never act.
         `INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, email, name, token_hash, created_at)
-         SELECT ?, 'document', ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard}`,
-      ).bind(r.id, documentId, r.step, r.role, r.userId, r.email, r.name, r.tokenHash, at, documentId, at, actorId),
+         SELECT ?, 'document', ?, ?, ?, CASE WHEN ? = 'approve' THEN (SELECT id FROM users WHERE id = ? AND active = 1 AND can_approve_documents = 1 AND id != ?) ELSE ? END,
+                ?, ?, ?, ? WHERE ${guard}`,
+      ).bind(r.id, documentId, r.step, r.role, r.role, r.userId, actorId, r.userId, r.email, r.name, r.tokenHash, at, documentId, at, actorId),
     ),
     env.DB.prepare(`INSERT INTO doc_events (id, document_id, kind, detail, at) SELECT ?, ?, 'sent', ?, ? WHERE ${guard}`).bind(
       newId(),
@@ -292,13 +296,17 @@ export async function sendDocument(env: Env, documentId: string, version: number
   const results = await env.DB.batch(statements);
   if (results[0]!.meta.changes !== 1) throw new AppError(409, "stale", "This document changed since you opened it. Reload and try again.");
   try {
-    await queue(env, { type: "document.sent", documentId });
+    try {
+      await queue(env, { type: "document.sent", documentId });
+    } catch (error) {
+      // Saved and sent in the app's eyes; the cron's reminder pass opens the step if the job never ran.
+      console.error(JSON.stringify({ level: "error", job: "document.sent", message: error instanceof Error ? error.message : String(error) }));
+    }
+    await emitDocument(env, "document.sent", documentId);
+    return await loadDocument(env.DB, documentId);
   } catch (error) {
-    // Saved and sent in the app's eyes; the cron's reminder pass opens the step if the job never ran.
-    console.error(JSON.stringify({ level: "error", job: "document.sent", message: error instanceof Error ? error.message : String(error) }));
+    throw new AfterCommitError(error);
   }
-  await emitDocument(env, "document.sent", documentId);
-  return loadDocument(env.DB, documentId);
 }
 
 // --- After Send: original PDF, then open the step ------------------------------------------------------
@@ -329,13 +337,21 @@ export async function prepareSentDocument(env: Env, documentId: string): Promise
   await openCurrentStep(env, doc);
 }
 
-/** Who gets the "please approve" email for an approve row: the named person, or every document approver. */
-async function approverEmails(db: D1Database, row: DocRouteRow, senderId: string | null): Promise<string[]> {
+const SUBJECT_TABLES: Record<DocumentRow["subject_type"], RecordTable> = { lead: "leads", contact: "contacts", deal: "deals" };
+
+/**
+ * Who gets the "please approve" email for an approve row: the named person (the rule chose them, so they may open
+ * it), or every document approver who can see the document's record.
+ */
+async function approverEmails(db: D1Database, doc: DocumentRow, row: DocRouteRow, senderId: string | null): Promise<string[]> {
+  type Approver = { id: string; email: string; notify_email: number; role: Role; extra_roles: string | null };
+  const columns = "id, email, notify_email, role, extra_roles";
   const query = row.user_id
-    ? db.prepare("SELECT id, email, notify_email FROM users WHERE id = ? AND active = 1").bind(row.user_id)
-    : db.prepare("SELECT id, email, notify_email FROM users WHERE can_approve_documents = 1 AND active = 1");
-  const { results } = await query.all<{ id: string; email: string; notify_email: number }>();
-  return results.filter((u) => u.id !== senderId && u.notify_email === 1).map((u) => u.email);
+    ? db.prepare(`SELECT ${columns} FROM users WHERE id = ? AND active = 1 AND can_approve_documents = 1`).bind(row.user_id)
+    : db.prepare(`SELECT ${columns} FROM users WHERE can_approve_documents = 1 AND active = 1`);
+  const results = (await query.all<Approver>()).results.filter((u) => u.id !== senderId && u.notify_email === 1);
+  const allowed = new Set(row.user_id ? results.map((u) => u.id) : await peopleWhoCanSee(db, results, SUBJECT_TABLES[doc.subject_type], doc.subject_id));
+  return results.filter((u) => allowed.has(u.id)).map((u) => u.email);
 }
 
 /**
@@ -359,7 +375,7 @@ export async function openCurrentStep(env: Env, doc: DocumentRow): Promise<void>
 async function tell(env: Env, doc: DocumentRow, row: DocRouteRow, reminder: boolean): Promise<void> {
   try {
     if (row.role === "sign") await emailSignRequest(env, { email: row.email, name: row.name, recipientId: row.id }, doc.title, reminder);
-    else if (row.role === "approve") for (const to of await approverEmails(env.DB, row, doc.sender_id)) await emailApprovalRequest(env, to, doc.title, doc.id, reminder);
+    else if (row.role === "approve") for (const to of await approverEmails(env.DB, doc, row, doc.sender_id)) await emailApprovalRequest(env, to, doc.title, doc.id, reminder);
   } catch (error) {
     console.error(JSON.stringify({ level: "error", job: "document.tell", message: error instanceof Error ? error.message : String(error) }));
   }
@@ -438,10 +454,12 @@ export async function returnDocument(env: Env, documentId: string, actor: { id: 
 
 // --- Advancing the route --------------------------------------------------------------------------------
 
-async function senderEmail(db: D1Database, senderId: string | null): Promise<string | null> {
-  if (!senderId) return null;
-  const row = await db.prepare("SELECT email, active FROM users WHERE id = ?").bind(senderId).first<{ email: string; active: number }>();
-  return row?.active === 1 ? row.email : null;
+/** The sender's address for notices about this document, while they are active and can still see its record. */
+async function senderEmail(db: D1Database, doc: Pick<DocumentRow, "sender_id" | "subject_type" | "subject_id">): Promise<string | null> {
+  if (!doc.sender_id) return null;
+  const row = await db.prepare("SELECT id, email, role, extra_roles FROM users WHERE id = ? AND active = 1").bind(doc.sender_id).first<{ id: string; email: string; role: Role; extra_roles: string | null }>();
+  if (!row) return null;
+  return (await peopleWhoCanSee(db, [row], SUBJECT_TABLES[doc.subject_type], doc.subject_id)).length ? row.email : null;
 }
 
 const cancelWaiting = (db: D1Database, documentId: string) =>
@@ -476,7 +494,7 @@ export async function advance(env: Env, documentId: string, actorEmail: string):
       ).bind(documentId, round),
     ]);
     if (update!.meta.changes !== 1) return;
-    const to = await senderEmail(env.DB, doc.sender_id);
+    const to = await senderEmail(env.DB, doc);
     if (to) await emailSender(env, to, doc.title, documentId, declined ? "declined" : "returned", stopper.note, stopper.name || actorEmail).catch(logEmail);
     if (declined) await emitDocument(env, "document.declined", documentId, { reason: stopper.note });
     return;
@@ -558,26 +576,41 @@ export async function completeDocument(env: Env, documentId: string): Promise<vo
     await auditStatement(env.DB, { actorId: null, action: "document.seal_applied", objectType: "document", objectId: doc.id, detail: { sealKey: seal.key } }).run();
   }
 
-  // A colleague named on the route who was deactivated or deleted since doesn't get the signed PDF.
-  const goneIds = await inactiveUserIds(env.DB, route.map((r) => r.user_id));
-  const recipients = [
-    ...new Set(route.filter((r) => (r.role === "sign" || r.role === "copy") && !(r.user_id && goneIds.has(r.user_id))).map((r) => r.email).filter(Boolean)),
-  ];
-  for (const to of recipients) await emailFinal(env, to, doc.title, bytes).catch(logEmail);
-  const sender = await senderEmail(env.DB, doc.sender_id);
-  if (sender && !recipients.includes(sender)) await emailSender(env, sender, doc.title, doc.id, "completed", "", "").catch(logEmail);
+  // A colleague named on the route who was deactivated or deleted since, or who can no longer see the record,
+  // doesn't get the signed PDF.
+  const goneIds = await colleaguesWithoutAccess(env.DB, doc, route.map((r) => r.user_id));
+  const receiving = route.filter((r) => (r.role === "sign" || r.role === "copy") && !(r.user_id && goneIds.has(r.user_id)) && r.email);
+  // Colleague rows carry the address as the user typed it and outside rows a lowercased one, so one person can show up
+  // in two cases: compare addresses with ASCII letters lowercased. Only A-Z is folded, so no Unicode case mapping
+  // (the Kelvin sign to "k", say) can merge two different addresses. Each address is sent to once, spelled as first seen.
+  const addressKey = (email: string) => email.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  const recipientsByKey = new Map<string, string>();
+  for (const r of receiving) if (!recipientsByKey.has(addressKey(r.email))) recipientsByKey.set(addressKey(r.email), r.email);
+  const recipients = [...recipientsByKey.values()];
+  const delivered = new Set<string>();
+  for (const to of recipients) {
+    await emailFinal(env, to, doc.title, bytes).then(() => delivered.add(addressKey(to)), logEmail);
+  }
+  // Which route rows the signed PDF went to, for the document's "after completion" list: some rows are skipped and
+  // a send can fail. Row ids, not addresses: the audit log keeps no email address in clear.
+  const rowIds = receiving.filter((r) => delivered.has(addressKey(r.email))).map((r) => r.id);
+  await auditStatement(env.DB, { actorId: null, action: "document.final_emailed", objectType: "document", objectId: doc.id, detail: { rowIds } }).run().catch(logEmail);
+  const sender = await senderEmail(env.DB, doc);
+  if (sender && !delivered.has(addressKey(sender))) await emailSender(env, sender, doc.title, doc.id, "completed", "", "").catch(logEmail);
   await emitDocument(env, "document.completed", doc.id);
   await runOnComplete(env, doc);
 }
 
-async function inactiveUserIds(db: D1Database, ids: (string | null)[]): Promise<Set<string>> {
+/** Of these colleagues, those who are no longer active (or no longer exist) or can no longer see the document's record. */
+async function colleaguesWithoutAccess(db: D1Database, doc: Pick<DocumentRow, "subject_type" | "subject_id">, ids: (string | null)[]): Promise<Set<string>> {
   const named = [...new Set(ids.filter((id): id is string => id !== null))];
   if (named.length === 0) return new Set();
   const { results } = await db
-    .prepare(`SELECT id FROM users WHERE active = 0 AND id IN (SELECT value FROM json_each(?))`)
+    .prepare("SELECT id, role, extra_roles FROM users WHERE active = 1 AND id IN (SELECT value FROM json_each(?))")
     .bind(JSON.stringify(named))
-    .all<{ id: string }>();
-  return new Set(results.map((r) => r.id));
+    .all<{ id: string; role: Role; extra_roles: string | null }>();
+  const seeing = new Set(await peopleWhoCanSee(db, results, SUBJECT_TABLES[doc.subject_type], doc.subject_id));
+  return new Set(named.filter((id) => !seeing.has(id)));
 }
 
 /** The task "Create a task" makes once everyone has signed; the draft's checkbox shows the same words. */
@@ -626,7 +659,8 @@ async function runOnComplete(env: Env, doc: DocumentRow): Promise<void> {
     if (onComplete.createTask) {
       const deal = await env.DB.prepare("SELECT owner_id FROM deals WHERE id = ?").bind(doc.subject_id).first<{ owner_id: string | null }>();
       const taskId = newId();
-      const ownerId = deal?.owner_id ?? doc.sender_id;
+      // With no deal owner the sender follows up, but only while they can still see the deal.
+      const ownerId = deal?.owner_id ?? ((await colleaguesWithoutAccess(env.DB, doc, [doc.sender_id])).size ? null : doc.sender_id);
       const subject = completionTaskSubject(doc.title);
       await env.DB.batch([
         env.DB.prepare("INSERT INTO activities (id, type, subject, body, due_at, owner_id, deal_id, created_at, updated_at) VALUES (?, 'task', ?, '', ?, ?, ?, ?, ?)").bind(
@@ -685,6 +719,16 @@ export async function reopenDeclinedDocument(env: Env, documentId: string, actor
   return loadDocument(env.DB, documentId);
 }
 
+/**
+ * How many sends from the daily allowance one Send takes: two per signer (the request, then the signed PDF) and one per
+ * copy (the signed PDF), the mail that goes to addresses the sender types. Approval requests go to our own users and
+ * aren't counted.
+ */
+export const outsideMailCount = (route: readonly { role: string }[]): number => route.reduce((n, r) => n + (r.role === "sign" ? 2 : r.role === "copy" ? 1 : 0), 0);
+
+/** How many sends one reminder takes: one per signer still waiting. */
+export const reminderMailCount = (route: readonly DocRouteRow[]): number => openRows(route).filter((r) => r.role === "sign").length;
+
 /** How soon after a reminder (sent by hand or on schedule) a person may send another: each one emails every open signer. */
 export const MANUAL_REMIND_GAP = HOUR;
 
@@ -695,24 +739,46 @@ async function claimManualReminder(db: D1Database, doc: DocumentRow, at: string)
   if (claim.meta.changes !== 1) throw new AppError(429, "reminded_recently", "A reminder went out in the last hour. Send another after that.");
 }
 
+/** Takes `count` outside emails from someone's allowance and returns how to give them back. */
+export type TakeSends = (count: number) => Promise<() => Promise<void>>;
+
 /** Emails everyone whose step is open again. Signers get the same link as before. */
-export async function remindDocument(env: Env, doc: DocumentRow, actorId: string | null): Promise<number> {
+export async function remindDocument(env: Env, doc: DocumentRow, actorId: string | null, takeSends: TakeSends): Promise<number> {
   if (doc.status !== "sent" && doc.status !== "partially_signed") throw new AppError(409, "not_live", "Only a document out for signing can be reminded.");
   if (!doc.original_sha256) {
-    // The job after Send never finished (Browser Run was down): try it again instead of reminding.
-    await queue(env, { type: "document.sent", documentId: doc.id });
+    // The job after Send never finished (Browser Run was down): try it again instead of reminding. It renders a PDF
+    // and sends nothing, so it is not charged, but it takes the reminder's slot: at most one try an hour by hand,
+    // and one per reminder interval on schedule.
+    const at = nowIso();
+    await claimManualReminder(env.DB, doc, at);
+    try {
+      await queue(env, { type: "document.sent", documentId: doc.id });
+    } catch (error) {
+      // Nothing was queued, so the slot goes back: the sender can try again at once.
+      await env.DB.prepare("UPDATE documents SET last_reminded_at = ? WHERE id = ? AND last_reminded_at = ?").bind(doc.last_reminded_at, doc.id, at).run();
+      throw error;
+    }
     return 0;
   }
   const at = nowIso();
-  const open = openRows(await loadDocRoute(env.DB, doc.id));
-  if (actorId !== null) await claimManualReminder(env.DB, doc, at);
+  const route = await loadDocRoute(env.DB, doc.id);
+  const open = openRows(route);
+  // Charged for the exact route these emails go to, read once above.
+  const giveBack = await takeSends(reminderMailCount(route));
+  try {
+    if (actorId !== null) await claimManualReminder(env.DB, doc, at);
+  } catch (error) {
+    await giveBack();
+    throw error;
+  }
   try {
     // Unlock before the email goes out, so the signer can ask for a code as soon as it arrives.
     if (actorId !== null) await unlockSignerCodes(env.DB, open);
     for (const row of open) await tell(env, doc, row, true);
   } catch (error) {
-    // Nothing went out, so give the claim back: the sender can try again at once rather than in an hour.
+    // Nothing went out, so give the claim and the sends back: the sender can try again at once rather than in an hour.
     if (actorId !== null) await env.DB.prepare("UPDATE documents SET last_reminded_at = ? WHERE id = ? AND last_reminded_at = ?").bind(doc.last_reminded_at, doc.id, at).run();
+    await giveBack();
     throw error;
   }
   await env.DB.batch([
@@ -753,8 +819,15 @@ export async function remindAndExpireDocuments(env: Env, now = new Date()): Prom
     const every = parseOptions(doc.options).remindEveryDays;
     const last = Date.parse(doc.last_reminded_at ?? doc.sent_at ?? at);
     if (every > 0 && now.getTime() - last >= every * DAY) {
-      await remindDocument(env, doc, null);
-      reminded++;
+      // Charged to the sender like a reminder sent by hand. With no sender left, or their allowance used up, the
+      // reminder waits for a later pass instead of going out uncounted.
+      const senderId = doc.sender_id;
+      if (!senderId) continue;
+      try {
+        if ((await remindDocument(env, doc, null, (count) => takeSend(env.DB, senderId, "document_reminder", newId(), count))) > 0) reminded++;
+      } catch (error) {
+        if (!(error instanceof AppError && error.status === 429)) throw error;
+      }
     }
   }
   return { expired: dueToExpire.length, reminded };

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readBackupFile } from "../src/backups/create";
 import { KEPT_AS_NOW, backedUpTables } from "../src/backups/tables";
 import { runScheduledBackups } from "../src/backups/schedule";
+import { finish } from "../src/backups/restore";
 import { handleJobs, type Job } from "../src/jobs/queue";
 import { ageSessions, call, json, seedUser, sessionAs, signIn } from "./helpers";
 
@@ -262,6 +263,85 @@ describe("backups", () => {
     for (const job of restoreJob) await runJob(admin, job);
     expect(await admin.env.DB.prepare("SELECT 1 FROM activities WHERE id = 'sent-to-only'").first()).toBeNull();
     expect((await json(admin.env, admin.cookie, "GET", "/api/leads")).status).toBe(200);
+  });
+
+  it("stays paused past the usual window until people are erased again, and the cron finishes it", async () => {
+    const admin = await sessionAs("admin");
+    const address = "wren.hale@cobalt.example";
+    const at = new Date().toISOString();
+    await admin.env.DB.prepare("INSERT INTO webhooks (id, url, events, secret_encrypted, created_by, created_at, updated_at) VALUES ('rw-1', 'https://hooks.example/crm', '[\"lead.created\"]', 'x', ?, ?, ?)")
+      .bind(admin.user.id, at, at)
+      .run();
+    const payload = JSON.stringify({ event: "lead.created", data: { email: address } });
+    await admin.env.DB.prepare("INSERT INTO webhook_deliveries (id, webhook_id, event_id, event, payload, created_at, updated_at) VALUES ('rd-1', 'rw-1', 'e-1', 'lead.created', ?, ?, ?)").bind(payload, at, at).run();
+    const backupId = await backUpNow(admin);
+    expect((await json(admin.env, admin.cookie, "POST", "/api/privacy/erase", { email: address, confirm: address })).status).toBe(200);
+    expect(await admin.env.DB.prepare("SELECT 1 FROM webhook_deliveries WHERE id = 'rd-1'").first()).toBeNull();
+
+    expect((await restore(admin, backupId)).status).toBe(202);
+    admin.jobs.splice(0);
+    // Data back long ago, never erased again (its job gave up): still paused, and nothing marks it failed.
+    const old = new Date(Date.now() - 60 * 60_000).toISOString();
+    await admin.env.DB.prepare("UPDATE backup_restores SET status = 'restored', started_at = ?, detail = json_set(detail, '$.backupCreatedAt', (SELECT created_at FROM backups WHERE id = ?)) WHERE status = 'running'")
+      .bind(old, backupId)
+      .run();
+    await admin.env.DB.prepare("INSERT INTO webhook_deliveries (id, webhook_id, event_id, event, payload, created_at, updated_at) VALUES ('rd-1', 'rw-1', 'e-1', 'lead.created', ?, ?, ?)").bind(payload, at, at).run();
+    const status = async () => (await admin.env.DB.prepare("SELECT status FROM backup_restores WHERE backup_id = ?").bind(backupId).first<{ status: string }>())?.status;
+    expect((await list(admin)).status).toBe(503);
+    expect(await status()).toBe("restored");
+    expect((await json<Err>(admin.env, admin.cookie, "GET", "/api/leads")).status).toBe(503);
+    expect((await json<Err>(admin.env, admin.cookie, "POST", "/api/leads", { name: "Paused" })).status).toBe(503);
+
+    await runScheduledBackups(admin.env);
+    expect(await admin.env.DB.prepare("SELECT 1 FROM webhook_deliveries WHERE id = 'rd-1'").first()).toBeNull();
+    expect(await status()).toBe("done");
+    expect((await json(admin.env, admin.cookie, "GET", "/api/leads")).status).toBe(200);
+  });
+
+  it("changes nothing when the restore job runs after its window", async () => {
+    const admin = await sessionAs("admin");
+    const id = await backUpNow(admin);
+    await lead(admin, { name: "Late Lane" });
+    expect((await restore(admin, id)).status).toBe(202);
+    await admin.env.DB.prepare("UPDATE backup_restores SET started_at = ? WHERE status = 'running'").bind(new Date(Date.now() - 11 * 60_000).toISOString()).run();
+    await runQueued(admin);
+    expect(await leadNames(admin)).toContain("Late Lane");
+    expect((await admin.env.DB.prepare("SELECT status FROM backup_restores WHERE backup_id = ?").bind(id).first<{ status: string }>())?.status).toBe("failed");
+  });
+
+  it("keeps synced emails removed since the backup off the records", async () => {
+    const admin = await sessionAs("admin");
+    const rep = await sessionAs("sales");
+    const leadId = await lead(admin, { name: "Sage Holt" });
+    const at = new Date().toISOString();
+    const insert = "INSERT INTO activities (id, type, subject, body, lead_id, source_ref, created_at, updated_at, created_by) VALUES (?, 'email', 'Hi', 'Hi', ?, ?, ?, ?, ?)";
+    await admin.env.DB.batch([
+      admin.env.DB.prepare(insert).bind("for-all", leadId, "sync:k-all:leads:x", at, at, admin.user.id),
+      admin.env.DB.prepare(insert).bind("for-rep", leadId, "sync:k-rep:leads:x", at, at, rep.user.id),
+      admin.env.DB.prepare(insert).bind("kept", leadId, "sync:k-kept:leads:x", at, at, rep.user.id),
+      admin.env.DB.prepare("INSERT INTO synced_emails (message_key, mailbox_id, created_at) VALUES ('k-all', 'mb', ?)").bind(at),
+    ]);
+    const backupId = await backUpNow(admin);
+    await admin.env.DB.batch([
+      admin.env.DB.prepare("UPDATE synced_emails SET removed_at = ? WHERE message_key = 'k-all'").bind(at),
+      admin.env.DB.prepare("INSERT INTO synced_email_removals (message_key, user_id, created_at) VALUES ('k-rep', ?, ?)").bind(rep.user.id, at),
+      admin.env.DB.prepare("DELETE FROM activities WHERE id IN ('for-all', 'for-rep')"),
+    ]);
+    expect((await restore(admin, backupId)).status).toBe(202);
+    await runQueued(admin);
+    const left = await admin.env.DB.prepare("SELECT id FROM activities WHERE id IN ('for-all', 'for-rep', 'kept')").all<{ id: string }>();
+    expect(left.results.map((r) => r.id)).toEqual(["kept"]);
+    expect(await admin.env.DB.prepare("SELECT 1 FROM synced_emails WHERE message_key = 'k-all' AND removed_at IS NOT NULL").first()).not.toBeNull();
+  });
+
+  it("a late failure can't end a restore whose data is back but not yet erased again", async () => {
+    const admin = await sessionAs("admin");
+    await admin.env.DB.prepare("INSERT INTO backup_restores (id, backup_id, status, started_by, started_at) VALUES ('late', 'b-late', 'restored', ?, ?)").bind(admin.user.id, new Date().toISOString()).run();
+    await finish(admin.env.DB, { id: "late", backup_id: "b-late", started_by: admin.user.id }, "failed", { error: "late" });
+    const row = await admin.env.DB.prepare("SELECT status FROM backup_restores WHERE id = 'late'").first<{ status: string }>();
+    await admin.env.DB.prepare("DELETE FROM backup_restores WHERE id = 'late'").run();
+    expect(row?.status).toBe("restored");
+    expect(await admin.env.DB.prepare("SELECT 1 FROM audit_log WHERE action = 'backup.restore_failed' AND object_id = 'b-late'").first()).toBeNull();
   });
 
   it("needs a recent sign-in to download", async () => {

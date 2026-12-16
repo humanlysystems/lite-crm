@@ -1,12 +1,13 @@
 import { auditStatement, auditStatementAfterChange } from "../audit";
-import { AppError } from "../lib/errors";
+import { AfterCommitError, AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
 import { currentStep } from "../routing/engine";
 import type { Role } from "../types";
+import { peopleWhoCanSee } from "../crm/visibility";
 import { getInvoiceApproval, needsApproval } from "./billing-settings";
 import { type InvoiceRow, approvalBasis, loadInvoice } from "./repo";
-import { giveBackApprovalSend } from "../email/send-allowance";
+import { giveBackApprovalSendStatement, redateApprovalSendStatement } from "../email/send-allowance";
 import { SendCommittedError, afterSend, assertReadyToSend, deliverCommittedSend, sealCheck, sendInvoice } from "./send";
 
 // Approval before delivery (design §7), on the routing table shared with documents (design §8).
@@ -63,14 +64,18 @@ async function canApprove(db: D1Database, userId: string): Promise<boolean> {
   return row?.can_approve_invoices === 1;
 }
 
-/** Who gets the "please approve" email for a step: the named people, or every approver for an "any" row. */
-async function stepRecipients(db: D1Database, route: RouteRow[], step: number, exclude: string | null): Promise<string[]> {
+/**
+ * Who gets the "please approve" email for a step: the named people who may still approve (the rule chose them, so
+ * they may open it), and for an "any" row every approver who can see the invoice's deal (the request names the
+ * customer and the amount).
+ */
+async function stepRecipients(db: D1Database, invoice: InvoiceRow, route: RouteRow[], step: number, exclude: string | null): Promise<string[]> {
   const rows = route.filter((r) => r.step === step && r.status === "waiting");
-  if (rows.some((r) => r.user_id === null)) {
-    const { results } = await db.prepare("SELECT id FROM users WHERE can_approve_invoices = 1 AND active = 1").all<{ id: string }>();
-    return results.map((r) => r.id).filter((id) => id !== exclude);
-  }
-  return rows.map((r) => r.user_id!).filter((id) => id !== exclude);
+  const { results } = await db.prepare("SELECT id, role, extra_roles FROM users WHERE can_approve_invoices = 1 AND active = 1").all<{ id: string; role: Role; extra_roles: string | null }>();
+  const approvers = results.filter((r) => r.id !== exclude);
+  const named = new Set(rows.flatMap((r) => (r.user_id ? [r.user_id] : [])));
+  const anyone = rows.some((r) => r.user_id === null) ? await peopleWhoCanSee(db, approvers, "deals", invoice.deal_id) : [];
+  return [...new Set([...approvers.filter((r) => named.has(r.id)).map((r) => r.id), ...anyone])];
 }
 
 /**
@@ -211,18 +216,20 @@ export async function submitForApproval(env: Env, invoiceId: string, version: nu
   ];
   // route_version is always set here. adoptRolloutRouteRows fills it only for rows inserted without one (the
   // previous Worker, during the deploy window), so it never touches these rows.
-  // A named approver who was deactivated or deleted (the rule may still name them) becomes "any approver", so the
-  // invoice can't wait on someone who will never act. Checked in the INSERT, at the moment the batch commits.
+  // A named approver who was deactivated or deleted, lost the right to approve, or is the person submitting (the rule
+  // may still name them) becomes "any approver", so the invoice can't wait on someone who will never act. Checked in
+  // the INSERT, at the moment the batch commits.
   steps.forEach((people, i) => {
-    const users = people.length ? people : [null];
+    // A rule saved before steps were de-duplicated may name someone twice in a step; they approve once.
+    const users = people.length ? [...new Set(people)] : [null];
     for (const userId of users) {
       statements.push(
         env.DB
           .prepare(
             `INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, created_at, route_version)
-             SELECT ?, 'invoice', ?, ?, 'approve', (SELECT id FROM users WHERE id = ? AND active = 1), ?, ? WHERE ${guard}`,
+             SELECT ?, 'invoice', ?, ?, 'approve', (SELECT id FROM users WHERE id = ? AND active = 1 AND can_approve_invoices = 1 AND id != ?), ?, ? WHERE ${guard}`,
           )
-          .bind(newId(), invoiceId, i + 1, userId, now, routeVersion, invoiceId, routeVersion, actorId, now),
+          .bind(newId(), invoiceId, i + 1, userId, actorId, now, routeVersion, invoiceId, routeVersion, actorId, now),
       );
     }
   });
@@ -233,9 +240,13 @@ export async function submitForApproval(env: Env, invoiceId: string, version: nu
   );
   const results = await env.DB.batch(statements);
   if (results[1]!.meta.changes !== 1) throw new AppError(409, "stale", "This invoice changed since you opened it. Reload and try again.");
-  const route = await loadRoute(env.DB, invoiceId);
-  await notify(env, { type: "notify.invoice_approval", invoiceId, event: "requested", userIds: await stepRecipients(env.DB, route, 1, actorId) });
-  return loadInvoice(env.DB, invoiceId);
+  try {
+    const route = await loadRoute(env.DB, invoiceId);
+    await notify(env, { type: "notify.invoice_approval", invoiceId, event: "requested", userIds: await stepRecipients(env.DB, invoice, route, 1, actorId) });
+    return await loadInvoice(env.DB, invoiceId);
+  } catch (error) {
+    throw new AfterCommitError(error);
+  }
 }
 
 async function notify(env: Env, job: ApprovalNotifyJob): Promise<void> {
@@ -287,7 +298,7 @@ export async function approveInvoice(env: Env, invoiceId: string, actor: { id: s
   const after = await loadRoute(env.DB, invoiceId);
   const next = currentStep(after);
   if (next !== null) {
-    if (next > row.step) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "requested", userIds: await stepRecipients(env.DB, after, next, invoice.submitted_by) });
+    if (next > row.step) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "requested", userIds: await stepRecipients(env.DB, invoice, after, next, invoice.submitted_by) });
     return loadInvoice(env.DB, invoiceId);
   }
   // The version this approver acted on. Approving changes no invoice version, so a different one at send time
@@ -347,6 +358,9 @@ export async function sendApprovedInvoice(env: Env, invoiceId: string, approvedV
       from: "awaiting_approval",
       approvedBy: { name: approver.name || approver.email, at: approvedAt.slice(0, 10), ...(role ? { role } : {}) },
       sealUserId: fresh.submitted_by ?? approver.id,
+      // The hold taken at submit is this email's charge: dated now, in the send's own transaction, it counts in the
+      // window the email goes out in however long the approval took, with no moment where it counts nowhere.
+      alsoOnSend: (applied, binds) => [redateApprovalSendStatement(env.DB, invoiceId, approvedVersion, applied, binds)],
     });
   } catch (error) {
     // This request committed the send itself: deliver it, never mistake it for another approver's send.
@@ -410,10 +424,15 @@ async function recoverRefusedSend(env: Env, invoiceId: string, version: number, 
       .prepare("UPDATE invoices SET status = 'draft', version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'awaiting_approval' AND version = ?")
       .bind(now, actorId, invoiceId, version),
     auditStatementAfterChange(env.DB, { actorId, action: "invoice.send_refused", objectType: "invoice", objectId: invoiceId, detail: { code: reason.code } }),
+    giveBackApprovalSendStatement(env.DB, invoiceId, version, "EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'draft' AND version = ? AND updated_at = ? AND updated_by = ?)", [
+      invoiceId,
+      version + 1,
+      now,
+      actorId,
+    ]),
   ]);
   // Lost to a withdrawal or resubmission between the read above and this write: nothing went back to draft here.
   if (update!.meta.changes !== 1) return loadInvoice(env.DB, invoiceId);
-  await giveBackApprovalSend(env.DB, invoiceId);
   if (current.submitted_by) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "returned", userIds: [current.submitted_by], note: reason.message });
   // One code for every refusal (the reason's own code is in the audit row): the app reloads the invoice on it,
   // since its status and version changed under the open page (web/src/screens/invoices/InvoicePage.tsx).
@@ -459,10 +478,10 @@ export async function returnInvoice(env: Env, invoiceId: string, actorId: string
       now,
       actorId,
     ),
+    giveBackApprovalSendStatement(env.DB, invoiceId, invoice.version, returned, [invoiceId, invoice.version + 1, now, actorId]),
   ]);
   if (update!.meta.changes !== 1) throw await approvalNotRecorded(env.DB, invoiceId, invoice.version);
   await auditStatement(env.DB, { actorId, action: "invoice.returned", objectType: "invoice", objectId: invoiceId, detail: { step: row.step } }).run();
-  await giveBackApprovalSend(env.DB, invoiceId);
   if (invoice.submitted_by) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "returned", userIds: [invoice.submitted_by], note });
   return loadInvoice(env.DB, invoiceId);
 }
@@ -481,14 +500,15 @@ export async function withdrawInvoice(env: Env, invoiceId: string, actorId: stri
   const guard = "EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'draft' AND updated_at = ? AND updated_by = ?)";
   const [update] = await env.DB.batch([
     env.DB
-      .prepare("UPDATE invoices SET status = 'draft', version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'awaiting_approval' AND submitted_by = ?")
-      .bind(now, actorId, invoiceId, actorId),
+      // Tied to the round read above, so the hold given back below is that round's.
+      .prepare("UPDATE invoices SET status = 'draft', version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'awaiting_approval' AND submitted_by = ? AND version = ?")
+      .bind(now, actorId, invoiceId, actorId, invoice.version),
     env.DB
       .prepare(`UPDATE route_recipients SET status = 'cancelled' WHERE subject_type = 'invoice' AND subject_id = ? AND status = 'waiting' AND ${guard}`)
       .bind(invoiceId, invoiceId, now, actorId),
+    giveBackApprovalSendStatement(env.DB, invoiceId, invoice.version, guard, [invoiceId, now, actorId]),
   ]);
   if (update!.meta.changes !== 1) throw new AppError(409, "not_waiting", "This invoice isn't waiting for approval.");
   await auditStatement(env.DB, { actorId, action: "invoice.withdrawn", objectType: "invoice", objectId: invoiceId }).run();
-  await giveBackApprovalSend(env.DB, invoiceId);
   return loadInvoice(env.DB, invoiceId);
 }

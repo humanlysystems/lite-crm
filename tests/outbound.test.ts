@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { queueMailboxSyncsUnlessRestoring } from "../src/email-sync/sync";
 import type { WebhookDeliverJob } from "../src/events";
 import { cleanUp } from "../src/jobs/cleanup";
 import { type Job, handleJobs, handleSchedule } from "../src/jobs/queue";
@@ -247,6 +248,35 @@ describe("delivery", () => {
     await handleJobs({ queue: "lite-crm-jobs-dlq", messages: [msg(job)], ackAll() {}, retryAll() {} } as unknown as MessageBatch<Job>, env);
     expect(calls).toEqual(["retry:60", "ack"]);
     expect((await delivery(env, job.deliveryId))!.status).toBe("dead");
+  });
+
+  it("while a restore holds the queue, a job on its last retry goes back as a fresh copy instead of dying", async () => {
+    const { env, job, jobs } = await queuedTest();
+    const calls: string[] = [];
+    const msg = (attempts: number) => ({ id: "m", body: job, attempts, timestamp: new Date(), ack: () => calls.push("ack"), retry: () => calls.push("retry") });
+    await env.DB.prepare("INSERT INTO backup_restores (id, backup_id, status, started_at, started_by) VALUES ('r2', 'b1', 'restored', ?, 'u0')").bind(new Date().toISOString()).run();
+    const queued = jobs.length;
+    const sync = { id: "s", body: { type: "email_sync.mailbox", mailboxId: "mb" }, attempts: 1, timestamp: new Date(), ack: () => calls.push("ack-sync"), retry: () => calls.push("retry-sync") };
+    await handleJobs({ queue: "lite-crm-jobs", messages: [msg(1), msg(5), sync], ackAll() {}, retryAll() {} } as unknown as MessageBatch<Job>, env);
+    // The 5-minute cron queues no mailbox runs while the restore holds the CRM.
+    expect(await queueMailboxSyncsUnlessRestoring(env)).toBe(0);
+    await env.DB.prepare("DELETE FROM backup_restores WHERE id = 'r2'").run();
+    // A mailbox sync isn't kept: the cron queues a fresh one after the restore.
+    expect(calls).toEqual(["retry", "ack", "ack-sync"]);
+    expect(jobs.slice(queued)).toEqual([job]);
+  });
+
+  it("a job that ran out of retries while a restore held it goes back on the queue instead of dying", async () => {
+    const { env, job, jobs } = await queuedTest();
+    const calls: string[] = [];
+    const msg = (body: Job) => ({ id: "m", body, attempts: 6, timestamp: new Date(), ack: () => calls.push("ack"), retry: () => calls.push("retry") });
+    await env.DB.prepare("INSERT INTO backup_restores (id, backup_id, status, started_at, started_by) VALUES ('r1', 'b1', 'restored', ?, 'u0')").bind(new Date().toISOString()).run();
+    const queued = jobs.length;
+    await handleJobs({ queue: "lite-crm-jobs-dlq", messages: [msg(job)], ackAll() {}, retryAll() {} } as unknown as MessageBatch<Job>, env);
+    await env.DB.prepare("DELETE FROM backup_restores WHERE id = 'r1'").run();
+    expect(calls).toEqual(["ack"]);
+    expect(jobs.slice(queued)).toEqual([job]);
+    expect((await delivery(env, job.deliveryId))!.status).not.toBe("dead");
   });
 
   it("replay sends the same event again as a new delivery; the list shows both", async () => {

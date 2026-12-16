@@ -106,6 +106,16 @@ function auditIfApplied(db: D1Database, id: string, at: string, actorId: string,
     .bind(newId(), at, actorId, id, JSON.stringify(detail), id, at, actorId);
 }
 
+/**
+ * Someone who may no longer approve invoices or documents (the permission taken away, or deactivated) leaves the
+ * approval steps waiting on them by name open to any approver, as deleting them does: otherwise those wait for nobody.
+ */
+function openApprovalStepsIfApplied(db: D1Database, id: string, at: string, actorId: string, subjectType: "invoice" | "document") {
+  return db
+    .prepare(`UPDATE route_recipients SET user_id = NULL WHERE subject_type = ? AND role = 'approve' AND status = 'waiting' AND user_id = ? AND ${APPLIED}`)
+    .bind(subjectType, id, id, at, actorId);
+}
+
 function revokeSessionsIfApplied(db: D1Database, id: string, at: string, actorId: string) {
   return db
     .prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL AND ${APPLIED}`)
@@ -135,13 +145,16 @@ async function deleteRecipient(db: D1Database, recipientId: string | null, delet
   return { id: row.id, email: row.email };
 }
 
-/** The invoice approval steps without the deleted person, as a statement for the delete batch (none if unnamed). */
+/**
+ * The invoice approval steps without the deleted person, as a statement for the delete batch (none if unnamed). A
+ * step left empty stays, as "any approver": dropping it would take an approval step out of the rule.
+ */
 async function approvalStepsWithout(db: D1Database, stamp: DeleteStamp): Promise<D1PreparedStatement[]> {
   const raw = await getSetting(db, INVOICE_APPROVAL_KEY);
   if (!raw) return [];
   const rule = JSON.parse(raw) as { steps?: string[][] };
   if (!rule.steps?.some((step) => step.includes(stamp.userId))) return [];
-  const steps = rule.steps.map((step) => step.filter((id) => id !== stamp.userId)).filter((step) => step.length > 0);
+  const steps = rule.steps.map((step) => step.filter((id) => id !== stamp.userId));
   return [approvalStepsStatement(db, stamp, INVOICE_APPROVAL_KEY, raw, JSON.stringify({ ...rule, steps }))];
 }
 
@@ -360,6 +373,8 @@ export const userRoutes = new Hono<AppEnv>()
       }),
     ];
     if (active === 0) statements.push(revokeSessionsIfApplied(c.env.DB, id, at, actor.id));
+    if (active === 0 || permissions.canApproveInvoices === 0) statements.push(openApprovalStepsIfApplied(c.env.DB, id, at, actor.id, "invoice"));
+    if (active === 0 || permissions.canApproveDocuments === 0) statements.push(openApprovalStepsIfApplied(c.env.DB, id, at, actor.id, "document"));
     if (removesAdmin) statements.push(...archiveConnectionsIfApplied(c.env.DB, id, at, actor.id));
     if (active === 0 || !worksDeals([role, ...extraRoles])) statements.push(...leaveTeamsIfApplied(c.env.DB, id, at, actor.id));
     const [update] = await c.env.DB.batch(statements);

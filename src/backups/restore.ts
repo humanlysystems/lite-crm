@@ -1,4 +1,4 @@
-import { auditStatement } from "../audit";
+import { auditStatementAfterChange } from "../audit";
 import { emailHash, eraseSubject } from "../privacy/subject";
 import { MINUTE, iso, nowIso } from "../lib/time";
 import { STALE_AFTER_MS, claimBeforeRestoreBackup, readBackupFile, writeBackup } from "./create";
@@ -27,7 +27,6 @@ interface RestoreRow {
 }
 
 export const NOT_RESTORED = "The restore didn't finish. Nothing changed.";
-export const NOT_ERASED_AGAIN = "The backup was restored, but people erased since it was made weren't erased again. Erase them again in Privacy requests.";
 
 /**
  * The batch must commit well inside the read-only window (STALE_AFTER_MS from the start): a job that only gets to
@@ -54,7 +53,7 @@ export async function runRestore(env: Pick<Env, "DB" | "FILES" | "AUTH_SECRET">,
   let restore = await loadRestore(env.DB, restoreId);
   if (!restore || restore.status === "done" || restore.status === "failed") return;
   if (restore.status === "running") {
-    if (now.getTime() - Date.parse(restore.started_at) > START_DEADLINE_MS) return finish(env.DB, restore, "failed", { error: NOT_RESTORED });
+    if (pastDeadline(restore, now.getTime())) return finish(env.DB, restore, "failed", { error: NOT_RESTORED });
     try {
       await putBackupBack(env, restore);
     } catch (error) {
@@ -71,9 +70,12 @@ export async function runRestore(env: Pick<Env, "DB" | "FILES" | "AUTH_SECRET">,
 }
 
 export async function finish(db: D1Database, restore: Pick<RestoreRow, "id" | "backup_id" | "started_by">, status: "done" | "failed", detail: RestoreDetail): Promise<void> {
+  // A restore fails only while it is still running: once its batch has put the data back ('restored'), only erasing
+  // again may end it, or a late failure from another run would lift the pause with erased people back in the data.
+  const from = status === "failed" ? "status = 'running'" : "status IN ('running', 'restored')";
   await db.batch([
-    db.prepare("UPDATE backup_restores SET status = ?, finished_at = ?, detail = ? WHERE id = ?").bind(status, nowIso(), JSON.stringify(detail), restore.id),
-    auditStatement(db, { actorId: restore.started_by, action: status === "done" ? "backup.restored" : "backup.restore_failed", objectType: "backup", objectId: restore.backup_id, detail: { ...detail } }),
+    db.prepare(`UPDATE backup_restores SET status = ?, finished_at = ?, detail = ? WHERE id = ? AND ${from}`).bind(status, nowIso(), JSON.stringify(detail), restore.id),
+    auditStatementAfterChange(db, { actorId: restore.started_by, action: status === "done" ? "backup.restored" : "backup.restore_failed", objectType: "backup", objectId: restore.backup_id, detail: { ...detail } }),
   ]);
 }
 
@@ -91,6 +93,9 @@ async function beforeRestoreBackup(env: Pick<Env, "DB" | "FILES">, restore: Rest
   if (before?.status !== "done") await writeBackup(env, beforeId);
 }
 
+/** The restore missed its window: the copy or the file took too long, and the pause may already have lifted. */
+const pastDeadline = (restore: RestoreRow, at = Date.now()) => at - Date.parse(restore.started_at) > START_DEADLINE_MS;
+
 async function putBackupBack(env: Pick<Env, "DB" | "FILES">, restore: RestoreRow): Promise<void> {
   const db = env.DB;
   await beforeRestoreBackup(env, restore);
@@ -106,6 +111,8 @@ async function putBackupBack(env: Pick<Env, "DB" | "FILES">, restore: RestoreRow
   const tables = (await backedUpTables(db)).filter((t) => !KEPT_AS_NOW.has(t.name));
   // The backup's own count, as its row in the list shows it; people and the audit log are in it but stay as now.
   const base: RestoreDetail = { records: backup.record_count, backupCreatedAt: backup.created_at };
+  // Checked again after the slow part, and once more inside the batch (restoreStatements step 1).
+  if (pastDeadline(restore)) throw new Error("restore window closed");
   const plan = restoreStatements(db, tables, file.tables, restore, base);
   const results = await db.batch(plan.statements);
   const changes = (indexes: number[]) => indexes.reduce((sum, i) => sum + (results[i]?.meta.changes ?? 0), 0);
@@ -125,7 +132,10 @@ const placeholders = (n: number) => Array(n).fill("?").join(", ");
 
 /**
  * The whole restore as one batch, one transaction:
- * 1. Claim the restore (restore_applied), so a second delivery of the job fails here and changes nothing.
+ * 1. Claim the restore (restore_applied), so a second delivery of the job fails here and changes nothing. Then fail
+ *    the batch unless the restore is still 'running' and inside its window: the UPDATE sets a status the CHECK
+ *    constraint refuses, which rolls the whole batch back. A late commit would overwrite changes made after the
+ *    pause lifted.
  * 2. Hold rows made since the restore began (leads from web forms, the API and email, with what came with them)
  *    and the settings a restore never rewinds.
  * 3. Empty every restored table, then insert the backup's rows. A table the backup doesn't have is left empty, as it
@@ -144,6 +154,13 @@ function restoreStatements(db: D1Database, tables: TableShape[], data: Record<st
   };
   push(db.prepare("PRAGMA defer_foreign_keys = on"));
   push(db.prepare("INSERT INTO restore_applied (restore_id) VALUES (?)").bind(restore.id));
+  push(
+    db
+      // The cutoff is the database's clock when the batch runs, not when it was built: a batch sent late must
+      // still find the window closed.
+      .prepare("UPDATE backup_restores SET status = 'window_closed' WHERE id = ? AND NOT (status = 'running' AND started_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?))")
+      .bind(restore.id, `-${START_DEADLINE_MS / 1000} seconds`),
+  );
 
   const columnList = (t: TableShape) => t.columns.map(quoteName).join(", ");
   const carried = tables.filter((t) => t.madeAt || t.name === "settings");
@@ -152,6 +169,9 @@ function restoreStatements(db: D1Database, tables: TableShape[], data: Record<st
     const binds = t.name === "settings" ? [...KEPT_SETTINGS] : [restore.started_at];
     push(db.prepare(`INSERT INTO restore_carry (tbl, row_json) SELECT ?, json_array(${columnList(t)}) FROM ${quoteName(t.name)} WHERE ${where}`).bind(t.name, ...binds));
   }
+
+  // Synced emails an Admin removed for everyone: their markers live in synced_emails, which the backup rewinds.
+  push(db.prepare(`INSERT INTO restore_carry (tbl, row_json) SELECT '${SYNC_TOMBSTONES}', json_array(message_key, removed_at) FROM synced_emails WHERE removed_at IS NOT NULL`));
 
   for (const t of tables) push(db.prepare(`DELETE FROM ${quoteName(t.name)}`));
   for (const t of tables) {
@@ -169,6 +189,7 @@ function restoreStatements(db: D1Database, tables: TableShape[], data: Record<st
     const values = t.columns.map((_, i) => `row_json ->> ${i}`).join(", ");
     push(db.prepare(`INSERT OR REPLACE INTO ${quoteName(t.name)} (${columnList(t)}) SELECT ${values} FROM restore_carry WHERE tbl = ?`).bind(t.name), t.name === "leads" ? plan.keptLeads : undefined);
   }
+  for (const statement of keepSyncRemovals(db)) push(statement);
   push(db.prepare("DELETE FROM restore_carry"));
 
   // People first (they are never restored), then links between restored rows, several times over.
@@ -184,6 +205,24 @@ function restoreStatements(db: D1Database, tables: TableShape[], data: Record<st
   }
   push(db.prepare("UPDATE backup_restores SET status = 'restored', detail = ? WHERE id = ? AND status = 'running'").bind(JSON.stringify(base), restore.id));
   return plan;
+}
+
+const SYNC_TOMBSTONES = "sync_tombstones";
+
+/**
+ * Synced emails removed since the backup stay removed: the Admin's markers go back, and the backup's copies of
+ * emails removed for everyone, or by the person whose mailbox logged them, are taken off the records again.
+ */
+function keepSyncRemovals(db: D1Database): D1PreparedStatement[] {
+  const ofKey = (key: string) => `activities.source_ref >= 'sync:' || ${key} || ':' AND activities.source_ref < 'sync:' || ${key} || ';'`;
+  return [
+    db.prepare(
+      `INSERT INTO synced_emails (message_key, mailbox_id, removed_at, created_at) SELECT row_json ->> 0, '', row_json ->> 1, row_json ->> 1 FROM restore_carry WHERE tbl = '${SYNC_TOMBSTONES}' ON CONFLICT (message_key) DO UPDATE SET removed_at = coalesce(synced_emails.removed_at, excluded.removed_at)`,
+    ),
+    db.prepare(
+      `DELETE FROM activities WHERE source_ref LIKE 'sync:%' AND (EXISTS (SELECT 1 FROM synced_emails s WHERE s.removed_at IS NOT NULL AND ${ofKey("s.message_key")}) OR EXISTS (SELECT 1 FROM synced_email_removals r WHERE r.user_id = activities.created_by AND ${ofKey("r.message_key")}))`,
+    ),
+  ];
 }
 
 const encoder = new TextEncoder();
@@ -224,11 +263,8 @@ async function eraseAgain(env: Pick<Env, "DB" | "FILES" | "AUTH_SECRET">, restor
     .all<{ hash: string }>();
   const hashes = new Set(erased.results.map((r) => r.hash));
   if (hashes.size === 0) return 0;
-  const emails = await db
-    .prepare("SELECT email FROM leads WHERE email IS NOT NULL UNION SELECT email FROM contacts WHERE email IS NOT NULL UNION SELECT sent_to FROM activities WHERE sent_to IS NOT NULL")
-    .all<{ email: string }>();
   let count = 0;
-  for (const { email } of emails.results) {
+  for (const email of await candidateAddresses(db)) {
     if (!hashes.has(await emailHash(env.AUTH_SECRET, email))) continue;
     await eraseSubject(db, env.FILES, env.AUTH_SECRET, email, restore.started_by);
     count += 1;
@@ -236,16 +272,50 @@ async function eraseAgain(env: Pick<Env, "DB" | "FILES" | "AUTH_SECRET">, restor
   return count;
 }
 
+/** Quoted email addresses in a JSON text (a webhook delivery's body), lowercased. */
+const quotedAddresses = (json: string): string[] => [...json.matchAll(/"([^"\s@]+@[^"\s@]+)"/g)].map((m) => m[1]!.toLowerCase());
+
 /**
- * Marks backups and restores that crashed as failed, so they stop holding the lock, show "Didn't finish", and
- * expire like any other. A restore stuck after its data went back failed to erase again, and says so.
+ * Every address a privacy request matches on, from the restored tables: leads, contacts, the address a logged email
+ * went to, an invoice's bill-to email, a document signer's, and any address a webhook delivery quotes.
+ */
+async function candidateAddresses(db: D1Database): Promise<Set<string>> {
+  const { results } = await db
+    .prepare(
+      `SELECT email FROM leads WHERE email IS NOT NULL UNION SELECT email FROM contacts WHERE email IS NOT NULL
+       UNION SELECT sent_to FROM activities WHERE sent_to IS NOT NULL
+       UNION SELECT lower(json_extract(bill_to, '$.email')) FROM invoices WHERE json_extract(bill_to, '$.email') IS NOT NULL
+       UNION SELECT lower(email) FROM route_recipients WHERE email IS NOT NULL`,
+    )
+    .all<{ email: string }>();
+  const addresses = new Set(results.map((r) => r.email).filter(Boolean));
+  const deliveries = await db.prepare("SELECT payload FROM webhook_deliveries").all<{ payload: string }>();
+  for (const { payload } of deliveries.results) for (const address of quotedAddresses(payload ?? "")) addresses.add(address);
+  return addresses;
+}
+
+/**
+ * Marks backups and restores that crashed before their data went back as failed, so they stop holding the lock, show
+ * "Didn't finish", and expire like any other. A restore whose data is back is never failed here: finishRestored
+ * erases again instead, since failing it would lift the pause with erased people's records back in the tables.
  */
 export async function failStaleRuns(db: D1Database, now = new Date()): Promise<void> {
   const cutoff = iso(new Date(now.getTime() - STALE_AFTER_MS));
   await db.batch([
     db.prepare("UPDATE backups SET status = 'failed', finished_at = ? WHERE status = 'running' AND created_at <= ?").bind(iso(now), cutoff),
     db
-      .prepare("UPDATE backup_restores SET status = 'failed', finished_at = ?, detail = json_set(detail, '$.error', CASE status WHEN 'restored' THEN ? ELSE ? END) WHERE status IN ('running', 'restored') AND started_at <= ?")
-      .bind(iso(now), NOT_ERASED_AGAIN, NOT_RESTORED, cutoff),
+      .prepare("UPDATE backup_restores SET status = 'failed', finished_at = ?, detail = json_set(detail, '$.error', ?) WHERE status = 'running' AND started_at <= ?")
+      .bind(iso(now), NOT_RESTORED, cutoff),
   ]);
+}
+
+/**
+ * The cron's part for a restore whose data is back but whose job gave up or crashed before erasing again: it erases
+ * again and finishes it, every 15 minutes until that works. Until then the CRM stays paused (src/backups/read-only.ts).
+ */
+export async function finishRestored(env: Pick<Env, "DB" | "FILES" | "AUTH_SECRET">, now = new Date()): Promise<number> {
+  const cutoff = iso(new Date(now.getTime() - STALE_AFTER_MS));
+  const { results } = await env.DB.prepare("SELECT id FROM backup_restores WHERE status = 'restored' AND started_at <= ?").bind(cutoff).all<{ id: string }>();
+  for (const { id } of results) await runRestore(env, id, now);
+  return results.length;
 }

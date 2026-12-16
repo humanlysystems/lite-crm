@@ -526,7 +526,9 @@ export const billingRoutes = new Hono<AppEnv>()
       if (results.length !== named.length) throw new AppError(400, "not_an_approver", "Everyone in a step needs the Can approve invoices permission.");
     }
     const actor = c.get("user");
-    const { printApproverName, ...rule } = body;
+    const { printApproverName, ...fields } = body;
+    // Everyone in a step approves once: a person named twice in one step would otherwise clear it alone.
+    const rule = { ...fields, steps: fields.steps.map((people) => [...new Set(people)]) };
     const statements = [
       putSettingStatement(c.env.DB, INVOICE_APPROVAL_KEY, JSON.stringify(rule), actor.id),
       auditStatement(c.env.DB, { actorId: actor.id, action: "billing.approval_updated", objectType: "settings", detail: body }),

@@ -11,6 +11,7 @@ import {
   approveDocument,
   completionTaskSubject,
   documentView,
+  outsideMailCount,
   remindDocument,
   reopenDeclinedDocument,
   returnDocument,
@@ -37,7 +38,7 @@ import {
   subjectFacts,
 } from "../documents/repo";
 import { dataUrl } from "../invoices/images";
-import { takeSend } from "../email/send-allowance";
+import { giveBackUnlessCommitted, takeSend } from "../email/send-allowance";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
@@ -260,8 +261,17 @@ type AfterCompletionItem =
  */
 async function afterCompletion(db: D1Database, doc: DocumentRow, route: DocRouteSummaryRow[]): Promise<AfterCompletionItem[]> {
   if (doc.status !== "completed" || !doc.final_sha256) return [];
-  const names = [...new Set(route.filter((r) => r.role === "sign" || r.role === "copy").map((r) => r.name || r.email))];
-  const items: AfterCompletionItem[] = [{ kind: "emailed", names, at: doc.completed_at ?? doc.updated_at }];
+  const emailed = await db
+    .prepare("SELECT detail FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.final_emailed' ORDER BY at DESC, id DESC LIMIT 1")
+    .bind(doc.id)
+    .first<{ detail: string }>();
+  // Only a recorded list of route row ids says who got the signed PDF. Without one (a document completed before
+  // completion kept the list, its sending still under way, or a failed record), or when every send failed, the page
+  // shows no "emailed" line.
+  const items: AfterCompletionItem[] = [];
+  const rowIds = new Set(emailed ? ((JSON.parse(emailed.detail) as { rowIds?: string[] }).rowIds ?? []) : []);
+  const emailedNames = [...new Set(route.filter((r) => rowIds.has(r.id)).map((r) => r.name || r.email))];
+  if (emailedNames.length > 0) items.push({ kind: "emailed", names: emailedNames, at: doc.completed_at ?? doc.updated_at });
   const { results } = await db
     .prepare("SELECT at, detail FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.on_complete' ORDER BY at, id")
     .bind(doc.id)
@@ -527,16 +537,23 @@ export const documentRoutes = new Hono<AppEnv>()
 
   .post("/:id/send", DOCUMENT_SENDERS, async (c) => {
     const { version } = await parseJson(c, z.object({ version: z.number().int().min(1) }));
-    const { facts } = await visibleDocument(c);
+    const { doc, facts } = await visibleDocument(c);
     // Admins and Managers set templates' approval steps, so they may also change them on one document.
     const user = c.get("user");
     const mayChangeApproval = hasAnyRole(user, "admin", "manager");
-    const giveBack = await takeSend(c.env.DB, user.id, "document");
+    // One send per address that gets mail from this Send: each signer's request and each signed copy at the end.
+    // The version is checked first, so the route counted is the route sendDocument sends (it checks it again).
+    if (doc.version !== version) throw new AppError(409, "stale", "This document changed since you opened it. Reload and try again.");
+    const giveBack = await takeSend(c.env.DB, user.id, "document", newId(), outsideMailCount(parseRouteDraft(doc.route_draft)));
     let sent;
     try {
       sent = await sendDocument(c.env, c.req.param("id"), version, user.id, mayChangeApproval);
     } catch (error) {
-      await giveBack();
+      // The Send bumps the version, so a draft still at the version read is one this Send never changed.
+      await giveBackUnlessCommitted(error, giveBack, async () => {
+        const now = await c.env.DB.prepare("SELECT status, version FROM documents WHERE id = ?").bind(doc.id).first<{ status: string; version: number }>();
+        return now?.status === "draft" && now.version === version;
+      });
       throw error;
     }
     return c.json(await fullJson(c, sent, facts));
@@ -558,14 +575,7 @@ export const documentRoutes = new Hono<AppEnv>()
 
   .post("/:id/remind", DOCUMENT_SENDERS, async (c) => {
     const { doc, facts } = await visibleDocument(c);
-    const giveBack = await takeSend(c.env.DB, c.get("user").id, "document_reminder");
-    let count;
-    try {
-      count = await remindDocument(c.env, doc, c.get("user").id);
-    } catch (error) {
-      await giveBack();
-      throw error;
-    }
+    const count = await remindDocument(c.env, doc, c.get("user").id, (n) => takeSend(c.env.DB, c.get("user").id, "document_reminder", newId(), n));
     return c.json({ ...(await fullJson(c, await loadDocument(c.env.DB, doc.id), facts)), reminded: count });
   })
   .post("/:id/send-again", DOCUMENT_SENDERS, async (c) => {

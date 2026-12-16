@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { remindDocument } from "../src/documents/flow";
+import { remindAndExpireDocuments, remindDocument } from "../src/documents/flow";
 import { loadDocument } from "../src/documents/repo";
 import { handleSchedule } from "../src/jobs/queue";
 import { sha256Hex } from "../src/lib/crypto";
@@ -292,6 +292,16 @@ async function sentNda(s: Session, options: Record<string, unknown> = {}) {
 }
 
 describe("the route and the signer", () => {
+  it("opens a waiting approval step to any approver when the person it names loses the right to approve", async () => {
+    const s = await sessionAs("sales");
+    const { approver, docId } = await sentNda(s);
+    const other = await person(s, "manager", { approve: true }, "Ola Other");
+    const admin = await person(s, "admin");
+    expect((await json(s.env, other.cookie, "POST", `/api/documents/${docId}/approve`, {})).status).toBe(403);
+    expect((await json(s.env, admin.cookie, "PATCH", `/api/users/${approver.id}`, { canApproveDocuments: false })).status).toBe(200);
+    expect((await json(s.env, other.cookie, "POST", `/api/documents/${docId}/approve`, {})).status).toBe(200);
+  });
+
   it("runs in order: approve, client signs with a code, we countersign with the seal, then the final PDF goes to everyone", async () => {
     const s = await sessionAs("sales");
     // A seal image in R2, so the countersigner's signature carries it.
@@ -617,6 +627,43 @@ describe("the route and the signer", () => {
     expect((await form(s.env, `/s/${link}/verify`, { code: fresh })).location).toBe(`/s/${link}`);
   });
 
+  it("counts two sends per signer and one per copy, and charges reminders, scheduled ones included, to the sender", async () => {
+    const s = await sessionAs("sales");
+    htmlDependentBrowser(s);
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const t = await template(s, "Two signers and a copy.", { options: { remindEveryDays: 1, needsSeal: false, onComplete: {} } });
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    doc = await saveDraft(s, s.cookie, doc, {
+      route: [
+        { role: "sign", step: 1, userId: null, email: "p@globex.example", name: "P" },
+        { role: "sign", step: 1, userId: null, email: "q@globex.example", name: "Q" },
+        { role: "copy", step: 1, userId: null, email: "r@globex.example", name: "R" },
+      ],
+    });
+    const sends = async () => (await s.env.DB.prepare("SELECT COUNT(*) AS n FROM mail_sends WHERE user_id = ?").bind(s.user.id).first<{ n: number }>())!.n;
+    await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version });
+    await runJobs(s.env, s.jobs);
+    // Two signers (the request and the signed PDF each) and one copy (the signed PDF).
+    expect(await sends()).toBe(5);
+
+    await remindAndExpireDocuments(s.env, new Date(Date.now() + 2 * 24 * 3600 * 1000));
+    expect(await sends()).toBe(7);
+  });
+
+  it("tries the PDF again at most once an hour when Remind finds the document never got it", async () => {
+    const s = await sessionAs("sales");
+    htmlDependentBrowser(s);
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const t = await template(s, "One signer.");
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    doc = await saveDraft(s, s.cookie, doc, { route: [{ role: "sign", step: 1, userId: null, email: "e@globex.example", name: "E" }] });
+    await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version });
+    s.jobs.splice(0);
+    expect((await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/remind`)).status).toBe(200);
+    expect((await json<Err>(s.env, s.cookie, "POST", `/api/documents/${doc.id}/remind`)).body.error.code).toBe("reminded_recently");
+    expect(s.jobs.filter((j) => j.type === "document.sent")).toHaveLength(1);
+  });
+
   it("the scheduled reminder does not unlock a locked link", async () => {
     const s = await sessionAs("sales");
     htmlDependentBrowser(s);
@@ -631,8 +678,105 @@ describe("the route and the signer", () => {
     const recipient = (await s.env.DB.prepare("SELECT id FROM route_recipients WHERE email = 'd@globex.example' AND subject_id = ?").bind(doc.id).first<{ id: string }>())!;
     await s.env.DB.prepare("UPDATE signer_codes SET failed_total = 15, created_at = '2000-01-01T00:00:00.000Z' WHERE recipient_id = ?").bind(recipient.id).run();
 
-    await remindDocument(s.env, await loadDocument(s.env.DB, doc.id), null);
+    await remindDocument(s.env, await loadDocument(s.env.DB, doc.id), null, async () => async () => {});
     expect((await form(s.env, `/s/${link}/code`, {})).location).toBe(`/s/${link}?m=too_many_codes`);
+  });
+
+  it("sends the signed PDF only to colleagues who can still see the document's record", async () => {
+    const s = await sessionAs("sales");
+    htmlDependentBrowser(s);
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const colleague = await person(s, "sales", {}, "Cole Copy");
+    const t = await template(s, "One signer.");
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    doc = await saveDraft(s, s.cookie, doc, {
+      route: [
+        { role: "sign", step: 1, userId: null, email: "d@globex.example", name: "Dee Signer" },
+        { role: "copy", step: 1, userId: colleague.id, email: "", name: "" },
+      ],
+    });
+    expect((await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).status).toBe(200);
+    await runJobs(s.env, s.jobs);
+    await s.env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('own_records_only', '1', ?) ON CONFLICT (key) DO UPDATE SET value = '1'").bind(new Date().toISOString()).run();
+    try {
+      await signAs(s, linkIn(mailTo(s, "d@globex.example")[0]), "d@globex.example", "Dee Signer");
+      await runJobs(s.env, s.jobs);
+      expect(mailTo(s, "d@globex.example").some((m) => m.subject?.startsWith("Signed:"))).toBe(true);
+      expect(mailTo(s, colleague.email).some((m) => m.subject?.startsWith("Signed:"))).toBe(false);
+      const after = (await json<{ afterCompletion: { kind: string; names?: string[] }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`)).body.afterCompletion;
+      expect(after.find((i) => i.kind === "emailed")?.names).toEqual(["Dee Signer"]);
+      // Without the recorded list, the page claims no one was emailed.
+      await s.env.DB.prepare("DELETE FROM audit_log WHERE action = 'document.final_emailed' AND object_id = ?").bind(doc.id).run();
+      const unrecorded = (await json<{ afterCompletion: { kind: string }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`)).body.afterCompletion;
+      expect(unrecorded.some((i) => i.kind === "emailed")).toBe(false);
+      // A recorded list with no deliveries (every send failed) shows no line either.
+      await s.env.DB.prepare("INSERT INTO audit_log (id, at, actor_id, action, object_type, object_id, detail) VALUES ('none-sent', ?, NULL, 'document.final_emailed', 'document', ?, '{\"rowIds\":[]}')").bind(new Date().toISOString(), doc.id).run();
+      const noneSent = (await json<{ afterCompletion: { kind: string }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`)).body.afterCompletion;
+      expect(noneSent.some((i) => i.kind === "emailed")).toBe(false);
+    } finally {
+      await s.env.DB.prepare("DELETE FROM settings WHERE key = 'own_records_only'").run();
+    }
+  });
+
+  async function completeWithSenderOnRoute(failSenderCopy: boolean) {
+    const s = await sessionAs("sales");
+    htmlDependentBrowser(s);
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const typed = `Sam.Sender.${crypto.randomUUID().slice(0, 8)}@acme.example`;
+    await s.env.DB.prepare("UPDATE users SET email = ? WHERE id = ?").bind(typed, s.user.id).run();
+    const t = await template(s, "One signer.");
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    doc = await saveDraft(s, s.cookie, doc, {
+      route: [
+        { role: "sign", step: 1, userId: null, email: "d@globex.example", name: "Dee Signer" },
+        // The sender twice: as a colleague (address as typed) and as an outside copy (stored lowercased).
+        { role: "copy", step: 1, userId: s.user.id, email: "", name: "" },
+        { role: "copy", step: 1, userId: null, email: typed, name: "Sam" },
+      ],
+    });
+    expect((await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).status).toBe(200);
+    await runJobs(s.env, s.jobs);
+    const before = s.sent.length;
+    const send = s.env.EMAIL.send.bind(s.env.EMAIL) as (message: EmailMessage | EmailMessageBuilder) => Promise<EmailSendResult>;
+    s.env.EMAIL.send = (async (message: EmailMessage | EmailMessageBuilder) => {
+      if (failSenderCopy && "subject" in message && message.subject.startsWith("Signed:") && String(message.to).toLowerCase() === typed.toLowerCase()) throw new Error("mail down");
+      return send(message);
+    }) as SendEmail["send"];
+    await signAs(s, linkIn(mailTo(s, "d@globex.example")[0]), "d@globex.example", "Dee Signer");
+    await runJobs(s.env, s.jobs);
+    const toSender = s.sent.slice(before).filter((m) => String(m.to).toLowerCase() === typed.toLowerCase());
+    const after = (await json<{ afterCompletion: { kind: string; names?: string[] }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`)).body.afterCompletion;
+    const emailed = after.find((i) => i.kind === "emailed")?.names ?? [];
+    return { toSender: toSender.map((m) => ({ to: m.to, signed: Boolean(m.subject?.startsWith("Signed:")) })), emailedSam: emailed.includes("Sam"), typed };
+  }
+
+  it("sends the sender one signed copy and no completion notice when the route lists their address in other case", async () => {
+    const { toSender, emailedSam, typed } = await completeWithSenderOnRoute(false);
+    // One signed copy, to the address as first seen on the route, and both of the sender's rows count as emailed.
+    expect(toSender).toEqual([{ to: typed, signed: true }]);
+    expect(emailedSam).toBe(true);
+  });
+
+  it("sends the sender the completion notice when their own signed copy fails", async () => {
+    const { toSender, emailedSam } = await completeWithSenderOnRoute(true);
+    expect(toSender.map((m) => m.signed)).toEqual([false]);
+    expect(emailedSam).toBe(false);
+  });
+
+  it("tells the sender of a return only while they can still see the document's record", async () => {
+    const s = await sessionAs("sales", { name: "Sam Sender" });
+    const { approver, docId } = await sentNda(s);
+    const other = await sessionAs("sales");
+    const { subject_id } = (await s.env.DB.prepare("SELECT subject_id FROM documents WHERE id = ?").bind(docId).first<{ subject_id: string }>())!;
+    await s.env.DB.prepare("UPDATE deals SET owner_id = ? WHERE id = ?").bind(other.user.id, subject_id).run();
+    await s.env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('own_records_only', '1', ?) ON CONFLICT (key) DO UPDATE SET value = '1'").bind(new Date().toISOString()).run();
+    try {
+      const returned = await json<DocResponse>(s.env, approver.cookie, "POST", `/api/documents/${docId}/return`, { note: "Fix clause 2" });
+      expect(returned.body.document.status).toBe("draft");
+      expect(mailTo(s, s.user.email).some((m) => m.subject?.startsWith("Returned:"))).toBe(false);
+    } finally {
+      await s.env.DB.prepare("DELETE FROM settings WHERE key = 'own_records_only'").run();
+    }
   });
 
   it("a decline stops the route; a return sends it back to draft and a new send starts over", async () => {

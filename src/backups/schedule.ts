@@ -1,7 +1,7 @@
 import { getSetting, getTimeZone } from "../settings-repo";
 import { DAY, iso } from "../lib/time";
 import { claimBackup, writeBackup } from "./create";
-import { failStaleRuns } from "./restore";
+import { failStaleRuns, finishRestored } from "./restore";
 import { KEEP_DAYS_KEY } from "./tables";
 
 export const KEEP_DAYS_CHOICES = [7, 30, 90] as const;
@@ -30,8 +30,9 @@ export function localDateAndHour(now: Date, timeZone: string): { date: string; h
  * The cron step (every 15 minutes): during the nightly hour, make tonight's backup if there isn't one yet (a
  * running restore or backup makes it wait for the next run), then delete backups past their days.
  */
-export async function runScheduledBackups(env: Pick<Env, "DB" | "FILES">, now = new Date()): Promise<{ made: boolean; deleted: number }> {
+export async function runScheduledBackups(env: Pick<Env, "DB" | "FILES" | "AUTH_SECRET">, now = new Date()): Promise<{ made: boolean; deleted: number }> {
   await failStaleRuns(env.DB, now);
+  await finishRestored(env, now);
   const local = localDateAndHour(now, await getTimeZone(env.DB));
   let made = false;
   if (local.hour === NIGHTLY_HOUR) {

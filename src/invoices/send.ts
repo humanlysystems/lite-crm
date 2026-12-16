@@ -131,6 +131,11 @@ export interface SendOptions {
   approvedBy?: ApprovedBy | null;
   /** Whose permission covers the seal: the person who submitted it for approval, else the sender. */
   sealUserId?: string;
+  /**
+   * Statements to commit in the same transaction as the send, built from SQL that is true only once this send moved
+   * the invoice to sent.
+   */
+  alsoOnSend?: (sentApplied: string, sentBinds: unknown[]) => D1PreparedStatement[];
 }
 
 /**
@@ -237,6 +242,12 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
               WHERE id = ? AND status IN ('sent', 'paid') AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND number = ?)`,
           )
           .bind(now, now, invoice.credits_invoice_id, invoiceId, number),
+      );
+    }
+    if (options.alsoOnSend) {
+      // The view token is this attempt's own: a losing attempt can't match the winner's sent invoice.
+      statements.push(
+        ...options.alsoOnSend("EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'sent' AND version = ? AND view_token_hash = ?)", [invoiceId, version + 1, viewTokenHash]),
       );
     }
     const results = await env.DB.batch(statements);
