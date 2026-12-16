@@ -313,6 +313,8 @@ describe("dmarcPassedFor", () => {
     // Two headers naming Cloudflare: one is a copy written by the sender, and nothing says which.
     expect(dmarcPassedFor(`${pass}, mx.cloudflare.net; dmarc=pass header.from=acme.example`, "acme.example")).toBe(false);
     expect(dmarcPassedFor(`${pass}, relay.example; spf=pass smtp.mailfrom=sam@acme.example`, "acme.example")).toBe(true);
+    // A sender header that starts with a result, not an authserv-id, is not part of Cloudflare's header.
+    expect(dmarcPassedFor("mx.cloudflare.net; spf=pass smtp.mailfrom=sam@acme.example, dmarc=pass header.from=acme.example", "acme.example")).toBe(false);
   });
 });
 

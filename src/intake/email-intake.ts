@@ -90,6 +90,8 @@ const dmarcResults = (text: string): string[] =>
  * wrote. A sender can write a header that copies Cloudflare's authserv-id, so three things must all hold: the first
  * header names Cloudflare's authserv-id and carries a dmarc= result, no other header names that authserv-id (a copy
  * means one of them is forged, and we can't tell which), and every dmarc= result anywhere is a pass for `domain`.
+ * Cloudflare's header separates its results with ";" and holds no ",", so its results end at the first ",": a sender
+ * header that starts with a result instead of an authserv-id can't pass as part of Cloudflare's.
  */
 export function dmarcPassedFor(authenticationResults: string | null, domain: string): boolean {
   if (!authenticationResults || !domain) return false;
@@ -101,7 +103,7 @@ export function dmarcPassedFor(authenticationResults: string | null, domain: str
   const first = headers[0]!;
   if (!namesCloudflare(first) || headers.filter(namesCloudflare).length !== 1) return false;
   const passes = (result: string) => result.match(/^dmarc=([a-z]+)/)?.[1] === "pass" && result.match(/\bheader\.from=([^\s;,]+)/)?.[1] === expectedDomain;
-  const fromCloudflare = dmarcResults(first);
+  const fromCloudflare = dmarcResults(first.split(",")[0]!);
   return fromCloudflare.length > 0 && fromCloudflare.every(passes) && dmarcResults(text).every(passes);
 }
 
