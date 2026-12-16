@@ -249,6 +249,19 @@ describe("delivery", () => {
     expect((await delivery(env, job.deliveryId))!.status).toBe("dead");
   });
 
+  it("a job that ran out of retries while a restore held it goes back on the queue instead of dying", async () => {
+    const { env, job, jobs } = await queuedTest();
+    const calls: string[] = [];
+    const msg = (body: Job) => ({ id: "m", body, attempts: 6, timestamp: new Date(), ack: () => calls.push("ack"), retry: () => calls.push("retry") });
+    await env.DB.prepare("INSERT INTO backup_restores (id, backup_id, status, started_at, started_by) VALUES ('r1', 'b1', 'restored', ?, 'u0')").bind(new Date().toISOString()).run();
+    const queued = jobs.length;
+    await handleJobs({ queue: "lite-crm-jobs-dlq", messages: [msg(job)], ackAll() {}, retryAll() {} } as unknown as MessageBatch<Job>, env);
+    await env.DB.prepare("DELETE FROM backup_restores WHERE id = 'r1'").run();
+    expect(calls).toEqual(["ack"]);
+    expect(jobs.slice(queued)).toEqual([job]);
+    expect((await delivery(env, job.deliveryId))!.status).not.toBe("dead");
+  });
+
   it("replay sends the same event again as a new delivery; the list shows both", async () => {
     const { env, cookie, job, jobs, webhook } = await queuedTest();
     await deliverWebhook(env, job, receiver(410).fetcher);

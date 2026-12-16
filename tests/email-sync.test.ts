@@ -300,6 +300,22 @@ describe("syncing", () => {
     }
   });
 
+  it("keeps an Admin's removal for everyone even when no mailbox holds the claim any more", async () => {
+    const admin = await sessionAs("admin");
+    const env = { ...admin.env, ...PROVIDER_SECRETS };
+    const lead = await json<{ lead: { id: string } }>(env, admin.cookie, "POST", "/api/leads", { name: "Uma Reed", email: "uma@reed.example" });
+    stubGoogle([{ id: "u1", at: new Date(Date.now() - 3_600_000).toISOString(), from: "uma@reed.example", to: "marco@acmefleet.example", subject: "Hi", messageId: "<u1@reed.example>", text: "Hi" }]);
+    const mailbox = await connectGmail(env, admin.cookie);
+    await syncMailbox(env, mailbox.id);
+    const [entry] = await timeline(env, admin.cookie, `/api/leads/${lead.body.lead.id}`);
+    // The claim row went away (a run that failed let it go), while the copy stayed on the timeline.
+    await env.DB.prepare("DELETE FROM synced_emails WHERE mailbox_id = ?").bind(mailbox.id).run();
+    expect((await json(env, admin.cookie, "DELETE", `/api/email-sync/emails/${entry!.id}`)).status).toBe(200);
+    await env.DB.prepare("UPDATE mailboxes SET synced_until = ?, synced_offset = 0 WHERE id = ?").bind(new Date(Date.now() - 86_400_000).toISOString(), mailbox.id).run();
+    expect(await syncMailbox(env, mailbox.id)).toBe(0);
+    expect(await timeline(env, admin.cookie, `/api/leads/${lead.body.lead.id}`)).toHaveLength(0);
+  });
+
   it("adds nothing when the mailbox is disconnected while an email is being read", async () => {
     const base = await sessionAs("sales");
     const env = { ...base.env, ...PROVIDER_SECRETS };
@@ -524,6 +540,30 @@ describe("reading a busy second", () => {
     }
     expect(new Set(seen).size).toBe(inSecond.length);
     expect(read.readUntil).toBe("2026-12-01T10:00:01.000Z");
+  });
+
+  it("misses no Outlook email of a busy second when ones already read are deleted between runs", async () => {
+    const graphMessage = (n: number) => ({ id: `M${n}`, internetMessageId: `<m${n}@x.example>`, receivedDateTime: since, toRecipients: [] });
+    let inSecond = Array.from({ length: 2 * MESSAGES_PER_RUN + 30 }, (_, i) => graphMessage(i));
+    const all = inSecond.map((m) => m.id);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
+      const url = decodeURIComponent(input instanceof Request ? input.url : String(input));
+      const skip = Number(url.match(/\$skip=(\d+)/)?.[1] ?? 0);
+      const page = inSecond.slice(skip, skip + MESSAGES_PER_RUN);
+      return Response.json({ value: page, ...(skip + page.length < inSecond.length ? { "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/messages?next" } : {}) });
+    });
+    const reader = mailReader("microsoft", "a");
+    const seen = new Set<string>();
+    let read = await reader.list(since, now);
+    read.messages.forEach((m) => seen.add(m.providerId));
+    while (read.offset > 0) {
+      // Five already-read emails deleted before every later run.
+      const gone = new Set([...seen].slice(0, 5));
+      inSecond = inSecond.filter((m) => !gone.has(m.id));
+      read = await reader.list(read.readUntil, now, read.offset);
+      read.messages.forEach((m) => seen.add(m.providerId));
+    }
+    expect(all.filter((id) => !seen.has(id))).toEqual([]);
   });
 
   it("reads a Gmail second with more emails than one run reads across runs, missing none", async () => {

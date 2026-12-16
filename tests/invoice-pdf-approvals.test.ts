@@ -455,6 +455,20 @@ describe("approval before delivery", () => {
     expect((await json<{ invoice: Full }>(ana.env, ana.cookie, "POST", `/api/invoices/${inv.id}/approve`, {})).status).toBe(403);
   });
 
+  it("opens a waiting step to any approver when the person it names loses the right to approve", async () => {
+    const { env, cookie, user } = await sessionAs("sales");
+    const ana = await sessionAs("accounts", { name: "Ana Approver" });
+    const ben = await sessionAs("manager", { name: "Ben Approver" });
+    const admin = await sessionAs("admin");
+    await grant(env, ana.user.id, "can_approve_invoices");
+    await grant(env, ben.user.id, "can_approve_invoices");
+    await setting(env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [[ana.user.id]] }));
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    expect((await json(admin.env, admin.cookie, "PATCH", `/api/users/${ana.user.id}`, { canApproveInvoices: false })).status).toBe(200);
+    expect((await json<{ invoice: Full }>(ben.env, ben.cookie, "POST", `/api/invoices/${inv.id}/approve`, {})).body.invoice.status).toBe("sent");
+  });
+
   it("someone named on a later step can't take the earlier \"any approver\" step", async () => {
     const { env, cookie, user } = await sessionAs("sales");
     const ana = await sessionAs("accounts", { name: "Ana Approver" });

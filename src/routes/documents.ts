@@ -12,7 +12,6 @@ import {
   completionTaskSubject,
   documentView,
   outsideMailCount,
-  reminderMailCount,
   remindDocument,
   reopenDeclinedDocument,
   returnDocument,
@@ -28,7 +27,6 @@ import {
   type SubjectType,
   documentJson,
   documentPhase,
-  loadDocRoute,
   loadDocRouteSummaries,
   loadDocRouteSummary,
   loadDocument,
@@ -535,6 +533,8 @@ export const documentRoutes = new Hono<AppEnv>()
     const user = c.get("user");
     const mayChangeApproval = hasAnyRole(user, "admin", "manager");
     // One send per address that gets mail from this Send: each signer's request and each signed copy at the end.
+    // The version is checked first, so the route counted is the route sendDocument sends (it checks it again).
+    if (doc.version !== version) throw new AppError(409, "stale", "This document changed since you opened it. Reload and try again.");
     const giveBack = await takeSend(c.env.DB, user.id, "document", newId(), outsideMailCount(parseRouteDraft(doc.route_draft)));
     let sent;
     try {
@@ -562,14 +562,7 @@ export const documentRoutes = new Hono<AppEnv>()
 
   .post("/:id/remind", DOCUMENT_SENDERS, async (c) => {
     const { doc, facts } = await visibleDocument(c);
-    const giveBack = await takeSend(c.env.DB, c.get("user").id, "document_reminder", newId(), reminderMailCount(await loadDocRoute(c.env.DB, doc.id)));
-    let count;
-    try {
-      count = await remindDocument(c.env, doc, c.get("user").id);
-    } catch (error) {
-      await giveBack();
-      throw error;
-    }
+    const count = await remindDocument(c.env, doc, c.get("user").id, (n) => takeSend(c.env.DB, c.get("user").id, "document_reminder", newId(), n));
     return c.json({ ...(await fullJson(c, await loadDocument(c.env.DB, doc.id), facts)), reminded: count });
   })
   .post("/:id/send-again", DOCUMENT_SENDERS, async (c) => {

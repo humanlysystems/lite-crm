@@ -308,6 +308,31 @@ describe("backups", () => {
     expect((await admin.env.DB.prepare("SELECT status FROM backup_restores WHERE backup_id = ?").bind(id).first<{ status: string }>())?.status).toBe("failed");
   });
 
+  it("keeps synced emails removed since the backup off the records", async () => {
+    const admin = await sessionAs("admin");
+    const rep = await sessionAs("sales");
+    const leadId = await lead(admin, { name: "Sage Holt" });
+    const at = new Date().toISOString();
+    const insert = "INSERT INTO activities (id, type, subject, body, lead_id, source_ref, created_at, updated_at, created_by) VALUES (?, 'email', 'Hi', 'Hi', ?, ?, ?, ?, ?)";
+    await admin.env.DB.batch([
+      admin.env.DB.prepare(insert).bind("for-all", leadId, "sync:k-all:leads:x", at, at, admin.user.id),
+      admin.env.DB.prepare(insert).bind("for-rep", leadId, "sync:k-rep:leads:x", at, at, rep.user.id),
+      admin.env.DB.prepare(insert).bind("kept", leadId, "sync:k-kept:leads:x", at, at, rep.user.id),
+      admin.env.DB.prepare("INSERT INTO synced_emails (message_key, mailbox_id, created_at) VALUES ('k-all', 'mb', ?)").bind(at),
+    ]);
+    const backupId = await backUpNow(admin);
+    await admin.env.DB.batch([
+      admin.env.DB.prepare("UPDATE synced_emails SET removed_at = ? WHERE message_key = 'k-all'").bind(at),
+      admin.env.DB.prepare("INSERT INTO synced_email_removals (message_key, user_id, created_at) VALUES ('k-rep', ?, ?)").bind(rep.user.id, at),
+      admin.env.DB.prepare("DELETE FROM activities WHERE id IN ('for-all', 'for-rep')"),
+    ]);
+    expect((await restore(admin, backupId)).status).toBe(202);
+    await runQueued(admin);
+    const left = await admin.env.DB.prepare("SELECT id FROM activities WHERE id IN ('for-all', 'for-rep', 'kept')").all<{ id: string }>();
+    expect(left.results.map((r) => r.id)).toEqual(["kept"]);
+    expect(await admin.env.DB.prepare("SELECT 1 FROM synced_emails WHERE message_key = 'k-all' AND removed_at IS NOT NULL").first()).not.toBeNull();
+  });
+
   it("needs a recent sign-in to download", async () => {
     const admin = await sessionAs("admin");
     const id = await backUpNow(admin);

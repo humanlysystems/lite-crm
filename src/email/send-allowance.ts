@@ -31,19 +31,23 @@ export const dailyLimitError = () => new AppError(429, "daily_limit", `You've se
 
 /**
  * The send an invoice waiting for approval holds from its submitter's allowance: taken when it is sent for approval
- * (the approval's last step emails the customer, with no one left to refuse), given back when it is withdrawn or
- * returned. One per invoice, since it waits for one approval at a time.
+ * (the approval's last step emails the customer, with no one left to refuse), given back when it is withdrawn,
+ * returned or refused. One per round, keyed by the version the invoice has while it waits (the route version), so
+ * a request racing a newer round can only ever free its own round's hold.
  */
-export const approvalSendId = (invoiceId: string) => `approval:${invoiceId}`;
+export const approvalSendId = (invoiceId: string, routeVersion: number) => `approval:${invoiceId}:${routeVersion}`;
+
+/** The id used before holds were kept per round; an invoice sent for approval then still holds it. */
+const legacyApprovalSendId = (invoiceId: string) => `approval:${invoiceId}`;
 
 /**
- * Gives the hold back, but only while the invoice is a draft: every caller first moves the invoice out of
- * awaiting_approval, and a request that raced one which re-submitted it must not free the new round's hold.
+ * Gives back the hold of the round that waited at `routeVersion`. A hold under the old per-invoice id is given back
+ * only while the invoice is a draft, since that id can't say which round it belongs to.
  */
-export async function giveBackApprovalSend(db: D1Database, invoiceId: string): Promise<void> {
+export async function giveBackApprovalSend(db: D1Database, invoiceId: string, routeVersion: number): Promise<void> {
   await db
-    .prepare("DELETE FROM mail_sends WHERE id = ? AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'draft')")
-    .bind(approvalSendId(invoiceId), invoiceId)
+    .prepare("DELETE FROM mail_sends WHERE id = ? OR (id = ? AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'draft'))")
+    .bind(approvalSendId(invoiceId, routeVersion), legacyApprovalSendId(invoiceId), invoiceId)
     .run();
 }
 

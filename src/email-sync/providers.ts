@@ -171,6 +171,14 @@ const GMAIL_MIN_SPAN_MS = 60 * 60 * 1000;
 const GMAIL_PARALLEL_READS = 10;
 /** A second ends the busy read when this many emails have been read in it, or a listing came back short. */
 const secondDone = (offset: number, read: number) => (read < MESSAGES_PER_RUN ? { offset: 0, done: true } : { offset: offset + read, done: false });
+/**
+ * A busy second is read again from this many emails before where the last run stopped: an email deleted since then
+ * shifts the rest of the second back, and reading a little again (never logged twice) keeps any from being skipped.
+ */
+const BUSY_SECOND_REREAD = 20;
+const busySkip = (offset: number) => Math.max(0, offset - BUSY_SECOND_REREAD);
+/** A busy second is listed whole, unlike a span: the listing can't be narrowed further. Past this many pages, it stops. */
+const GMAIL_BUSY_SECOND_PAGES = 200;
 
 /** The start of the second after the one `at` falls in. */
 const nextSecond = (at: number): number => Math.floor(at / 1000) * 1000 + 1000;
@@ -216,12 +224,12 @@ function walkGmailParts(part: GmailPart, found: { plain: string | null; html: st
 
 const headerValue = (headers: { name: string; value: string }[] | undefined, name: string): string => headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? "";
 
-/** The ids of the emails in [start, end), newest first; `cutOff` when there were more than GMAIL_LIST_PAGES pages. */
-async function listGmailIds(get: <T>(url: string) => Promise<T>, start: number, end: number): Promise<{ ids: string[]; cutOff: boolean }> {
+/** The ids of the emails in [start, end), newest first; `cutOff` when there were more than `pages` pages. */
+async function listGmailIds(get: <T>(url: string) => Promise<T>, start: number, end: number, pages = GMAIL_LIST_PAGES): Promise<{ ids: string[]; cutOff: boolean }> {
   const query = `after:${Math.floor(start / 1000)} before:${Math.ceil(end / 1000)} -in:drafts -in:chats`;
   const ids: string[] = [];
   let pageToken = "";
-  for (let page = 0; page < GMAIL_LIST_PAGES; page++) {
+  for (let page = 0; page < pages; page++) {
     const listed = await get<{ messages?: { id: string }[]; nextPageToken?: string }>(`${GMAIL}/messages?maxResults=500&q=${encodeURIComponent(query)}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`);
     ids.push(...(listed.messages ?? []).map((m) => m.id));
     if (!listed.nextPageToken) return { ids, cutOff: false };
@@ -273,12 +281,16 @@ function gmailReader(accessToken: string): MailReader {
 
       /**
        * The next MESSAGES_PER_RUN emails of the second at `start`, oldest first. Gmail lists newest first and keeps
-       * that order between listings, so skipping `skip` of the oldest picks up where the last run stopped. The listing
+       * that order between listings, so skipping the oldest picks up where the last run stopped (BUSY_SECOND_REREAD). The listing
        * starts at the same bound as the run that found the busy second, so its oldest emails are the same ones; it ends
        * two seconds on, since after: and before: round to whole seconds.
        */
-      async function readBusySecond(at: number, skip: number): Promise<MailListing> {
-        const inSecond = (await listGmailIds(get, at, at + 2000)).ids.reverse();
+      async function readBusySecond(at: number, offset: number): Promise<MailListing> {
+        const listed = await listGmailIds(get, at, at + 2000, GMAIL_BUSY_SECOND_PAGES);
+        // Newest first, so a cut-off listing lacks the oldest: stop here rather than move past emails never read.
+        if (listed.cutOff) throw new Error("Too many emails in one second to list");
+        const inSecond = listed.ids.reverse();
+        const skip = busySkip(offset);
         const page = await readHeaders(inSecond.slice(skip, skip + MESSAGES_PER_RUN));
         page.sort((a, b) => a.at.localeCompare(b.at));
         const next = secondDone(skip, page.length);
@@ -322,8 +334,9 @@ function outlookReader(accessToken: string): MailReader {
         // Inside a second with more emails than one run reads: the next page of that second only.
         const end = new Date(nextSecond(start)).toISOString();
         const filter = encodeURIComponent(`receivedDateTime ge ${since} and receivedDateTime lt ${end} and isDraft eq false`);
-        const page = await get<GraphPage>(`${GRAPH}/me/messages?$filter=${filter}&$orderby=receivedDateTime asc&$top=${MESSAGES_PER_RUN}&$skip=${offset}&$select=${select}`);
-        const next = secondDone(offset, page.value.length);
+        const skip = busySkip(offset);
+        const page = await get<GraphPage>(`${GRAPH}/me/messages?$filter=${filter}&$orderby=receivedDateTime asc&$top=${MESSAGES_PER_RUN}&$skip=${skip}&$select=${select}`);
+        const next = secondDone(skip, page.value.length);
         return { messages: page.value.map(toListed), readUntil: next.done ? end : since, offset: next.offset };
       }
       const filter = encodeURIComponent(`receivedDateTime ge ${since} and isDraft eq false`);

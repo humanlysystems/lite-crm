@@ -22,6 +22,9 @@ export type Job = EmailReceivedJob | WebhookDeliverJob | LeadAssignedJob | Leads
 /** How long a job waits while a restore runs; restores take about a minute. */
 const RESTORE_WAIT_SECONDS = 60;
 
+/** How long a job that ran out of retries while a restore held it waits before it is queued again. */
+const RESTORE_REQUEUE_SECONDS = 300;
+
 /** Must match the dead-letter queue name in wrangler.jsonc. */
 export const DEAD_LETTER_QUEUE = "lite-crm-jobs-dlq";
 
@@ -136,9 +139,17 @@ export async function handleJobs(batch: MessageBatch<Job>, env: Env): Promise<vo
  * job's raw message is still in R2) and acked.
  */
 async function handleDeadLetters(batch: MessageBatch<Job>, env: Env): Promise<void> {
+  // A job that only waited out a restore (each wait uses one of its retries) goes back on the queue, whole: the
+  // pause lasts until erasing again works, which can be longer than the retries cover.
+  const restoring = await runningRestore(env.DB).then((r) => r !== null, () => false);
   for (const message of batch.messages) {
     try {
       const job = message.body;
+      if (restoring && !job?.type?.startsWith("backup.")) {
+        await env.JOBS.send(job, { delaySeconds: RESTORE_REQUEUE_SECONDS });
+        message.ack();
+        continue;
+      }
       if (job?.type === "webhook.deliver") await markDeliveryDead(env, job.deliveryId);
       else if (job?.type === "backup.restore") await giveUpRestore(env, job.restoreId);
       else if (job?.type === "invoice.deliver") {

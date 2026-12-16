@@ -421,7 +421,7 @@ async function recoverRefusedSend(env: Env, invoiceId: string, version: number, 
   ]);
   // Lost to a withdrawal or resubmission between the read above and this write: nothing went back to draft here.
   if (update!.meta.changes !== 1) return loadInvoice(env.DB, invoiceId);
-  await giveBackApprovalSend(env.DB, invoiceId);
+  await giveBackApprovalSend(env.DB, invoiceId, version);
   if (current.submitted_by) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "returned", userIds: [current.submitted_by], note: reason.message });
   // One code for every refusal (the reason's own code is in the audit row): the app reloads the invoice on it,
   // since its status and version changed under the open page (web/src/screens/invoices/InvoicePage.tsx).
@@ -470,7 +470,7 @@ export async function returnInvoice(env: Env, invoiceId: string, actorId: string
   ]);
   if (update!.meta.changes !== 1) throw await approvalNotRecorded(env.DB, invoiceId, invoice.version);
   await auditStatement(env.DB, { actorId, action: "invoice.returned", objectType: "invoice", objectId: invoiceId, detail: { step: row.step } }).run();
-  await giveBackApprovalSend(env.DB, invoiceId);
+  await giveBackApprovalSend(env.DB, invoiceId, invoice.version);
   if (invoice.submitted_by) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "returned", userIds: [invoice.submitted_by], note });
   return loadInvoice(env.DB, invoiceId);
 }
@@ -497,6 +497,6 @@ export async function withdrawInvoice(env: Env, invoiceId: string, actorId: stri
   ]);
   if (update!.meta.changes !== 1) throw new AppError(409, "not_waiting", "This invoice isn't waiting for approval.");
   await auditStatement(env.DB, { actorId, action: "invoice.withdrawn", objectType: "invoice", objectId: invoiceId }).run();
-  await giveBackApprovalSend(env.DB, invoiceId);
+  await giveBackApprovalSend(env.DB, invoiceId, invoice.version);
   return loadInvoice(env.DB, invoiceId);
 }

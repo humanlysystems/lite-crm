@@ -50,7 +50,25 @@ describe("send allowance", () => {
 
     const again = await json<Err>(env, cookie, "POST", `/api/invoices/${invoice.id}/send`, { version: submitted.body.invoice.version });
     expect(again.status).toBe(409);
-    const hold = await env.DB.prepare("SELECT user_id FROM mail_sends WHERE id = ?").bind(`approval:${invoice.id}`).first<{ user_id: string }>();
+    const hold = await env.DB.prepare("SELECT user_id FROM mail_sends WHERE id = ?").bind(`approval:${invoice.id}:${submitted.body.invoice.version}`).first<{ user_id: string }>();
     expect(hold?.user_id).toBe(user.id);
+  });
+
+  it("holds one send per round: a withdraw frees its own round, and a second Send of the same draft takes nothing", async () => {
+    const { env, cookie, user } = await sessionAs("accounts");
+    const owner = await sessionAs("sales");
+    await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('invoice_approval', ?, ?)").bind(JSON.stringify({ mode: "all", thresholds: {}, steps: [] }), new Date().toISOString()).run();
+    const invoice = await newInvoice(env, cookie, (await wonDeal(env, owner.user.id)).dealId);
+    const first = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${invoice.id}/send`, { version: invoice.version });
+    // The same draft sent again (an older tab): refused before it takes or frees anything.
+    expect((await json<Err>(env, cookie, "POST", `/api/invoices/${invoice.id}/send`, { version: invoice.version })).status).toBe(409);
+    const holds = async () => (await env.DB.prepare("SELECT id FROM mail_sends WHERE id LIKE ?").bind(`approval:${invoice.id}%`).all<{ id: string }>()).results.map((r) => r.id);
+    expect(await holds()).toEqual([`approval:${invoice.id}:${first.body.invoice.version}`]);
+
+    const back = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${invoice.id}/withdraw`);
+    expect(await holds()).toEqual([]);
+    const again = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${invoice.id}/send`, { version: back.body.invoice.version });
+    expect(await holds()).toEqual([`approval:${invoice.id}:${again.body.invoice.version}`]);
+    expect(await sendsOf(env, user.id)).toBeGreaterThan(0);
   });
 });

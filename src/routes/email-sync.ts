@@ -230,7 +230,11 @@ export const emailSyncRoutes = new Hono<AppEnv>()
       ...(everyone
         ? [
             db.prepare("DELETE FROM activities WHERE source_ref >= ? AND source_ref < ?").bind(...range),
-            db.prepare("UPDATE synced_emails SET removed_at = ? WHERE message_key = ?").bind(nowIso(), key),
+            // An upsert: the claim row may be gone (released by a run that failed) while another mailbox's copy
+            // went in, and the removal must still be recorded for every mailbox. mailbox_id '' marks no claimer.
+            db
+              .prepare("INSERT INTO synced_emails (message_key, mailbox_id, removed_at, created_at) VALUES (?, '', ?, ?) ON CONFLICT (message_key) DO UPDATE SET removed_at = coalesce(removed_at, excluded.removed_at)")
+              .bind(key, nowIso(), nowIso()),
           ]
         : [
             db.prepare("DELETE FROM activities WHERE source_ref >= ? AND source_ref < ? AND created_by = ?").bind(...range, user.id),

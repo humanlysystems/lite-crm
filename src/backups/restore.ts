@@ -153,8 +153,10 @@ function restoreStatements(db: D1Database, tables: TableShape[], data: Record<st
   push(db.prepare("INSERT INTO restore_applied (restore_id) VALUES (?)").bind(restore.id));
   push(
     db
-      .prepare("UPDATE backup_restores SET status = 'window_closed' WHERE id = ? AND NOT (status = 'running' AND started_at > ?)")
-      .bind(restore.id, iso(new Date(Date.now() - START_DEADLINE_MS))),
+      // The cutoff is the database's clock when the batch runs, not when it was built: a batch sent late must
+      // still find the window closed.
+      .prepare("UPDATE backup_restores SET status = 'window_closed' WHERE id = ? AND NOT (status = 'running' AND started_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?))")
+      .bind(restore.id, `-${START_DEADLINE_MS / 1000} seconds`),
   );
 
   const columnList = (t: TableShape) => t.columns.map(quoteName).join(", ");
@@ -164,6 +166,9 @@ function restoreStatements(db: D1Database, tables: TableShape[], data: Record<st
     const binds = t.name === "settings" ? [...KEPT_SETTINGS] : [restore.started_at];
     push(db.prepare(`INSERT INTO restore_carry (tbl, row_json) SELECT ?, json_array(${columnList(t)}) FROM ${quoteName(t.name)} WHERE ${where}`).bind(t.name, ...binds));
   }
+
+  // Synced emails an Admin removed for everyone: their markers live in synced_emails, which the backup rewinds.
+  push(db.prepare(`INSERT INTO restore_carry (tbl, row_json) SELECT '${SYNC_TOMBSTONES}', json_array(message_key, removed_at) FROM synced_emails WHERE removed_at IS NOT NULL`));
 
   for (const t of tables) push(db.prepare(`DELETE FROM ${quoteName(t.name)}`));
   for (const t of tables) {
@@ -181,6 +186,7 @@ function restoreStatements(db: D1Database, tables: TableShape[], data: Record<st
     const values = t.columns.map((_, i) => `row_json ->> ${i}`).join(", ");
     push(db.prepare(`INSERT OR REPLACE INTO ${quoteName(t.name)} (${columnList(t)}) SELECT ${values} FROM restore_carry WHERE tbl = ?`).bind(t.name), t.name === "leads" ? plan.keptLeads : undefined);
   }
+  for (const statement of keepSyncRemovals(db)) push(statement);
   push(db.prepare("DELETE FROM restore_carry"));
 
   // People first (they are never restored), then links between restored rows, several times over.
@@ -196,6 +202,24 @@ function restoreStatements(db: D1Database, tables: TableShape[], data: Record<st
   }
   push(db.prepare("UPDATE backup_restores SET status = 'restored', detail = ? WHERE id = ? AND status = 'running'").bind(JSON.stringify(base), restore.id));
   return plan;
+}
+
+const SYNC_TOMBSTONES = "sync_tombstones";
+
+/**
+ * Synced emails removed since the backup stay removed: the Admin's markers go back, and the backup's copies of
+ * emails removed for everyone, or by the person whose mailbox logged them, are taken off the records again.
+ */
+function keepSyncRemovals(db: D1Database): D1PreparedStatement[] {
+  const ofKey = (key: string) => `activities.source_ref >= 'sync:' || ${key} || ':' AND activities.source_ref < 'sync:' || ${key} || ';'`;
+  return [
+    db.prepare(
+      `INSERT INTO synced_emails (message_key, mailbox_id, removed_at, created_at) SELECT row_json ->> 0, '', row_json ->> 1, row_json ->> 1 FROM restore_carry WHERE tbl = '${SYNC_TOMBSTONES}' ON CONFLICT (message_key) DO UPDATE SET removed_at = coalesce(synced_emails.removed_at, excluded.removed_at)`,
+    ),
+    db.prepare(
+      `DELETE FROM activities WHERE source_ref LIKE 'sync:%' AND (EXISTS (SELECT 1 FROM synced_emails s WHERE s.removed_at IS NOT NULL AND ${ofKey("s.message_key")}) OR EXISTS (SELECT 1 FROM synced_email_removals r WHERE r.user_id = activities.created_by AND ${ofKey("r.message_key")}))`,
+    ),
+  ];
 }
 
 const encoder = new TextEncoder();

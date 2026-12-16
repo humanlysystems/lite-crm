@@ -48,7 +48,7 @@ import {
   viewPath,
 } from "../invoices/send";
 import { randomToken, sha256Hex } from "../lib/crypto";
-import { approvalSendId, giveBackApprovalSend, takeSend } from "../email/send-allowance";
+import { approvalSendId, takeSend } from "../email/send-allowance";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
@@ -567,10 +567,9 @@ export const invoiceRoutes = new Hono<AppEnv>()
       // waiting must leave its hold alone, or the last approval would email the customer uncounted.
       if (invoice.status !== "draft") throw new AppError(409, "not_draft", "Only a draft can be sent for approval.");
       // The submitter's send, held while it waits: the last approval emails the customer with no one left to refuse.
-      // A hold left by an earlier round of this invoice is let go first (only while it is a draft); the draft waits
-      // for one approval at a time.
-      await giveBackApprovalSend(c.env.DB, invoice.id);
-      const giveBack = await takeSend(c.env.DB, c.get("user").id, "invoice", approvalSendId(invoice.id));
+      // Held under this round's id (the version the submit gives the invoice): two Sends of one draft can't both
+      // take it (the second gets 409), and neither one's failure can free the other's.
+      const giveBack = await takeSend(c.env.DB, c.get("user").id, "invoice", approvalSendId(invoice.id, version + 1));
       let submitted: InvoiceRow;
       try {
         submitted = await submitForApproval(c.env, invoice.id, version, c.get("user").id);

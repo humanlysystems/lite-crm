@@ -653,7 +653,7 @@ describe("the route and the signer", () => {
     const recipient = (await s.env.DB.prepare("SELECT id FROM route_recipients WHERE email = 'd@globex.example' AND subject_id = ?").bind(doc.id).first<{ id: string }>())!;
     await s.env.DB.prepare("UPDATE signer_codes SET failed_total = 15, created_at = '2000-01-01T00:00:00.000Z' WHERE recipient_id = ?").bind(recipient.id).run();
 
-    await remindDocument(s.env, await loadDocument(s.env.DB, doc.id), null);
+    await remindDocument(s.env, await loadDocument(s.env.DB, doc.id), null, async () => async () => {});
     expect((await form(s.env, `/s/${link}/code`, {})).location).toBe(`/s/${link}?m=too_many_codes`);
   });
 

@@ -706,7 +706,10 @@ async function claimManualReminder(db: D1Database, doc: DocumentRow, at: string)
 }
 
 /** Emails everyone whose step is open again. Signers get the same link as before. */
-export async function remindDocument(env: Env, doc: DocumentRow, actorId: string | null): Promise<number> {
+/** Takes `count` outside emails from someone's allowance and returns how to give them back. */
+export type TakeSends = (count: number) => Promise<() => Promise<void>>;
+
+export async function remindDocument(env: Env, doc: DocumentRow, actorId: string | null, takeSends: TakeSends): Promise<number> {
   if (doc.status !== "sent" && doc.status !== "partially_signed") throw new AppError(409, "not_live", "Only a document out for signing can be reminded.");
   if (!doc.original_sha256) {
     // The job after Send never finished (Browser Run was down): try it again instead of reminding.
@@ -714,15 +717,24 @@ export async function remindDocument(env: Env, doc: DocumentRow, actorId: string
     return 0;
   }
   const at = nowIso();
-  const open = openRows(await loadDocRoute(env.DB, doc.id));
-  if (actorId !== null) await claimManualReminder(env.DB, doc, at);
+  const route = await loadDocRoute(env.DB, doc.id);
+  const open = openRows(route);
+  // Charged for the exact route these emails go to, read once above.
+  const giveBack = await takeSends(reminderMailCount(route));
+  try {
+    if (actorId !== null) await claimManualReminder(env.DB, doc, at);
+  } catch (error) {
+    await giveBack();
+    throw error;
+  }
   try {
     // Unlock before the email goes out, so the signer can ask for a code as soon as it arrives.
     if (actorId !== null) await unlockSignerCodes(env.DB, open);
     for (const row of open) await tell(env, doc, row, true);
   } catch (error) {
-    // Nothing went out, so give the claim back: the sender can try again at once rather than in an hour.
+    // Nothing went out, so give the claim and the sends back: the sender can try again at once rather than in an hour.
     if (actorId !== null) await env.DB.prepare("UPDATE documents SET last_reminded_at = ? WHERE id = ? AND last_reminded_at = ?").bind(doc.last_reminded_at, doc.id, at).run();
+    await giveBack();
     throw error;
   }
   await env.DB.batch([
@@ -741,21 +753,6 @@ async function unlockSignerCodes(db: D1Database, openRecipients: DocRouteRow[]):
   const signerIds = openRecipients.filter((r) => r.role === "sign").map((r) => r.id);
   if (signerIds.length === 0) return;
   await db.batch(signerIds.map((id) => db.prepare("UPDATE signer_codes SET failed_total = 0 WHERE recipient_id = ?").bind(id)));
-}
-
-/**
- * Takes a scheduled reminder's sends from the sender's allowance, like a reminder sent by hand. False when the
- * allowance is used up (or no sender is left): the reminder waits for a later pass instead of going out uncounted.
- */
-async function takeScheduledReminder(db: D1Database, doc: DocumentRow): Promise<boolean> {
-  if (!doc.sender_id) return false;
-  try {
-    await takeSend(db, doc.sender_id, "document_reminder", newId(), reminderMailCount(await loadDocRoute(db, doc.id)));
-    return true;
-  } catch (error) {
-    if (error instanceof AppError && error.status === 429) return false;
-    throw error;
-  }
 }
 
 /**
@@ -778,9 +775,15 @@ export async function remindAndExpireDocuments(env: Env, now = new Date()): Prom
     const every = parseOptions(doc.options).remindEveryDays;
     const last = Date.parse(doc.last_reminded_at ?? doc.sent_at ?? at);
     if (every > 0 && now.getTime() - last >= every * DAY) {
-      if (!(await takeScheduledReminder(env.DB, doc))) continue;
-      await remindDocument(env, doc, null);
-      reminded++;
+      // Charged to the sender like a reminder sent by hand. With no sender left, or their allowance used up, the
+      // reminder waits for a later pass instead of going out uncounted.
+      const senderId = doc.sender_id;
+      if (!senderId) continue;
+      try {
+        if ((await remindDocument(env, doc, null, (count) => takeSend(env.DB, senderId, "document_reminder", newId(), count))) > 0) reminded++;
+      } catch (error) {
+        if (!(error instanceof AppError && error.status === 429)) throw error;
+      }
     }
   }
   return { expired: dueToExpire.length, reminded };
