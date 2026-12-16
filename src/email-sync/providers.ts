@@ -364,9 +364,11 @@ function outlookReader(accessToken: string): MailReader {
         // Microsoft pages by position, so an email deleted while the pages are listed can shift one out of view.
         // The second is left only once a second listing finds exactly the same emails; otherwise the next run reads
         // it again (the ids already read keep anything from being logged twice).
+        // Exactly the same ids both ways, and no id twice in either: a repeated id means the pages shifted too.
         const firstIds = new Set(inSecond.map((m) => m.id));
         const again = await listSecond("id");
-        const complete = again.length === firstIds.size && again.every((m) => firstIds.has(m.id));
+        const againIds = new Set(again.map((m) => m.id));
+        const complete = firstIds.size === inSecond.length && againIds.size === again.length && againIds.size === firstIds.size && [...againIds].every((id) => firstIds.has(id));
         const next = nextInBusySecond(inSecond, (m) => m.id, seen, start, since, complete);
         return { messages: next.batch.map(toListed), readUntil: next.readUntil, seen: next.seen };
       }

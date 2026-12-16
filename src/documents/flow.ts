@@ -454,10 +454,12 @@ export async function returnDocument(env: Env, documentId: string, actor: { id: 
 
 // --- Advancing the route --------------------------------------------------------------------------------
 
-async function senderEmail(db: D1Database, senderId: string | null): Promise<string | null> {
-  if (!senderId) return null;
-  const row = await db.prepare("SELECT email, active FROM users WHERE id = ?").bind(senderId).first<{ email: string; active: number }>();
-  return row?.active === 1 ? row.email : null;
+/** The sender's address for notices about this document, while they are active and can still see its record. */
+async function senderEmail(db: D1Database, doc: Pick<DocumentRow, "sender_id" | "subject_type" | "subject_id">): Promise<string | null> {
+  if (!doc.sender_id) return null;
+  const row = await db.prepare("SELECT id, email, role, extra_roles FROM users WHERE id = ? AND active = 1").bind(doc.sender_id).first<{ id: string; email: string; role: Role; extra_roles: string | null }>();
+  if (!row) return null;
+  return (await peopleWhoCanSee(db, [row], SUBJECT_TABLES[doc.subject_type], doc.subject_id)).length ? row.email : null;
 }
 
 const cancelWaiting = (db: D1Database, documentId: string) =>
@@ -492,7 +494,7 @@ export async function advance(env: Env, documentId: string, actorEmail: string):
       ).bind(documentId, round),
     ]);
     if (update!.meta.changes !== 1) return;
-    const to = await senderEmail(env.DB, doc.sender_id);
+    const to = await senderEmail(env.DB, doc);
     if (to) await emailSender(env, to, doc.title, documentId, declined ? "declined" : "returned", stopper.note, stopper.name || actorEmail).catch(logEmail);
     if (declined) await emitDocument(env, "document.declined", documentId, { reason: stopper.note });
     return;
@@ -580,7 +582,7 @@ export async function completeDocument(env: Env, documentId: string): Promise<vo
     ...new Set(route.filter((r) => (r.role === "sign" || r.role === "copy") && !(r.user_id && goneIds.has(r.user_id))).map((r) => r.email).filter(Boolean)),
   ];
   for (const to of recipients) await emailFinal(env, to, doc.title, bytes).catch(logEmail);
-  const sender = await senderEmail(env.DB, doc.sender_id);
+  const sender = await senderEmail(env.DB, doc);
   if (sender && !recipients.includes(sender)) await emailSender(env, sender, doc.title, doc.id, "completed", "", "").catch(logEmail);
   await emitDocument(env, "document.completed", doc.id);
   await runOnComplete(env, doc);

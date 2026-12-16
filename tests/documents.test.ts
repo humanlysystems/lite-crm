@@ -682,6 +682,22 @@ describe("the route and the signer", () => {
     expect((await form(s.env, `/s/${link}/code`, {})).location).toBe(`/s/${link}?m=too_many_codes`);
   });
 
+  it("tells the sender of a return only while they can still see the document's record", async () => {
+    const s = await sessionAs("sales", { name: "Sam Sender" });
+    const { approver, docId } = await sentNda(s);
+    const other = await sessionAs("sales");
+    const { subject_id } = (await s.env.DB.prepare("SELECT subject_id FROM documents WHERE id = ?").bind(docId).first<{ subject_id: string }>())!;
+    await s.env.DB.prepare("UPDATE deals SET owner_id = ? WHERE id = ?").bind(other.user.id, subject_id).run();
+    await s.env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('own_records_only', '1', ?) ON CONFLICT (key) DO UPDATE SET value = '1'").bind(new Date().toISOString()).run();
+    try {
+      const returned = await json<DocResponse>(s.env, approver.cookie, "POST", `/api/documents/${docId}/return`, { note: "Fix clause 2" });
+      expect(returned.body.document.status).toBe("draft");
+      expect(mailTo(s, s.user.email).some((m) => m.subject?.startsWith("Returned:"))).toBe(false);
+    } finally {
+      await s.env.DB.prepare("DELETE FROM settings WHERE key = 'own_records_only'").run();
+    }
+  });
+
   it("a decline stops the route; a return sends it back to draft and a new send starts over", async () => {
     const s = await sessionAs("sales", { name: "Sam Sender" });
     const { approver, docId } = await sentNda(s);

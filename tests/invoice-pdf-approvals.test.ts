@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sendInvoiceApproval } from "../src/notify";
 import { app } from "../src/app";
 import { hmacSha256Hex, sha256Hex } from "../src/lib/crypto";
 import { SendCommittedError, deliverCommittedSend } from "../src/invoices/send";
@@ -170,6 +171,15 @@ describe("approval before delivery", () => {
       const notice = jobs.find((j) => j.type === "notify.invoice_approval") as { userIds: string[] };
       expect(notice.userIds).toContain(accounts.user.id);
       expect(notice.userIds).not.toContain(otherRep.user.id);
+      // A queued request naming someone who can't see the deal (queued before they lost sight of it) skips them.
+      const sent: string[] = [];
+      const mailEnv = { ...env, EMAIL: { send: async (m: { to: string }) => void sent.push(m.to) } } as unknown as typeof env;
+      await sendInvoiceApproval(mailEnv, { type: "notify.invoice_approval", invoiceId: inv.id, event: "requested", userIds: [accounts.user.id, otherRep.user.id] });
+      expect(sent).toEqual([accounts.user.email]);
+      // A returned notice carries the comment: it goes only to people who can still see the deal.
+      sent.length = 0;
+      await sendInvoiceApproval(mailEnv, { type: "notify.invoice_approval", invoiceId: inv.id, event: "returned", userIds: [user.id, otherRep.user.id], note: "Fix the total" });
+      expect(sent).toEqual([user.email]);
     } finally {
       await env.DB.prepare("DELETE FROM settings WHERE key IN ('own_records_only', 'invoice_approval')").run();
     }
@@ -197,7 +207,11 @@ describe("approval before delivery", () => {
     const list = await json<{ mine: { id: string }[] }>(approver.env, approver.cookie, "GET", "/api/approvals");
     expect(list.body.mine.map((i) => i.id)).toContain(inv.id);
 
+    // The hold dates from the submit; the email it pays for goes out at the approval, so it counts from then.
+    await env.DB.prepare("UPDATE mail_sends SET at = ? WHERE id LIKE ?").bind(new Date(Date.now() - 2 * 86_400_000).toISOString(), `approval:${inv.id}:%`).run();
     const approved = await json<{ invoice: Full }>(approver.env, approver.cookie, "POST", `/api/invoices/${inv.id}/approve`, { note: "Checked" });
+    const hold = await env.DB.prepare("SELECT at FROM mail_sends WHERE id LIKE ?").bind(`approval:${inv.id}:%`).first<{ at: string }>();
+    expect(Date.now() - Date.parse(hold!.at)).toBeLessThan(60_000);
     expect(approved.body.invoice.status).toBe("sent");
     expect(approved.body.invoice.number).toMatch(/^INV-\d{4}$/);
     expect(approver.jobs.some((j) => j.type === "invoice.deliver")).toBe(true);

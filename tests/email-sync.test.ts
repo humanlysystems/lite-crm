@@ -636,6 +636,17 @@ describe("reading a busy second", () => {
     expect(Array.from({ length: 101 }, (_, i) => `M${1900 + i}`).filter((id) => !seen.has(id))).toEqual([]);
   });
 
+  it("stays in a busy Outlook second when the second listing repeats an id", async () => {
+    const graphMessage = (n: number) => ({ id: `M${n}`, internetMessageId: `<m${n}@x.example>`, receivedDateTime: since, toRecipients: [] });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
+      const url = decodeURIComponent(input instanceof Request ? input.url : String(input));
+      const onlyIds = /\$select=id(&|$)/.test(url);
+      return Response.json({ value: onlyIds ? [graphMessage(0), graphMessage(0)] : [graphMessage(0), graphMessage(1)] });
+    });
+    const read = await mailReader("microsoft", "a").list(since, now, ["M0", "M1"]);
+    expect(read.readUntil).toBe(since);
+  });
+
   it("misses no Outlook email when deletions shift both listings of a busy second", async () => {
     // The one unread email sits on the page boundary: one deletion during the first listing shifts it out of view.
     const read = Array.from({ length: 2001 }, (_, i) => `M${i}`).filter((id) => id !== "M1000");

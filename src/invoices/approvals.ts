@@ -7,7 +7,7 @@ import type { Role } from "../types";
 import { peopleWhoCanSee } from "../crm/visibility";
 import { getInvoiceApproval, needsApproval } from "./billing-settings";
 import { type InvoiceRow, approvalBasis, loadInvoice } from "./repo";
-import { giveBackApprovalSendStatement } from "../email/send-allowance";
+import { approvalSendId, giveBackApprovalSendStatement } from "../email/send-allowance";
 import { SendCommittedError, afterSend, assertReadyToSend, deliverCommittedSend, sealCheck, sendInvoice } from "./send";
 
 // Approval before delivery (design §7), on the routing table shared with documents (design §8).
@@ -65,24 +65,17 @@ async function canApprove(db: D1Database, userId: string): Promise<boolean> {
 }
 
 /**
- * Who gets the "please approve" email for a step: the named people, or for an "any" row every approver who can see
- * the invoice's deal (the request names the customer and the amount).
+ * Who gets the "please approve" email for a step: the named people who may still approve (the rule chose them, so
+ * they may open it), and for an "any" row every approver who can see the invoice's deal (the request names the
+ * customer and the amount).
  */
 async function stepRecipients(db: D1Database, invoice: InvoiceRow, route: RouteRow[], step: number, exclude: string | null): Promise<string[]> {
   const rows = route.filter((r) => r.step === step && r.status === "waiting");
-  if (rows.some((r) => r.user_id === null)) {
-    const { results } = await db.prepare("SELECT id, role, extra_roles FROM users WHERE can_approve_invoices = 1 AND active = 1").all<{ id: string; role: Role; extra_roles: string | null }>();
-    const candidates = results.filter((r) => r.id !== exclude);
-    return peopleWhoCanSee(db, candidates, "deals", invoice.deal_id);
-  }
-  // Only named people who may still approve: someone whose approval right was taken away since gets no request.
-  const named = rows.map((r) => r.user_id!).filter((id) => id !== exclude);
-  if (!named.length) return [];
-  const { results } = await db
-    .prepare(`SELECT id FROM users WHERE can_approve_invoices = 1 AND active = 1 AND id IN (${named.map(() => "?").join(", ")})`)
-    .bind(...named)
-    .all<{ id: string }>();
-  return results.map((r) => r.id);
+  const { results } = await db.prepare("SELECT id, role, extra_roles FROM users WHERE can_approve_invoices = 1 AND active = 1").all<{ id: string; role: Role; extra_roles: string | null }>();
+  const approvers = results.filter((r) => r.id !== exclude);
+  const named = new Set(rows.flatMap((r) => (r.user_id ? [r.user_id] : [])));
+  const anyone = rows.some((r) => r.user_id === null) ? await peopleWhoCanSee(db, approvers, "deals", invoice.deal_id) : [];
+  return [...new Set([...approvers.filter((r) => named.has(r.id)).map((r) => r.id), ...anyone])];
 }
 
 /**
@@ -371,6 +364,12 @@ export async function sendApprovedInvoice(env: Env, invoiceId: string, approvedV
     if (error instanceof SendCommittedError) return deliverCommittedSend(env, error);
     return recoverRefusedSend(env, invoiceId, approvedVersion, approver.id, error);
   }
+  // The hold taken at submit is this email's charge. Dated now, it counts in the window the email goes out in,
+  // however long the approval took. A failure here only leaves the earlier date, so it is logged and passed over.
+  await env.DB.prepare("UPDATE mail_sends SET at = ? WHERE id = ?")
+    .bind(nowIso(), approvalSendId(invoiceId, approvedVersion))
+    .run()
+    .catch((error: unknown) => console.error(JSON.stringify({ level: "error", step: "approval_hold_redate", message: error instanceof Error ? error.message : String(error) })));
   // Outside the recovery on purpose: once numbered, a queue failure is a delivery problem on a sent invoice,
   // which afterSend records as "Email not delivered" (with Email again), as on the ordinary Send path.
   return afterSend(env, sendResult.invoice, sendResult.viewToken);
