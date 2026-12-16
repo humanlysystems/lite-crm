@@ -346,6 +346,8 @@ describe("parseAuthenticationResults", () => {
     expect(dmarcPassedFor('mx.cloudflare.net; dmarc=pass header.from=acme.example policy.foo=""', domain)).toBe(true);
     expect(dmarcPassedFor('mx.cloudflare.net; spf=pass smtp.mailfrom="sam" (comment) @acme.example; dmarc=pass header.from=acme.example', domain)).toBe(true);
     expect(dmarcPassedFor("mx.cloudflare.net; dmarc=pass header.from=acme.example policy.-rule=x", domain)).toBe(true);
+    expect(dmarcPassedFor("mx.cloudflare.net; spf=pass smtp.mailfrom=jos\u00e9@acme.example; dmarc=pass header.from=acme.example", domain)).toBe(true);
+    expect(dmarcPassedFor('mx.cloudflare.net; spf=pass smtp.mailfrom=sam."smith" (x) . jr@acme.example; dmarc=pass header.from=acme.example', domain)).toBe(true);
   });
 
   it("rejects malformed values, separators, reason order and empty results", () => {
@@ -360,6 +362,8 @@ describe("parseAuthenticationResults", () => {
       "mx.cloudflare.net; dmarc=pass header.from=acme.example;",
       "mx.cloudflare.net; dmarc=pass header.from=evil.example header.from=acme.example",
       "mx.cloudflare.net; dkim=pass header.b=Ab(c; dmarc=pass header.from=acme.example",
+      "mx.cloudflare.net; spf=pass smtp.mailfrom=sam@ (x) acme.example; dmarc=pass header.from=acme.example",
+      "mx.cloudflare.net; dkim=pass header.i=@example; dmarc=pass header.from=acme.example",
     ])
       expect(dmarcPassedFor(field, domain), field).toBe(false);
     expect(parseAuthenticationResults("mx.cloudflare.net;")).toBeNull();
@@ -412,6 +416,7 @@ describe("firstHeaderField", () => {
     const block = "Authentication-Results: mx.cloudflare.net;\r\n dmarc=pass header.from=acme.example\r\nauthentication-results: mx.cloudflare.net; dmarc=fail\r\nSubject: x";
     expect(firstHeaderField(block, "Authentication-Results")).toBe("mx.cloudflare.net; dmarc=pass header.from=acme.example");
     expect(firstHeaderField("Subject: x", "Authentication-Results")).toBeNull();
+    expect(firstHeaderField("Authentication-Results : mx.cloudflare.net; dmarc=fail\r\nAuthentication-Results: x; dmarc=pass", "Authentication-Results")).toBe("mx.cloudflare.net; dmarc=fail");
   });
 });
 

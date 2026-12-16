@@ -57,9 +57,13 @@ export async function readHeaderBlock(raw: ReadableStream<Uint8Array>): Promise<
 
 /** The value of the topmost header field called `name` in a raw header block, unfolded; null when there is none. */
 export function firstHeaderField(headerBlock: string, name: string): string | null {
-  const prefix = `${name.toLowerCase()}:`;
-  const line = headerBlock.replace(/\r?\n(?=[ \t])/g, "").split(/\r?\n/).find((field) => field.toLowerCase().startsWith(prefix));
-  return line === undefined ? null : line.slice(prefix.length).trim();
+  // RFC 5322's obsolete syntax allows space before the colon, so "Name :" counts as the same field.
+  const fieldName = new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[ \t]*:`, "i");
+  for (const line of headerBlock.replace(/\r?\n(?=[ \t])/g, "").split(/\r?\n/)) {
+    const found = fieldName.exec(line);
+    if (found) return line.slice(found[0].length).trim();
+  }
+  return null;
 }
 
 /** One result in an Authentication-Results field: its method, result and properties ("header.from" and so on). */
@@ -81,11 +85,8 @@ const ATEXT = /[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]/;
  */
 const LOOSE_VALUE = /[A-Za-z0-9!#$%&'*+/=?^_`{|}~.:[\]-]/;
 
-/** A domain name: dot-separated labels of letters, digits and inner hyphens. */
-const DOMAIN_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$/;
-
-/** An RFC 5322 dot-atom. */
-const DOT_ATOM = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*$/;
+/** The domain of an address: two or more dot-separated labels of letters, digits and inner hyphens (RFC 6376 3.5). */
+const ADDRESS_DOMAIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/;
 
 /**
  * A reader for one Authentication-Results value, following the RFC 8601 grammar. Read methods return null when the
@@ -181,29 +182,39 @@ class FieldReader {
     return out !== null && this.skipSpaceAndComments() ? out : null;
   }
 
-  /** A domain name and the space after it. */
-  private domainName(): string | null {
-    const out = this.run((char) => /[A-Za-z0-9.-]/.test(char));
-    return DOMAIN_NAME.test(out) && this.skipSpaceAndComments() ? out : null;
+  /**
+   * An RFC 5322 local part: words (atoms, which may hold UTF-8 as RFC 6532 allows, or quoted strings) joined by
+   * dots, with space or comments allowed around each word. Empty when "@" comes first; null when there is none.
+   */
+  private localPart(): string | null {
+    const words: string[] = [];
+    for (;;) {
+      const word = this.peek() === '"' ? this.quoted() : this.run((char) => ATEXT.test(char) || char > "\x7f") || null;
+      if (word === null) return words.length === 0 && this.peek() === "@" ? "" : null;
+      words.push(word);
+      if (!this.skipSpaceAndComments()) return null;
+      if (this.peek() !== ".") return words.join(".");
+      this.position++;
+      if (!this.skipSpaceAndComments()) return null;
+    }
   }
 
   /**
    * An RFC 8601 pvalue: an address or domain ([[local-part] "@"] domain-name, with space or comments allowed around
-   * the local part), or a value. An unquoted value may also hold the characters in LOOSE_VALUE. Quoted local parts
-   * keep their text, so "sam"@acme.example reads as sam@acme.example.
+   * the local part but not after the "@"), or a value. An unquoted value may also hold the characters in LOOSE_VALUE.
+   * Quoted local parts keep their text, so "sam"@acme.example reads as sam@acme.example.
    */
   propertyValue(): string | null {
-    const quoted = this.peek() === '"';
-    const head = quoted ? this.quoted() : this.run((char) => LOOSE_VALUE.test(char) && char !== "@");
-    if (head === null || !this.skipSpaceAndComments()) return null;
-    if (this.peek() === "@") {
-      if (!quoted && head !== "" && !DOT_ATOM.test(head)) return null;
-      if (!this.expect("@")) return null;
-      const domain = this.domainName();
-      return domain === null ? null : `${head}@${domain}`;
+    const start = this.mark();
+    const local = this.localPart();
+    if (local !== null && this.peek() === "@") {
+      this.position++;
+      const domain = this.run((char) => /[A-Za-z0-9.-]/.test(char));
+      return ADDRESS_DOMAIN.test(domain) && this.skipSpaceAndComments() ? `${local}@${domain}` : null;
     }
-    if (quoted) return head;
-    return head !== "" && [...head].every((char) => LOOSE_VALUE.test(char)) ? head : null;
+    this.reset(start);
+    const value = this.peek() === '"' ? this.quoted() : this.run((char) => LOOSE_VALUE.test(char) && char !== "@") || null;
+    return value !== null && this.skipSpaceAndComments() ? value : null;
   }
 }
 
