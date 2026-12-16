@@ -72,12 +72,30 @@ interface AuthResult {
 /** Characters RFC 2045 leaves out of a token. */
 const TOKEN_SPECIALS = new Set([..."()<>@,;:\\\"/[]?="]);
 
+/** RFC 5322 atext, the characters of a dot-atom local part. */
+const ATEXT = /[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]/;
+
 /**
- * A reader for one Authentication-Results value, following the RFC 8601 grammar. Every read method returns null
- * when the text at the cursor doesn't match, and the caller then treats the whole field as unreadable.
+ * Characters of an unquoted property value that is neither a token nor an address. Cloudflare writes signature
+ * fragments (header.b=Ab+c/D=) and IPv6 addresses (smtp.remote-ip=2001:db8::1) this way.
+ */
+const LOOSE_VALUE = /[A-Za-z0-9!#$%&'*+/=?^_`{|}~.:[\]-]/;
+
+/** A domain name: dot-separated labels of letters, digits and inner hyphens. */
+const DOMAIN_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$/;
+
+/** An RFC 5322 dot-atom. */
+const DOT_ATOM = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*$/;
+
+/**
+ * A reader for one Authentication-Results value, following the RFC 8601 grammar. Read methods return null when the
+ * text at the cursor doesn't match, and the caller then treats the whole field as unreadable. After each read the
+ * reader skips space and comments, and `spaced` says whether it skipped any, since the grammar requires a separator
+ * before a version, a reason and each property.
  */
 class FieldReader {
   private position = 0;
+  spaced = false;
 
   constructor(private readonly text: string) {}
 
@@ -89,8 +107,18 @@ class FieldReader {
     return this.text[this.position];
   }
 
+  mark(): { position: number; spaced: boolean } {
+    return { position: this.position, spaced: this.spaced };
+  }
+
+  reset(mark: { position: number; spaced: boolean }): void {
+    this.position = mark.position;
+    this.spaced = mark.spaced;
+  }
+
   /** Skips whitespace and (nested) comments. False when a comment is left open or a stray ")" appears. */
   skipSpaceAndComments(): boolean {
+    const start = this.position;
     let depth = 0;
     while (this.position < this.text.length) {
       const char = this.text[this.position]!;
@@ -100,6 +128,7 @@ class FieldReader {
       else if (depth > 0 || char === " " || char === "\t") this.position++;
       else break;
     }
+    this.spaced = this.position > start;
     return depth === 0;
   }
 
@@ -110,23 +139,24 @@ class FieldReader {
     return this.skipSpaceAndComments();
   }
 
-  /** A keyword (letters, digits and inner hyphens), with the space after it. */
+  /** Text matching `pattern` (anchored at the cursor), with the space after it. */
+  private match(pattern: RegExp): string | null {
+    const found = pattern.exec(this.text.slice(this.position));
+    if (!found) return null;
+    this.position += found[0].length;
+    return this.skipSpaceAndComments() ? found[0] : null;
+  }
+
+  /** An RFC 5321 Ldh-str keyword (letters, digits and hyphens, ending in a letter or digit), lowercased. */
   keyword(): string | null {
-    const match = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?/.exec(this.text.slice(this.position));
-    if (!match) return null;
-    this.position += match[0].length;
-    return this.skipSpaceAndComments() ? match[0] : null;
+    return this.match(/^[A-Za-z0-9-]*[A-Za-z0-9]/)?.toLowerCase() ?? null;
   }
 
-  /** A run of digits, with the space after it. */
   digits(): string | null {
-    const match = /^[0-9]+/.exec(this.text.slice(this.position));
-    if (!match) return null;
-    this.position += match[0].length;
-    return this.skipSpaceAndComments() ? match[0] : null;
+    return this.match(/^[0-9]+/);
   }
 
-  /** A quoted string at the cursor, unescaped; null when it isn't closed. */
+  /** A quoted string at the cursor, unescaped, without the space after it; null when it isn't closed. */
   private quoted(): string | null {
     let out = "";
     for (let i = this.position + 1; i < this.text.length; i++) {
@@ -138,84 +168,98 @@ class FieldReader {
     return null;
   }
 
-  /** An RFC 2045 value (a token or a quoted string), with the space after it. */
+  /** A run of characters matching `allowed`, possibly empty, without the space after it. */
+  private run(allowed: (char: string) => boolean): string {
+    const start = this.position;
+    while (this.position < this.text.length && allowed(this.text[this.position]!)) this.position++;
+    return this.text.slice(start, this.position);
+  }
+
+  /** An RFC 2045 value (a token or a quoted string, which may be empty), with the space after it. */
   value(): string | null {
-    let out: string | null;
-    if (this.peek() === '"') out = this.quoted();
-    else {
-      const start = this.position;
-      while (this.position < this.text.length && !/[\s]/.test(this.peek()!) && !TOKEN_SPECIALS.has(this.peek()!)) this.position++;
-      out = this.position > start ? this.text.slice(start, this.position) : null;
-    }
+    const out = this.peek() === '"' ? this.quoted() : this.run((char) => char > " " && char !== "\x7f" && !TOKEN_SPECIALS.has(char)) || null;
     return out !== null && this.skipSpaceAndComments() ? out : null;
   }
 
+  /** A domain name and the space after it. */
+  private domainName(): string | null {
+    const out = this.run((char) => /[A-Za-z0-9.-]/.test(char));
+    return DOMAIN_NAME.test(out) && this.skipSpaceAndComments() ? out : null;
+  }
+
   /**
-   * A property value: a value, or an address or domain such as "sam"@acme.example. Taken as written up to the next
-   * space, comment or ";", with quoted parts unescaped, so it stays readable whatever characters Cloudflare puts in it.
+   * An RFC 8601 pvalue: an address or domain ([[local-part] "@"] domain-name, with space or comments allowed around
+   * the local part), or a value. An unquoted value may also hold the characters in LOOSE_VALUE. Quoted local parts
+   * keep their text, so "sam"@acme.example reads as sam@acme.example.
    */
   propertyValue(): string | null {
-    let out = "";
-    while (this.position < this.text.length && !/[\s;(]/.test(this.peek()!)) {
-      if (this.peek() === '"') {
-        const part = this.quoted();
-        if (part === null) return null;
-        out += part;
-      } else out += this.text[this.position++];
+    const quoted = this.peek() === '"';
+    const head = quoted ? this.quoted() : this.run((char) => LOOSE_VALUE.test(char) && char !== "@");
+    if (head === null || !this.skipSpaceAndComments()) return null;
+    if (this.peek() === "@") {
+      if (!quoted && head !== "" && !DOT_ATOM.test(head)) return null;
+      if (!this.expect("@")) return null;
+      const domain = this.domainName();
+      return domain === null ? null : `${head}@${domain}`;
     }
-    return out && this.skipSpaceAndComments() ? out : null;
+    if (quoted) return head;
+    return head !== "" && [...head].every((char) => LOOSE_VALUE.test(char)) ? head : null;
   }
 }
 
-/** One resinfo after its ";": method[/version]=result, an optional reason and any properties. */
+/** One resinfo after its ";": method[/version]=result, an optional reason, then any properties. */
 function readResult(field: FieldReader): AuthResult | null {
   const method = field.keyword();
   if (method === null) return null;
-  // The no-result form, "; none", has no "=" after the method.
-  if (method === "none" && field.atEnd()) return { method, result: "", properties: new Map() };
   if (field.peek() === "/" && (!field.expect("/") || field.digits() === null)) return null;
   if (!field.expect("=")) return null;
   const result = field.keyword();
   if (result === null) return null;
   const properties = new Map<string, string>();
+  let first = true;
   while (!field.atEnd() && field.peek() !== ";") {
+    if (!field.spaced) return null;
     const name = field.keyword();
     if (name === null) return null;
-    if (name === "reason" && field.peek() === "=") {
+    if (first && name === "reason" && field.peek() === "=") {
       if (!field.expect("=") || field.value() === null) return null;
+      first = false;
       continue;
     }
+    first = false;
     if (!field.expect(".")) return null;
     const property = field.keyword();
     if (property === null || !field.expect("=")) return null;
     const value = field.propertyValue();
-    if (value === null) return null;
-    properties.set(`${name}.${property}`, value);
+    const key = `${name}.${property}`;
+    // A repeated property could make two readings of one result; neither is trusted.
+    if (value === null || properties.has(key)) return null;
+    properties.set(key, value);
   }
   return { method, result, properties };
 }
 
 /**
  * The authserv-id and results of one Authentication-Results value, or null when it doesn't follow RFC 8601.
- * A trailing ";" is accepted. "none" alone (no results) gives an empty list.
+ * The no-result form ("; none") gives an empty list. Values keep their case; identifiers are lowercased.
  */
 export function parseAuthenticationResults(value: string): { authservId: string; results: AuthResult[] } | null {
-  const field = new FieldReader(value.toLowerCase());
+  const field = new FieldReader(value);
   if (!field.skipSpaceAndComments()) return null;
-  const authservId = field.value();
-  if (authservId === null) return null;
-  if (field.peek() !== undefined && /[0-9]/.test(field.peek()!) && field.digits() === null) return null;
-  if (field.atEnd()) return null;
+  const authservId = field.value()?.toLowerCase();
+  if (authservId === undefined) return null;
+  if (field.peek() !== undefined && /[0-9]/.test(field.peek()!) && (!field.spaced || field.digits() === null)) return null;
+  const noResult = field.mark();
+  if (field.expect(";") && field.keyword() === "none" && field.atEnd()) return { authservId, results: [] };
+  field.reset(noResult);
   const results: AuthResult[] = [];
-  while (!field.atEnd()) {
+  do {
     if (!field.expect(";")) return null;
-    if (field.atEnd()) break;
     const result = readResult(field);
     if (result === null) return null;
     results.push(result);
-  }
-  const noResult = results.length === 1 && results[0]!.method === "none";
-  return { authservId, results: noResult ? [] : results };
+  } while (!field.atEnd());
+  return { authservId, results };
 }
 
 /**
@@ -231,5 +275,5 @@ export function dmarcPassedFor(topmostField: string | null, domain: string): boo
   if (!parsed || parsed.authservId !== CLOUDFLARE_AUTHSERV_ID) return false;
   const expectedDomain = domain.toLowerCase();
   const dmarc = parsed.results.filter((result) => result.method === "dmarc");
-  return dmarc.length > 0 && dmarc.every((result) => result.result === "pass" && result.properties.get("header.from") === expectedDomain);
+  return dmarc.length > 0 && dmarc.every((result) => result.result === "pass" && result.properties.get("header.from")?.toLowerCase() === expectedDomain);
 }

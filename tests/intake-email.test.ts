@@ -342,6 +342,33 @@ describe("parseAuthenticationResults", () => {
     expect(parseAuthenticationResults("mx.cloudflare.net; none")).toEqual({ authservId: "mx.cloudflare.net", results: [] });
   });
 
+  it("reads every property value form the grammar allows", () => {
+    expect(dmarcPassedFor('mx.cloudflare.net; dmarc=pass header.from=acme.example policy.foo=""', domain)).toBe(true);
+    expect(dmarcPassedFor('mx.cloudflare.net; spf=pass smtp.mailfrom="sam" (comment) @acme.example; dmarc=pass header.from=acme.example', domain)).toBe(true);
+    expect(dmarcPassedFor("mx.cloudflare.net; dmarc=pass header.from=acme.example policy.-rule=x", domain)).toBe(true);
+  });
+
+  it("rejects malformed values, separators, reason order and empty results", () => {
+    for (const field of [
+      'mx.cloudflare.net; dmarc=pass header.from=acme."example"',
+      "mx.cloudflare.net; spf=pass smtp.mailfrom=a@@b; dmarc=pass header.from=acme.example",
+      "mx.cloudflare.net; dmarc=pass header.from=acme.example reason=x",
+      "mx.cloudflare.net; dmarc=pass reason=x reason=y header.from=acme.example",
+      'mx.cloudflare.net; dmarc=pass reason="ok"header.from=acme.example',
+      '"mx.cloudflare.net"1; dmarc=pass header.from=acme.example',
+      "mx.cloudflare.net; dmarc=pass header.from=acme.example; none",
+      "mx.cloudflare.net; dmarc=pass header.from=acme.example;",
+      "mx.cloudflare.net; dmarc=pass header.from=evil.example header.from=acme.example",
+      "mx.cloudflare.net; dkim=pass header.b=Ab(c; dmarc=pass header.from=acme.example",
+    ])
+      expect(dmarcPassedFor(field, domain), field).toBe(false);
+    expect(parseAuthenticationResults("mx.cloudflare.net;")).toBeNull();
+  });
+
+  it("keeps the case of property values", () => {
+    expect(parseAuthenticationResults('mx.cloudflare.net; dkim=pass header.b="Ab+c/D="')?.results[0]?.properties.get("header.b")).toBe("Ab+c/D=");
+  });
+
   it("reads a field shaped like the ones Cloudflare writes", () => {
     const field =
       'mx.cloudflare.net; dkim=pass header.d=acme.example header.s=s1 header.b=Ab+c/D=; dmarc=pass header.from=acme.example policy.dmarc=reject; spf=pass (mx.cloudflare.net: domain of sam@acme.example designates 192.0.2.1 as permitted sender) smtp.mailfrom="sam"@acme.example; arc=none smtp.remote-ip=2001:db8::1';
