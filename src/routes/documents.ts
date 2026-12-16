@@ -266,13 +266,12 @@ async function afterCompletion(db: D1Database, doc: DocumentRow, route: DocRoute
     .bind(doc.id)
     .first<{ detail: string }>();
   // Only a recorded list of route row ids says who got the signed PDF. Without one (a document completed before
-  // completion kept the list, its sending still under way, or a failed record) the page shows no "emailed" line.
+  // completion kept the list, its sending still under way, or a failed record), or when every send failed, the page
+  // shows no "emailed" line.
   const items: AfterCompletionItem[] = [];
-  const recordedRowIds = emailed ? (JSON.parse(emailed.detail) as { rowIds?: string[] }).rowIds : undefined;
-  if (recordedRowIds) {
-    const rowIds = new Set(recordedRowIds);
-    items.push({ kind: "emailed", names: [...new Set(route.filter((r) => rowIds.has(r.id)).map((r) => r.name || r.email))], at: doc.completed_at ?? doc.updated_at });
-  }
+  const rowIds = new Set(emailed ? ((JSON.parse(emailed.detail) as { rowIds?: string[] }).rowIds ?? []) : []);
+  const emailedNames = [...new Set(route.filter((r) => rowIds.has(r.id)).map((r) => r.name || r.email))];
+  if (emailedNames.length > 0) items.push({ kind: "emailed", names: emailedNames, at: doc.completed_at ?? doc.updated_at });
   const { results } = await db
     .prepare("SELECT at, detail FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.on_complete' ORDER BY at, id")
     .bind(doc.id)

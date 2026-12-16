@@ -709,6 +709,10 @@ describe("the route and the signer", () => {
       await s.env.DB.prepare("DELETE FROM audit_log WHERE action = 'document.final_emailed' AND object_id = ?").bind(doc.id).run();
       const unrecorded = (await json<{ afterCompletion: { kind: string }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`)).body.afterCompletion;
       expect(unrecorded.some((i) => i.kind === "emailed")).toBe(false);
+      // A recorded list with no deliveries (every send failed) shows no line either.
+      await s.env.DB.prepare("INSERT INTO audit_log (id, at, actor_id, action, object_type, object_id, detail) VALUES ('none-sent', ?, NULL, 'document.final_emailed', 'document', ?, '{\"rowIds\":[]}')").bind(new Date().toISOString(), doc.id).run();
+      const noneSent = (await json<{ afterCompletion: { kind: string }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`)).body.afterCompletion;
+      expect(noneSent.some((i) => i.kind === "emailed")).toBe(false);
     } finally {
       await s.env.DB.prepare("DELETE FROM settings WHERE key = 'own_records_only'").run();
     }
