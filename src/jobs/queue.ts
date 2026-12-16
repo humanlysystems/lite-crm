@@ -132,8 +132,11 @@ export async function handleJobs(batch: MessageBatch<Job>, env: Env): Promise<vo
       // A retry uses up one of the job's retries, and the pause can outlast them: on its last one, a fresh copy
       // goes back on the queue instead, so the job never reaches the dead-letter queue for waiting.
       if (message.attempts >= JOB_MAX_RETRIES) {
-        await env.JOBS.send(message.body, { delaySeconds: RESTORE_WAIT_SECONDS });
-        message.ack();
+        // If the copy can't be sent, the message is retried and reaches the dead-letter queue, which sends it back.
+        await env.JOBS.send(message.body, { delaySeconds: RESTORE_WAIT_SECONDS }).then(
+          () => message.ack(),
+          () => message.retry({ delaySeconds: RESTORE_WAIT_SECONDS }),
+        );
       } else message.retry({ delaySeconds: RESTORE_WAIT_SECONDS });
       continue;
     }

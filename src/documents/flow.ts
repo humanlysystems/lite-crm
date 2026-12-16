@@ -5,7 +5,7 @@ import { relatedScopeOfUser } from "../crm/visibility";
 import { DEFAULT_PROFILE_ID_SQL } from "../invoices/billing-settings";
 import { dataUrl } from "../invoices/images";
 import { sha256Hex } from "../lib/crypto";
-import { AppError } from "../lib/errors";
+import { AfterCommitError, AppError } from "../lib/errors";
 import { takeSend } from "../email/send-allowance";
 import { newId } from "../lib/ids";
 import { DAY, HOUR, nowIso } from "../lib/time";
@@ -266,9 +266,12 @@ export async function sendDocument(env: Env, documentId: string, version: number
     ),
     ...rows.map((r) =>
       env.DB.prepare(
+        // A named approver who lost the right to approve or was deactivated after the checks above becomes "any
+        // approver", checked as the batch commits, so the step can't wait on someone who will never act.
         `INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, email, name, token_hash, created_at)
-         SELECT ?, 'document', ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard}`,
-      ).bind(r.id, documentId, r.step, r.role, r.userId, r.email, r.name, r.tokenHash, at, documentId, at, actorId),
+         SELECT ?, 'document', ?, ?, ?, CASE WHEN ? = 'approve' THEN (SELECT id FROM users WHERE id = ? AND active = 1 AND can_approve_documents = 1 AND id != ?) ELSE ? END,
+                ?, ?, ?, ? WHERE ${guard}`,
+      ).bind(r.id, documentId, r.step, r.role, r.role, r.userId, actorId, r.userId, r.email, r.name, r.tokenHash, at, documentId, at, actorId),
     ),
     env.DB.prepare(`INSERT INTO doc_events (id, document_id, kind, detail, at) SELECT ?, ?, 'sent', ?, ? WHERE ${guard}`).bind(
       newId(),
@@ -293,13 +296,17 @@ export async function sendDocument(env: Env, documentId: string, version: number
   const results = await env.DB.batch(statements);
   if (results[0]!.meta.changes !== 1) throw new AppError(409, "stale", "This document changed since you opened it. Reload and try again.");
   try {
-    await queue(env, { type: "document.sent", documentId });
+    try {
+      await queue(env, { type: "document.sent", documentId });
+    } catch (error) {
+      // Saved and sent in the app's eyes; the cron's reminder pass opens the step if the job never ran.
+      console.error(JSON.stringify({ level: "error", job: "document.sent", message: error instanceof Error ? error.message : String(error) }));
+    }
+    await emitDocument(env, "document.sent", documentId);
+    return await loadDocument(env.DB, documentId);
   } catch (error) {
-    // Saved and sent in the app's eyes; the cron's reminder pass opens the step if the job never ran.
-    console.error(JSON.stringify({ level: "error", job: "document.sent", message: error instanceof Error ? error.message : String(error) }));
+    throw new AfterCommitError(error);
   }
-  await emitDocument(env, "document.sent", documentId);
-  return loadDocument(env.DB, documentId);
 }
 
 // --- After Send: original PDF, then open the step ------------------------------------------------------
@@ -716,8 +723,15 @@ export async function remindDocument(env: Env, doc: DocumentRow, actorId: string
     // The job after Send never finished (Browser Run was down): try it again instead of reminding. It renders a PDF
     // and sends nothing, so it is not charged, but it takes the reminder's slot: at most one try an hour by hand,
     // and one per reminder interval on schedule.
-    await claimManualReminder(env.DB, doc, nowIso());
-    await queue(env, { type: "document.sent", documentId: doc.id });
+    const at = nowIso();
+    await claimManualReminder(env.DB, doc, at);
+    try {
+      await queue(env, { type: "document.sent", documentId: doc.id });
+    } catch (error) {
+      // Nothing was queued, so the slot goes back: the sender can try again at once.
+      await env.DB.prepare("UPDATE documents SET last_reminded_at = ? WHERE id = ? AND last_reminded_at = ?").bind(doc.last_reminded_at, doc.id, at).run();
+      throw error;
+    }
     return 0;
   }
   const at = nowIso();

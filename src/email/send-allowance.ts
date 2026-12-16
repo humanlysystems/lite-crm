@@ -1,5 +1,5 @@
 import { EMAILS_PER_DAY, sendWindowStart } from "../crm/emails";
-import { AppError } from "../lib/errors";
+import { AfterCommitError, AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
 
@@ -41,14 +41,24 @@ export const approvalSendId = (invoiceId: string, routeVersion: number) => `appr
 const legacyApprovalSendId = (invoiceId: string) => `approval:${invoiceId}`;
 
 /**
- * Gives back the hold of the round that waited at `routeVersion`. A hold under the old per-invoice id is given back
- * only while the invoice is a draft, since that id can't say which round it belongs to.
+ * Gives back the hold of the round that waited at `routeVersion`, in the batch that ends the round: `applied` is
+ * SQL that is true only once that batch's own change to the invoice went in. A hold under the old per-invoice id is
+ * given back only while the invoice is a draft, since that id can't say which round it belongs to.
  */
-export async function giveBackApprovalSend(db: D1Database, invoiceId: string, routeVersion: number): Promise<void> {
-  await db
-    .prepare("DELETE FROM mail_sends WHERE id = ? OR (id = ? AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'draft'))")
-    .bind(approvalSendId(invoiceId, routeVersion), legacyApprovalSendId(invoiceId), invoiceId)
-    .run();
+export function giveBackApprovalSendStatement(db: D1Database, invoiceId: string, routeVersion: number, applied: string, appliedBinds: unknown[]): D1PreparedStatement {
+  return db
+    .prepare(`DELETE FROM mail_sends WHERE (id = ? OR (id = ? AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'draft'))) AND ${applied}`)
+    .bind(approvalSendId(invoiceId, routeVersion), legacyApprovalSendId(invoiceId), invoiceId, ...appliedBinds);
+}
+
+/**
+ * Gives a charge back after its write failed, only when the write surely never committed: a refusal before it
+ * (AppError), or a write still unapplied when read again. A failure after the commit, or one that can't be told
+ * apart, keeps the charge: the person's own allowance counts too many rather than mail going out uncounted.
+ */
+export async function giveBackUnlessCommitted(error: unknown, giveBack: () => Promise<void>, stillUnapplied: () => Promise<boolean>): Promise<void> {
+  if (error instanceof AfterCommitError) return;
+  if (error instanceof AppError || (await stillUnapplied().catch(() => false))) await giveBack();
 }
 
 /**

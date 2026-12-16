@@ -596,6 +596,35 @@ describe("reading a busy second", () => {
     expect(all.filter((id) => !seen.has(id))).toEqual([]);
   });
 
+  it("misses no Outlook email of a busy second when read ones are deleted while its pages are listed", async () => {
+    const graphMessage = (n: number) => ({ id: `M${n}`, internetMessageId: `<m${n}@x.example>`, receivedDateTime: since, toRecipients: [] });
+    let inSecond = Array.from({ length: 2001 }, (_, i) => graphMessage(i));
+    let deleted = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
+      const url = decodeURIComponent(input instanceof Request ? input.url : String(input));
+      const skip = Number(url.match(/\$skip=(\d+)/)?.[1] ?? 0);
+      const top = Number(url.match(/\$top=(\d+)/)?.[1] ?? MESSAGES_PER_RUN);
+      const page = inSecond.slice(skip, skip + top);
+      // The first 1000, all read already, are deleted right after the first page is listed.
+      if (!deleted && skip === 0 && top === 1000) {
+        deleted = true;
+        inSecond = inSecond.slice(1000);
+      }
+      return Response.json({ value: page });
+    });
+    const reader = mailReader("microsoft", "a");
+    const alreadyRead = Array.from({ length: 1900 }, (_, i) => `M${i}`);
+    const seen = new Set<string>();
+    let read = await reader.list(since, now, alreadyRead);
+    read.messages.forEach((m) => seen.add(m.providerId));
+    for (let runs = 0; read.seen.length > 0 && runs < 10; runs++) {
+      read = await reader.list(read.readUntil, now, read.seen);
+      read.messages.forEach((m) => seen.add(m.providerId));
+    }
+    const unread = Array.from({ length: 101 }, (_, i) => `M${1900 + i}`);
+    expect(unread.filter((id) => !seen.has(id))).toEqual([]);
+  });
+
   it("reads a Gmail second with more emails than one run reads across runs, missing none", async () => {
     const count = 2 * MESSAGES_PER_RUN + 50;
     const start = Date.parse(since);

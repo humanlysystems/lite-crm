@@ -48,7 +48,7 @@ import {
   viewPath,
 } from "../invoices/send";
 import { randomToken, sha256Hex } from "../lib/crypto";
-import { approvalSendId, takeSend } from "../email/send-allowance";
+import { approvalSendId, giveBackUnlessCommitted, takeSend } from "../email/send-allowance";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
@@ -574,10 +574,12 @@ export const invoiceRoutes = new Hono<AppEnv>()
       try {
         submitted = await submitForApproval(c.env, invoice.id, version, c.get("user").id);
       } catch (error) {
-        // Given back only when this round never started: a read failing after the submit committed leaves the
-        // invoice waiting, and its last approval still emails the customer. If this read fails too, it is given back.
-        const now = await c.env.DB.prepare("SELECT status, version FROM invoices WHERE id = ?").bind(invoice.id).first<{ status: string; version: number }>().catch(() => null);
-        if (!(now?.status === "awaiting_approval" && now.version === version + 1)) await giveBack();
+        // Given back only when this round never started: once it did, its last approval still emails the customer.
+        // The submit bumps the version, so a draft still at the version read is one this submit never changed.
+        await giveBackUnlessCommitted(error, giveBack, async () => {
+          const now = await c.env.DB.prepare("SELECT status, version FROM invoices WHERE id = ?").bind(invoice.id).first<{ status: string; version: number }>();
+          return now?.status === "draft" && now.version === version;
+        });
         throw error;
       }
       return c.json({ invoice: await fullJson(c, submitted) });

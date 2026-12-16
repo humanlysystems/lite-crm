@@ -38,7 +38,7 @@ import {
   subjectFacts,
 } from "../documents/repo";
 import { dataUrl } from "../invoices/images";
-import { takeSend } from "../email/send-allowance";
+import { giveBackUnlessCommitted, takeSend } from "../email/send-allowance";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
@@ -540,10 +540,11 @@ export const documentRoutes = new Hono<AppEnv>()
     try {
       sent = await sendDocument(c.env, c.req.param("id"), version, user.id, mayChangeApproval);
     } catch (error) {
-      // Given back only when the Send never committed: a read failing after it leaves the document sent, and its
-      // emails still go out. If this read fails too, they are given back.
-      const now = await c.env.DB.prepare("SELECT status, version FROM documents WHERE id = ?").bind(doc.id).first<{ status: string; version: number }>().catch(() => null);
-      if (!(now && now.status !== "draft" && now.version === version + 1)) await giveBack();
+      // The Send bumps the version, so a draft still at the version read is one this Send never changed.
+      await giveBackUnlessCommitted(error, giveBack, async () => {
+        const now = await c.env.DB.prepare("SELECT status, version FROM documents WHERE id = ?").bind(doc.id).first<{ status: string; version: number }>();
+        return now?.status === "draft" && now.version === version;
+      });
       throw error;
     }
     return c.json(await fullJson(c, sent, facts));

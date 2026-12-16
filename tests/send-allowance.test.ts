@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { EMAILS_PER_DAY } from "../src/crm/emails";
 import { json, sessionAs } from "./helpers";
+import { giveBackUnlessCommitted } from "../src/email/send-allowance";
+import { AfterCommitError, AppError } from "../src/lib/errors";
 import { type Err, type Invoice, newInvoice, wonDeal } from "./invoice-fixtures";
 
 // An invoice sent for approval holds one of its submitter's sends: the last approval emails the customer.
@@ -70,5 +72,24 @@ describe("send allowance", () => {
     const again = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${invoice.id}/send`, { version: back.body.invoice.version });
     expect(await holds()).toEqual([`approval:${invoice.id}:${again.body.invoice.version}`]);
     expect(await sendsOf(env, user.id)).toBeGreaterThan(0);
+  });
+});
+
+describe("giving a charge back after a failed write", () => {
+  const outcome = async (error: unknown, stillUnapplied: () => Promise<boolean>) => {
+    let given = false;
+    await giveBackUnlessCommitted(error, async () => void (given = true), stillUnapplied);
+    return given;
+  };
+
+  it("keeps it when the write committed, or when that can't be told", async () => {
+    expect(await outcome(new AfterCommitError(new Error("reload failed")), async () => true)).toBe(false);
+    expect(await outcome(new Error("batch lost"), async () => false)).toBe(false);
+    expect(await outcome(new Error("batch lost"), () => Promise.reject(new Error("read failed")))).toBe(false);
+  });
+
+  it("gives it back when the write was refused or is still unapplied", async () => {
+    expect(await outcome(new AppError(409, "stale", "Changed"), async () => false)).toBe(true);
+    expect(await outcome(new Error("batch lost"), async () => true)).toBe(true);
   });
 });

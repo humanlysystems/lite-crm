@@ -174,18 +174,23 @@ const GMAIL_PARALLEL_READS = 10;
  * The next emails of a busy second not read yet. Picked by id, not position: emails deleted or added since the last
  * run can't make one be skipped. Ends the second once none are left after these.
  */
-function nextInBusySecond<T>(listed: readonly T[], idOf: (item: T) => string, seen: readonly string[], at: number, since: string) {
+function nextInBusySecond<T>(listed: readonly T[], idOf: (item: T) => string, seen: readonly string[], at: number, since: string, complete = true) {
   const read = new Set(seen);
   const unread = listed.filter((item) => !read.has(idOf(item)));
   const batch = unread.slice(0, MESSAGES_PER_RUN);
-  const more = unread.length > batch.length;
-  return { batch, readUntil: more ? since : new Date(nextSecond(at)).toISOString(), seen: more ? [...seen, ...batch.map(idOf)] : [] };
+  const more = unread.length > batch.length || !complete;
+  const next = more ? [...seen, ...batch.map(idOf)] : [];
+  // The ids are stored on the mailbox row, which has a size limit: past this size, stop rather than store them.
+  if (JSON.stringify(next).length > BUSY_SECOND_MAX_SEEN_CHARS) throw new Error("Too many emails in one second to read");
+  return { batch, readUntil: more ? since : new Date(nextSecond(at)).toISOString(), seen: next };
 }
 /** A busy second is listed whole, unlike a span: the listing can't be narrowed further. Past this many pages, it stops. */
 const GMAIL_BUSY_SECOND_PAGES = 200;
 /** Microsoft lists a busy second in pages of this many, up to GRAPH_BUSY_SECOND_PAGES of them. */
 const GRAPH_PAGE = 1000;
 const GRAPH_BUSY_SECOND_PAGES = 100;
+/** The largest list of a busy second's read ids kept on the mailbox row between runs (D1 rows hold up to 2 MB). */
+const BUSY_SECOND_MAX_SEEN_CHARS = 512 * 1024;
 
 /** The start of the second after the one `at` falls in. */
 const nextSecond = (at: number): number => Math.floor(at / 1000) * 1000 + 1000;
@@ -340,14 +345,25 @@ function outlookReader(accessToken: string): MailReader {
         // Inside a second with more emails than one run reads: the whole second is listed, page by page.
         const end = new Date(nextSecond(start)).toISOString();
         const filter = encodeURIComponent(`receivedDateTime ge ${since} and receivedDateTime lt ${end} and isDraft eq false`);
-        const inSecond: GraphMessage[] = [];
-        for (let page = 0; ; page++) {
-          if (page === GRAPH_BUSY_SECOND_PAGES) throw new Error("Too many emails in one second to list");
-          const { value } = await get<GraphPage>(`${GRAPH}/me/messages?$filter=${filter}&$orderby=receivedDateTime asc&$top=${GRAPH_PAGE}&$skip=${page * GRAPH_PAGE}&$select=${select}`);
-          inSecond.push(...value);
-          if (value.length < GRAPH_PAGE) break;
+        const listSecond = async (fields: string) => {
+          const listed: GraphMessage[] = [];
+          for (let page = 0; ; page++) {
+            if (page === GRAPH_BUSY_SECOND_PAGES) throw new Error("Too many emails in one second to list");
+            const { value } = await get<GraphPage>(`${GRAPH}/me/messages?$filter=${filter}&$orderby=receivedDateTime asc&$top=${GRAPH_PAGE}&$skip=${page * GRAPH_PAGE}&$select=${fields}`);
+            listed.push(...value);
+            if (value.length < GRAPH_PAGE) return { listed, pages: page + 1 };
+          }
+        };
+        const { listed: inSecond, pages } = await listSecond(select);
+        // Pages are found by position, so an email deleted while they are listed shifts the later pages and can
+        // hide an unread one. Before the second is left, it is listed again: an id that only the second listing
+        // has means the first missed something, and the second is read on in the next run.
+        let complete = true;
+        if (pages > 1) {
+          const known = new Set([...seen, ...inSecond.map((m) => m.id)]);
+          complete = (await listSecond("id")).listed.every((m) => known.has(m.id));
         }
-        const next = nextInBusySecond(inSecond, (m) => m.id, seen, start, since);
+        const next = nextInBusySecond(inSecond, (m) => m.id, seen, start, since, complete);
         return { messages: next.batch.map(toListed), readUntil: next.readUntil, seen: next.seen };
       }
       const filter = encodeURIComponent(`receivedDateTime ge ${since} and isDraft eq false`);
