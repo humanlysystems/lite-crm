@@ -133,7 +133,7 @@ export interface SendOptions {
   sealUserId?: string;
   /**
    * Statements to commit in the same transaction as the send, built from SQL that is true only once this send moved
-   * the invoice to sent (bind the invoice id and the version the send leaves it at).
+   * the invoice to sent.
    */
   alsoOnSend?: (sentApplied: string, sentBinds: unknown[]) => D1PreparedStatement[];
 }
@@ -245,7 +245,10 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
       );
     }
     if (options.alsoOnSend) {
-      statements.push(...options.alsoOnSend("EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'sent' AND version = ?)", [invoiceId, version + 1]));
+      // The view token is this attempt's own: a losing attempt can't match the winner's sent invoice.
+      statements.push(
+        ...options.alsoOnSend("EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'sent' AND version = ? AND view_token_hash = ?)", [invoiceId, version + 1, viewTokenHash]),
+      );
     }
     const results = await env.DB.batch(statements);
     if (results[0]!.meta.changes === 1) {

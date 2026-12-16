@@ -581,9 +581,14 @@ export async function completeDocument(env: Env, documentId: string): Promise<vo
   const goneIds = await colleaguesWithoutAccess(env.DB, doc, route.map((r) => r.user_id));
   const receiving = route.filter((r) => (r.role === "sign" || r.role === "copy") && !(r.user_id && goneIds.has(r.user_id)) && r.email);
   const recipients = [...new Set(receiving.map((r) => r.email))];
-  // Who the signed PDF went to, for the document's "after completion" list: route rows can't say, since some are skipped.
-  await auditStatement(env.DB, { actorId: null, action: "document.final_emailed", objectType: "document", objectId: doc.id, detail: { names: [...new Set(receiving.map((r) => r.name || r.email))] } }).run().catch(logEmail);
-  for (const to of recipients) await emailFinal(env, to, doc.title, bytes).catch(logEmail);
+  const delivered = new Set<string>();
+  for (const to of recipients) {
+    await emailFinal(env, to, doc.title, bytes).then(() => delivered.add(to), logEmail);
+  }
+  // Which route rows the signed PDF went to, for the document's "after completion" list: some rows are skipped and
+  // a send can fail. Row ids, not addresses: the audit log keeps no email address in clear.
+  const rowIds = receiving.filter((r) => delivered.has(r.email)).map((r) => r.id);
+  await auditStatement(env.DB, { actorId: null, action: "document.final_emailed", objectType: "document", objectId: doc.id, detail: { rowIds } }).run().catch(logEmail);
   const sender = await senderEmail(env.DB, doc);
   if (sender && !recipients.includes(sender)) await emailSender(env, sender, doc.title, doc.id, "completed", "", "").catch(logEmail);
   await emitDocument(env, "document.completed", doc.id);
@@ -591,7 +596,7 @@ export async function completeDocument(env: Env, documentId: string): Promise<vo
 }
 
 /** Of these colleagues, those who are no longer active (or no longer exist) or can no longer see the document's record. */
-async function colleaguesWithoutAccess(db: D1Database, doc: Pick<DocumentRow, "subject_type" | "subject_id">, ids: (string | null)[]): Promise<Set<string>> {
+export async function colleaguesWithoutAccess(db: D1Database, doc: Pick<DocumentRow, "subject_type" | "subject_id">, ids: (string | null)[]): Promise<Set<string>> {
   const named = [...new Set(ids.filter((id): id is string => id !== null))];
   if (named.length === 0) return new Set();
   const { results } = await db

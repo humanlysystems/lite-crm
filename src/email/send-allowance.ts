@@ -13,15 +13,18 @@ export type SendKind = "record_email" | "document" | "document_reminder" | "invo
  * INSERT that also checks the limit, so requests in parallel can't pass it together. It changes no row when the
  * allowance can't cover all of them. One send is stored as `sendId`; several as `sendId:1`, `sendId:2`, and so on.
  */
-export const takeSendStatement = (db: D1Database, sendId: string, userId: string, kind: SendKind, count = 1): D1PreparedStatement =>
-  db
+export function takeSendStatement(db: D1Database, sendId: string, userId: string, kind: SendKind, count = 1): D1PreparedStatement {
+  // One window start for both parts of the count, so a send is either in the window or an older hold, never both.
+  const windowStart = sendWindowStart();
+  return db
     .prepare(
       `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?)
        INSERT INTO mail_sends (id, user_id, kind, at)
        SELECT CASE WHEN ? = 1 THEN ? ELSE ? || ':' || n END, ?, ?, ? FROM seq
        WHERE (SELECT count(*) FROM mail_sends m WHERE m.user_id = ? AND m.at > ?) + ${OLDER_HOLDS_STILL_WAITING} + ? <= ?`,
     )
-    .bind(count, count, sendId, sendId, userId, kind, nowIso(), userId, sendWindowStart(), userId, sendWindowStart(), count, EMAILS_PER_DAY);
+    .bind(count, count, sendId, sendId, userId, kind, nowIso(), userId, windowStart, userId, windowStart, count, EMAILS_PER_DAY);
+}
 
 /**
  * The person's approval holds dated before the window whose invoice still waits: they count however old they are,
