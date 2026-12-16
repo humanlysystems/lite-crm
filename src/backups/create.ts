@@ -7,9 +7,6 @@ export type BackupKind = "nightly" | "manual" | "before_restore";
 /** A backup or restore still marked running after this long crashed; it no longer blocks the next one. */
 export const STALE_AFTER_MS = 15 * MINUTE;
 
-/** Rows read per query, so one big table never makes one huge D1 response. */
-const PAGE_ROWS = 2000;
-
 export const BACKUP_FORMAT = "lite-crm-backup";
 export const BACKUP_FORMAT_VERSION = 1;
 
@@ -81,28 +78,17 @@ async function readDatabase(db: D1Database): Promise<{ bytes: ArrayBuffer; recor
   const dbVersion = await databaseVersion(db);
   const file: BackupFile = { format: BACKUP_FORMAT, version: BACKUP_FORMAT_VERSION, createdAt: nowIso(), dbVersion, tables: {} };
   let records = 0;
-  for (const table of await backedUpTables(db)) {
-    const rows = await readTable(db, table.name, table.columns);
+  const tables = await backedUpTables(db);
+  // One batch is one transaction: every table is read at the same moment, so a change made meanwhile (a deal and its
+  // product lines) is in the copy whole or not at all. The file is built in memory anyway, so one big answer costs
+  // no more than many pages.
+  const results = await db.batch<Record<string, unknown>>(tables.map((t) => db.prepare(`SELECT ${t.columns.map(quoteName).join(", ")} FROM ${quoteName(t.name)} ORDER BY rowid`)));
+  tables.forEach((table, i) => {
+    const rows = results[i]!.results.map((row) => table.columns.map((column) => jsonValue(row[column])));
     file.tables[table.name] = { columns: table.columns, rows };
     records += rows.length;
-  }
+  });
   return { bytes: await gzip(JSON.stringify(file)), records, dbVersion };
-}
-
-/** Pages by rowid, so rows written while the backup runs never shift a page and get read twice or skipped. */
-async function readTable(db: D1Database, name: string, columns: string[]): Promise<unknown[][]> {
-  const select = columns.map(quoteName).join(", ");
-  const rows: unknown[][] = [];
-  let after = Number.MIN_SAFE_INTEGER;
-  for (;;) {
-    const page = await db
-      .prepare(`SELECT rowid, ${select} FROM ${quoteName(name)} WHERE rowid > ? ORDER BY rowid LIMIT ${PAGE_ROWS}`)
-      .bind(after)
-      .raw<unknown[]>();
-    for (const row of page) rows.push(row.slice(1).map(jsonValue));
-    if (page.length < PAGE_ROWS) return rows;
-    after = page.at(-1)![0] as number;
-  }
 }
 
 function jsonValue(value: unknown): unknown {
