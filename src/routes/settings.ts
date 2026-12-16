@@ -20,7 +20,7 @@ import { isCurrencyCode } from "../crm/money";
 import { EMAIL_INTAKE_KEY, getEmailIntake } from "../intake/email-settings";
 import { AppError } from "../lib/errors";
 import { jsonCapForText, parseJson } from "../lib/validate";
-import { OWN_RECORDS_KEY, RELATED_RECORDS_KEY, getRelatedRecords } from "../crm/visibility";
+import { OWN_RECORDS_KEY, RELATED_RECORDS_KEY, getRelatedRecords, ownerScope, visibleFilter } from "../crm/visibility";
 import { LEGAL_TEXT_KEY } from "../legal/pages";
 import { COMPANY_NAME_KEY, TIME_ZONE_KEY, getSetting, getTimeZone, isTimeZone, putSettingStatement } from "../settings-repo";
 import type { AppEnv } from "../types";
@@ -51,10 +51,15 @@ const LEGAL_JSON_BYTES = jsonCapForText(40_000);
 
 const EmailIntakeBody = z.object({ addresses: z.array(z.email().max(254)).max(10) });
 
-/** Open deals per currency: shown in the pane, and what stops a currency from being turned off. */
-async function openDealCounts(db: D1Database): Promise<Record<string, number>> {
+/**
+ * Open deals per currency: shown in the pane, and what stops a currency from being turned off. A limited rep reading
+ * it counts only the deals they can see; the Admin's check before turning one off counts every deal.
+ */
+async function openDealCounts(db: D1Database, scope: string | null = null): Promise<Record<string, number>> {
+  const seen = visibleFilter(scope, "deals", "d");
   const { results } = await db
-    .prepare("SELECT currency, COUNT(*) AS n FROM deals WHERE outcome = 'open' AND archived_at IS NULL GROUP BY currency")
+    .prepare(`SELECT d.currency, COUNT(*) AS n FROM deals d WHERE d.outcome = 'open' AND d.archived_at IS NULL${seen.sql} GROUP BY d.currency`)
+    .bind(...seen.binds)
     .all<{ currency: string; n: number }>();
   return Object.fromEntries(results.map((r) => [r.currency, r.n]));
 }
@@ -180,7 +185,7 @@ export const settingsRoutes = new Hono<AppEnv>()
 
   // Every role reads this: deal forms list the enabled currencies and the board picks its default.
   .get("/currencies", async (c) => {
-    const [settings, openDeals] = await Promise.all([getCurrencies(c.env.DB), openDealCounts(c.env.DB)]);
+    const [settings, openDeals] = await Promise.all([getCurrencies(c.env.DB), openDealCounts(c.env.DB, await ownerScope(c))]);
     return c.json({ ...settings, openDeals });
   })
 

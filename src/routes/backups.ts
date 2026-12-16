@@ -134,7 +134,8 @@ export const backupRoutes = new Hono<AppEnv>()
     return c.json({ keepDays: days });
   })
 
-  .get("/:id/download", async (c) => {
+  // A full copy of the CRM: like restore and erase, a stolen session cookie mustn't be enough.
+  .get("/:id/download", requireRecentSignIn(), async (c) => {
     const db = c.env.DB;
     const backup = await db.prepare("SELECT r2_key, created_at FROM backups WHERE id = ? AND status = 'done'").bind(c.req.param("id")).first<{ r2_key: string; created_at: string }>();
     const object = backup ? await c.env.FILES.get(backup.r2_key) : null;

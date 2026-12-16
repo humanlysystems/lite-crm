@@ -233,6 +233,46 @@ describe("backups", () => {
     ]);
   });
 
+  it("erases again an address found only on a sent email, and answers no reads until it has", async () => {
+    const admin = await sessionAs("admin");
+    const address = "rowan.vale@harborline.example";
+    const leadId = await lead(admin, { name: "Rowan Vale", email: "rowan.vale.old@harborline.example" });
+    const at = new Date().toISOString();
+    // The email went to an address the lead no longer has: a privacy request still finds it by sent_to.
+    await admin.env.DB.prepare("INSERT INTO activities (id, type, subject, body, lead_id, sent_to, created_at, updated_at, created_by) VALUES ('sent-to-only', 'email', 'Hi', 'Hi', ?, ?, ?, ?, ?)")
+      .bind(leadId, address, at, at, admin.user.id)
+      .run();
+    const backupId = await backUpNow(admin);
+    expect((await json(admin.env, admin.cookie, "POST", "/api/privacy/erase", { email: address, confirm: address })).status).toBe(200);
+    expect(await admin.env.DB.prepare("SELECT 1 FROM activities WHERE id = 'sent-to-only'").first()).toBeNull();
+
+    expect((await restore(admin, backupId)).status).toBe(202);
+    const restoreJob = admin.jobs.splice(0);
+    // Data back, not yet erased again: records aren't read, the restore line and who's signed in still are.
+    await admin.env.DB.prepare("UPDATE backup_restores SET status = 'restored', detail = json_set(detail, '$.backupCreatedAt', (SELECT created_at FROM backups WHERE id = ?)) WHERE status = 'running'").bind(backupId).run();
+    const paused = await json<Err>(admin.env, admin.cookie, "GET", "/api/leads");
+    expect(paused.status).toBe(503);
+    expect(paused.body.error.code).toBe("restoring");
+    expect((await json(admin.env, admin.cookie, "GET", "/api/backups/status")).status).toBe(200);
+    expect((await json(admin.env, admin.cookie, "GET", "/api/me")).status).toBe(200);
+
+    await admin.env.DB.prepare("INSERT INTO activities (id, type, subject, body, lead_id, sent_to, created_at, updated_at, created_by) VALUES ('sent-to-only', 'email', 'Hi', 'Hi', ?, ?, ?, ?, ?)")
+      .bind(leadId, address, at, at, admin.user.id)
+      .run();
+    for (const job of restoreJob) await runJob(admin, job);
+    expect(await admin.env.DB.prepare("SELECT 1 FROM activities WHERE id = 'sent-to-only'").first()).toBeNull();
+    expect((await json(admin.env, admin.cookie, "GET", "/api/leads")).status).toBe(200);
+  });
+
+  it("needs a recent sign-in to download", async () => {
+    const admin = await sessionAs("admin");
+    const id = await backUpNow(admin);
+    await ageSessions(admin.env, admin.user.id);
+    const res = await json<Err>(admin.env, admin.cookie, "GET", `/api/backups/${id}/download`);
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe("reauth_required");
+  });
+
   it("needs a recent sign-in to restore", async () => {
     const admin = await sessionAs("admin");
     const id = await backUpNow(admin);

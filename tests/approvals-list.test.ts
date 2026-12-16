@@ -265,4 +265,30 @@ describe("the Approvals list with more items than it lists", () => {
     expect([...list.documents.mine, ...list.documents.others].some((i) => i.id.startsWith("document-old-"))).toBe(false);
   });
 
+
+  it("a limited approver opens what waits for them by name, and isn't shown an open step on a record hidden from them", async () => {
+    const rep = await sessionAs("sales", { name: "Nia Named" });
+    await approverOfBoth(rep.env, rep.user.id);
+    const otherRep = await seedUser(rep.env, { role: "sales", name: "Oren Other" });
+    const manager = await seedUser(rep.env, { role: "manager", name: "Mel Manager" });
+    const namedInvoice = await waitingInvoice(rep, otherRep.id, rep.user.id);
+    const anyInvoice = await waitingInvoice(rep, otherRep.id, null);
+    const namedDocument = await waitingDocument(rep.env, otherRep.id, rep.user.id, manager.id);
+    const anyDocument = await waitingDocument(rep.env, otherRep.id, null, manager.id);
+
+    await ownRecordsOnly(rep.env, true);
+    const list = (await json<ApprovalList>(rep.env, rep.cookie, "GET", "/api/approvals")).body;
+    expect(list.mine.map((i) => i.id)).toContain(namedInvoice);
+    expect([...list.mine, ...list.others].map((i) => i.id)).not.toContain(anyInvoice);
+    expect(list.documents.mine.map((i) => i.id)).toContain(namedDocument);
+    expect([...list.documents.mine, ...list.documents.others].map((i) => i.id)).not.toContain(anyDocument);
+
+    expect((await json(rep.env, rep.cookie, "GET", `/api/invoices/${namedInvoice}`)).status).toBe(200);
+    expect((await json(rep.env, rep.cookie, "GET", `/api/invoices/${anyInvoice}`)).status).toBe(404);
+    expect((await json(rep.env, rep.cookie, "GET", `/api/documents/${namedDocument}`)).status).toBe(200);
+    expect((await json(rep.env, rep.cookie, "GET", `/api/documents/${anyDocument}`)).status).toBe(404);
+    // The exception covers reading and deciding, nothing else.
+    expect((await json(rep.env, rep.cookie, "POST", `/api/invoices/${namedInvoice}/withdraw`)).status).toBe(404);
+  });
+
 });

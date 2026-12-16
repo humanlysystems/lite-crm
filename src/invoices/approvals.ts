@@ -5,7 +5,8 @@ import { nowIso } from "../lib/time";
 import { currentStep } from "../routing/engine";
 import type { Role } from "../types";
 import { getInvoiceApproval, needsApproval } from "./billing-settings";
-import { type InvoiceRow, loadInvoice } from "./repo";
+import { type InvoiceRow, approvalBasis, loadInvoice } from "./repo";
+import { giveBackApprovalSend } from "../email/send-allowance";
 import { SendCommittedError, afterSend, assertReadyToSend, deliverCommittedSend, sealCheck, sendInvoice } from "./send";
 
 // Approval before delivery (design §7), on the routing table shared with documents (design §8).
@@ -100,6 +101,15 @@ export function actionableRowIn(invoice: Pick<InvoiceRow, "submitted_by" | "vers
   return alreadyApproved ? null : (waiting.find((r) => r.user_id === null) ?? null);
 }
 
+/**
+ * True when the invoice's current step waits for this person by name. Such an approver may open the invoice even
+ * when "own records only" hides its deal from them: the rule chose them, so they need to see what they approve.
+ */
+export async function namedApproverOf(db: D1Database, invoice: InvoiceRow, userId: string): Promise<boolean> {
+  if (invoice.status !== "awaiting_approval") return false;
+  return (await actionableRow(db, invoice, await loadRoute(db, invoice.id), userId))?.user_id === userId;
+}
+
 export async function canActOn(db: D1Database, invoice: InvoiceRow, userId: string): Promise<boolean> {
   if (invoice.status !== "awaiting_approval") return false;
   return (await actionableRow(db, invoice, await loadRoute(db, invoice.id), userId)) !== null;
@@ -122,8 +132,8 @@ export async function loadRoutes(db: D1Database, invoiceIds: readonly string[]):
 }
 
 /** Whether Send should go to approval instead of straight out. */
-export async function approvalRequired(db: D1Database, invoice: Pick<InvoiceRow, "currency" | "total_minor">): Promise<boolean> {
-  return needsApproval(await getInvoiceApproval(db), invoice);
+export async function approvalRequired(db: D1Database, invoice: Pick<InvoiceRow, "kind" | "credits_invoice_id" | "currency" | "total_minor">): Promise<boolean> {
+  return needsApproval(await getInvoiceApproval(db), await approvalBasis(db, invoice));
 }
 
 /**
@@ -403,6 +413,7 @@ async function recoverRefusedSend(env: Env, invoiceId: string, version: number, 
   ]);
   // Lost to a withdrawal or resubmission between the read above and this write: nothing went back to draft here.
   if (update!.meta.changes !== 1) return loadInvoice(env.DB, invoiceId);
+  await giveBackApprovalSend(env.DB, invoiceId);
   if (current.submitted_by) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "returned", userIds: [current.submitted_by], note: reason.message });
   // One code for every refusal (the reason's own code is in the audit row): the app reloads the invoice on it,
   // since its status and version changed under the open page (web/src/screens/invoices/InvoicePage.tsx).
@@ -451,6 +462,7 @@ export async function returnInvoice(env: Env, invoiceId: string, actorId: string
   ]);
   if (update!.meta.changes !== 1) throw await approvalNotRecorded(env.DB, invoiceId, invoice.version);
   await auditStatement(env.DB, { actorId, action: "invoice.returned", objectType: "invoice", objectId: invoiceId, detail: { step: row.step } }).run();
+  await giveBackApprovalSend(env.DB, invoiceId);
   if (invoice.submitted_by) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "returned", userIds: [invoice.submitted_by], note });
   return loadInvoice(env.DB, invoiceId);
 }
@@ -477,5 +489,6 @@ export async function withdrawInvoice(env: Env, invoiceId: string, actorId: stri
   ]);
   if (update!.meta.changes !== 1) throw new AppError(409, "not_waiting", "This invoice isn't waiting for approval.");
   await auditStatement(env.DB, { actorId, action: "invoice.withdrawn", objectType: "invoice", objectId: invoiceId }).run();
+  await giveBackApprovalSend(env.DB, invoiceId);
   return loadInvoice(env.DB, invoiceId);
 }

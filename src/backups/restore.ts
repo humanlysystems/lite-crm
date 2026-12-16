@@ -210,8 +210,9 @@ function chunkRows(rows: unknown[][]): string[] {
 
 /**
  * Erases again anyone erased by a privacy request after the backup was made (mock backups, frame 2). The audit
- * log, never rewound, holds each erasure's keyed hash of the address; every address on a restored lead or contact
- * is hashed the same way and compared.
+ * log, never rewound, holds each erasure's keyed hash of the address; every address a privacy request matches on
+ * is hashed the same way and compared: a lead's or contact's, and the address a logged email went to, which stays on
+ * the email after the record's own address changed (src/privacy/subject.ts ACTIVITY_WHERE).
  */
 async function eraseAgain(env: Pick<Env, "DB" | "FILES" | "AUTH_SECRET">, restore: RestoreRow, backupCreatedAt: string | undefined): Promise<number> {
   // Without the backup's time every erasure ever made would match, including people who came back since.
@@ -223,7 +224,9 @@ async function eraseAgain(env: Pick<Env, "DB" | "FILES" | "AUTH_SECRET">, restor
     .all<{ hash: string }>();
   const hashes = new Set(erased.results.map((r) => r.hash));
   if (hashes.size === 0) return 0;
-  const emails = await db.prepare("SELECT email FROM leads WHERE email IS NOT NULL UNION SELECT email FROM contacts WHERE email IS NOT NULL").all<{ email: string }>();
+  const emails = await db
+    .prepare("SELECT email FROM leads WHERE email IS NOT NULL UNION SELECT email FROM contacts WHERE email IS NOT NULL UNION SELECT sent_to FROM activities WHERE sent_to IS NOT NULL")
+    .all<{ email: string }>();
   let count = 0;
   for (const { email } of emails.results) {
     if (!hashes.has(await emailHash(env.AUTH_SECRET, email))) continue;

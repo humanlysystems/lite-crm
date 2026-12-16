@@ -1,4 +1,4 @@
-import { effectiveRoles, isLimitedSalesperson } from "../auth/roles";
+import { effectiveRoles, isLimitedSalesperson, worksDeals, worksDealsSql } from "../auth/roles";
 import { OWN_RECORDS_KEY, type RecordTable, canSeeRecord } from "../crm/visibility";
 import { sendMail } from "../email/send-mail";
 import { sha256Hex } from "../lib/crypto";
@@ -79,6 +79,12 @@ interface Owner {
 }
 
 /** Who the mailbox belongs to, and what they may open: their mail logs only onto records they can open in the app. */
+/**
+ * Only people who may write to the CRM log mail onto it. A person moved to Viewer or Accounts keeps their mailbox row,
+ * but nothing is read from it, since dropping Sales would otherwise lift the own-records limit too.
+ */
+const ownerMayLog = (owner: Owner): boolean => Boolean(owner.active) && worksDeals(effectiveRoles(owner.role, owner.extra_roles));
+
 async function ownerScope(db: D1Database, owner: Owner): Promise<string | null> {
   return isLimitedSalesperson({ roles: effectiveRoles(owner.role, owner.extra_roles) }) && (await getSetting(db, OWN_RECORDS_KEY)) === "1" ? owner.id : null;
 }
@@ -89,26 +95,36 @@ interface Target {
   person: MailPerson;
 }
 
+/** The rows of `table` the scope can open, in the order given. */
+async function visibleOnly<T extends { id: string }>(db: D1Database, scope: string | null, table: Target["table"], rows: T[]): Promise<T[]> {
+  const visible = await Promise.all(rows.map((r) => canSeeRecord(db, scope, table, r.id)));
+  return rows.filter((_, i) => visible[i]);
+}
+
 /**
  * The records an email goes on: the contact with each address, or else that address's newest open lead, and the open
- * deals of those contacts. Archived records, converted leads and records the mailbox's owner can't open are left out.
+ * deals of the contacts with those addresses. Archived records, converted leads and records the mailbox's owner can't
+ * open are left out. Visibility is applied before a contact takes precedence over a lead, and before the newest lead
+ * is picked, so a record the owner can't open never keeps the email off one they can.
  */
 async function matchRecords(db: D1Database, people: MailPerson[], scope: string | null): Promise<Target[]> {
   const byAddress = new Map(people.map((p) => [p.address, p]));
   const addresses = [...byAddress.keys()];
   const marks = addresses.map(() => "?").join(", ");
-  const { results: contacts } = await db.prepare(`SELECT id, email FROM contacts WHERE email IN (${marks}) AND archived_at IS NULL`).bind(...addresses).all<{ id: string; email: string }>();
-  const withContact = new Set(contacts.map((c) => c.email));
+  const { results: allContacts } = await db.prepare(`SELECT id, email FROM contacts WHERE email IN (${marks}) AND archived_at IS NULL`).bind(...addresses).all<{ id: string; email: string }>();
+  const visibleContacts = await visibleOnly(db, scope, "contacts", allContacts);
+  const withContact = new Set(visibleContacts.map((c) => c.email));
   const leftover = addresses.filter((a) => !withContact.has(a));
-  const { results: leads } = leftover.length
+  const { results: openLeads } = leftover.length
     ? await db
-        .prepare(
-          `SELECT id, email FROM leads l WHERE email IN (${leftover.map(() => "?").join(", ")}) AND archived_at IS NULL AND status != 'converted'
-             AND created_at = (SELECT max(created_at) FROM leads x WHERE x.email = l.email AND x.archived_at IS NULL AND x.status != 'converted')`,
-        )
+        .prepare(`SELECT id, email FROM leads WHERE email IN (${leftover.map(() => "?").join(", ")}) AND archived_at IS NULL AND status != 'converted' ORDER BY created_at DESC, id`)
         .bind(...leftover)
         .all<{ id: string; email: string }>()
     : { results: [] };
+  const newestLead = new Map<string, { id: string; email: string }>();
+  for (const lead of await visibleOnly(db, scope, "leads", openLeads)) if (!newestLead.has(lead.email)) newestLead.set(lead.email, lead);
+  const leads = [...newestLead.values()];
+  const contacts = allContacts;
   const { results: deals } = contacts.length
     ? await db
         .prepare(
@@ -120,13 +136,12 @@ async function matchRecords(db: D1Database, people: MailPerson[], scope: string 
     : { results: [] };
   const contactEmail = new Map(contacts.map((c) => [c.id, c.email]));
   const seenDeals = new Set<string>();
-  const candidates: Target[] = [
-    ...contacts.map((c): Target => ({ table: "contacts", id: c.id, person: byAddress.get(c.email)! })),
+  const dealTargets = deals.flatMap((d): Target[] => (seenDeals.has(d.id) ? [] : (seenDeals.add(d.id), [{ table: "deals", id: d.id, person: byAddress.get(contactEmail.get(d.contact_id)!)! }])));
+  return [
+    ...visibleContacts.map((c): Target => ({ table: "contacts", id: c.id, person: byAddress.get(c.email)! })),
     ...leads.map((l): Target => ({ table: "leads", id: l.id, person: byAddress.get(l.email)! })),
-    ...deals.flatMap((d): Target[] => (seenDeals.has(d.id) ? [] : (seenDeals.add(d.id), [{ table: "deals", id: d.id, person: byAddress.get(contactEmail.get(d.contact_id)!)! }]))),
+    ...(await visibleOnly(db, scope, "deals", dealTargets)),
   ];
-  const visible = await Promise.all(candidates.map((t) => canSeeRecord(db, scope, t.table, t.id)));
-  return candidates.filter((_, i) => visible[i]);
 }
 
 interface RunContext {
@@ -154,12 +169,23 @@ async function logMessage(run: RunContext, message: ListedMessage): Promise<numb
   const targets = await matchRecords(db, others, run.scope);
   if (targets.length === 0) return 0;
 
-  // Claimed before its text is read, so a second mailbox with the same email (or a removed one) never logs it again.
+  // Claimed before its text is read. A removed email keeps its claim with removed_at set and is never logged again.
+  // When another mailbox claimed it first, this one still adds it to the records only its owner can open: each
+  // record's row has its own source_ref, so a record that already has the email is skipped.
   const key = await sha256Hex(message.messageId.trim().toLowerCase());
   const claim = await db.prepare("INSERT INTO synced_emails (message_key, mailbox_id, created_at) VALUES (?, ?, ?) ON CONFLICT (message_key) DO NOTHING").bind(key, mailbox.id, nowIso()).run();
-  if (!claim.meta.changes) return 0;
-  // Until the rows are in, the claim is let go on any failure, so a later run can log the email.
-  const release = () => db.prepare("DELETE FROM synced_emails WHERE message_key = ?").bind(key).run();
+  const claimedHere = Boolean(claim.meta.changes);
+  if (!claimedHere) {
+    const existing = await db.prepare("SELECT removed_at FROM synced_emails WHERE message_key = ?").bind(key).first<{ removed_at: string | null }>();
+    if (!existing || existing.removed_at) return 0;
+    const refs = targets.map((t) => `sync:${key}:${t.table}:${t.id}`);
+    const { results: present } = await db.prepare(`SELECT source_ref FROM activities WHERE source_ref IN (${refs.map(() => "?").join(", ")})`).bind(...refs).all<{ source_ref: string }>();
+    if (present.length === refs.length) return 0;
+  }
+  // Until the rows are in, a claim made here is let go on any failure, so a later run can log the email.
+  const release = async () => {
+    if (claimedHere) await db.prepare("DELETE FROM synced_emails WHERE message_key = ?").bind(key).run();
+  };
   let content;
   try {
     content = await run.reader.content(message);
@@ -201,13 +227,14 @@ async function logMessage(run: RunContext, message: ListedMessage): Promise<numb
           content.attachments.length ? JSON.stringify(content.attachments) : null,
         ),
   );
+  let added = 0;
   try {
-    await db.batch(inserts);
+    added = (await db.batch(inserts)).reduce((n, r) => n + (r.meta.changes ?? 0), 0);
   } catch (error) {
     await release();
     throw error;
   }
-  return 1;
+  return claimedHere || added > 0 ? 1 : 0;
 }
 
 /** Marks the mailbox stopped and tells its owner once, when the provider ended the access. */
@@ -230,10 +257,6 @@ async function stopMailbox(env: Env, mailbox: MailboxRow, owner: Owner): Promise
 
 const OWNER_SELECT = "SELECT id, name, email, role, extra_roles, active FROM users WHERE id = ?";
 
-/**
- * One run for one mailbox. Does nothing for a mailbox that is paused, stopped or gone, or whose owner was deactivated.
- * Returns how many emails it logged.
- */
 /**
  * A stored token that no longer opens (AUTH_SECRET was replaced) is as good as revoked: the person connects again,
  * rather than the mailbox failing quietly every 5 minutes.
@@ -261,12 +284,16 @@ async function refreshLatest(env: Env, mailbox: MailboxRow) {
   }
 }
 
+/**
+ * One run for one mailbox. Does nothing for a mailbox that is paused, stopped or gone, or whose owner was deactivated
+ * or no longer has Admin, Manager or Sales. Returns how many emails it logged.
+ */
 export async function syncMailbox(env: Env, mailboxId: string, now = new Date()): Promise<number> {
   const db = env.DB;
   const mailbox = await db.prepare("SELECT * FROM mailboxes WHERE id = ?").bind(mailboxId).first<MailboxRow>();
   if (!mailbox || mailbox.state !== "on") return 0;
   const owner = await db.prepare(OWNER_SELECT).bind(mailbox.user_id).first<Owner>();
-  if (!owner?.active) return 0;
+  if (!owner || !ownerMayLog(owner)) return 0;
 
   let logged = 0;
   let readUntil = mailbox.synced_until;
@@ -309,7 +336,7 @@ export async function syncMailbox(env: Env, mailboxId: string, now = new Date())
 
 /** The cron's part: one sync job per mailbox that is on. */
 export async function queueMailboxSyncs(env: Env): Promise<number> {
-  const { results } = await env.DB.prepare("SELECT m.id FROM mailboxes m JOIN users u ON u.id = m.user_id WHERE m.state = 'on' AND u.active = 1").all<{ id: string }>();
+  const { results } = await env.DB.prepare(`SELECT m.id FROM mailboxes m JOIN users u ON u.id = m.user_id WHERE m.state = 'on' AND u.active = 1 AND ${worksDealsSql("u")}`).all<{ id: string }>();
   // sendBatch takes at most 100 messages.
   for (let i = 0; i < results.length; i += 100) {
     await env.JOBS.sendBatch(results.slice(i, i + 100).map((r) => ({ body: { type: "email_sync.mailbox", mailboxId: r.id } satisfies MailboxSyncJob })));

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AppError } from "../lib/errors";
+import { jsonCapForText } from "../lib/validate";
 import type { RecordTable } from "./versioned-write";
 
 /**
@@ -170,6 +171,12 @@ export function parseTextValue(field: CustomField, raw: string): CustomValue | n
   }
   return checkValue(field, text);
 }
+
+/**
+ * The byte cap for a record create or update body: room for every custom field of one record type filled to the
+ * longest text a field takes, escaped, on top of the record's own fields.
+ */
+export const RECORD_JSON_BYTES = jsonCapForText(MAX_FIELDS_PER_TYPE * MAX_TEXT.long_text);
 
 /** What record create and update bodies carry: field id → value, null to clear. */
 export const CustomChangesBody = z

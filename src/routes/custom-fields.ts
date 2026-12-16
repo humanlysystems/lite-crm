@@ -120,21 +120,28 @@ async function listJson(c: Context<AppEnv>) {
  * version: a form opened before this change then gets "someone else changed this record" instead of writing the
  * old value back.
  */
-function choiceStatements(db: D1Database, field: CustomField, changes: { renamed: [string, string][]; removed: string[] }): D1PreparedStatement[] {
+function choiceStatements(db: D1Database, field: CustomField, changes: { renamed: [string, string][]; removed: string[] }, actorId: string): D1PreparedStatement[] {
   const path = valuePath(field.id);
+  const at = nowIso();
   return [
     ...changes.renamed.map(([from, to]) =>
       db
-        .prepare(`UPDATE ${field.recordType} SET custom_values = json_set(custom_values, ?, ?), version = version + 1 WHERE json_extract(custom_values, ?) = ?`)
-        .bind(path, to, path, from),
+        .prepare(`UPDATE ${field.recordType} SET custom_values = json_set(custom_values, ?, ?), ${RECORD_CHANGED} WHERE json_extract(custom_values, ?) = ?`)
+        .bind(path, to, at, actorId, path, from),
     ),
     ...changes.removed.map((choice) =>
       db
-        .prepare(`UPDATE ${field.recordType} SET custom_values = json_remove(custom_values, ?), version = version + 1 WHERE json_extract(custom_values, ?) = ?`)
-        .bind(path, path, choice),
+        .prepare(`UPDATE ${field.recordType} SET custom_values = json_remove(custom_values, ?), ${RECORD_CHANGED} WHERE json_extract(custom_values, ?) = ?`)
+        .bind(path, at, actorId, path, choice),
     ),
   ];
 }
+
+/**
+ * What every value change made here sets on the record, binding the time and the Admin: a sync that asks for records
+ * changed since its last run (the records API's updated_since) then sees them.
+ */
+const RECORD_CHANGED = "version = version + 1, updated_at = ?, updated_by = ?";
 
 /**
  * Settings › CRM › Custom fields. Changes to values made here (a removed field, a renamed or removed choice) bump
@@ -199,7 +206,7 @@ export const customFieldRoutes = new Hono<AppEnv>()
     const { renamed, removed } = changes;
     await batchMappingNameTaken(db, [
       db.prepare("UPDATE custom_fields SET name = ?, choices = ?, updated_at = ? WHERE id = ?").bind(name, JSON.stringify(choices), nowIso(), field.id),
-      ...choiceStatements(db, field, changes),
+      ...choiceStatements(db, field, changes, c.get("user").id),
       auditStatement(db, {
         actorId: c.get("user").id,
         action: "custom_field.updated",
@@ -223,8 +230,8 @@ export const customFieldRoutes = new Hono<AppEnv>()
     const used = (await usageOf(db, [field])).get(field.id)!.used;
     await db.batch([
       db
-        .prepare(`UPDATE ${field.recordType} SET custom_values = json_remove(custom_values, ?), version = version + 1 WHERE json_extract(custom_values, ?) IS NOT NULL`)
-        .bind(path, path),
+        .prepare(`UPDATE ${field.recordType} SET custom_values = json_remove(custom_values, ?), ${RECORD_CHANGED} WHERE json_extract(custom_values, ?) IS NOT NULL`)
+        .bind(path, nowIso(), c.get("user").id, path),
       db.prepare("DELETE FROM custom_fields WHERE id = ?").bind(field.id),
       auditStatement(db, {
         actorId: c.get("user").id,

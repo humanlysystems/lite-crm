@@ -956,4 +956,26 @@ describe("a template's approval steps", () => {
     doc = await saveDraft(s, sender.cookie, doc, { route: [{ role: "approve", step: 1, userId: s.user.id, email: "", name: "" }, hank] });
     expect((await json(s.env, sender.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).status).toBe(200);
   });
+
+  it("an unassigned record still needs the template's owner approval, from any approver", async () => {
+    const s = await sessionAs("sales");
+    await s.env.DB.prepare("UPDATE users SET can_approve_documents = 1 WHERE id = ?").bind(s.user.id).run();
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const anyone = await person(s, "accounts", { approve: true }, "Pia Approver");
+    const t = await template(s, "Owner approves.", {
+      defaultRoute: [
+        { role: "approve", step: 1, who: "record_owner" },
+        { role: "sign", step: 2, who: "primary_contact" },
+      ],
+    });
+    const hank = { role: "sign", step: 2, userId: null, email: "hank@globex.example", name: "Hank Scorpio" };
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    // The owner lets the deal go, then drops the approval step from the draft.
+    await s.env.DB.prepare("UPDATE deals SET owner_id = NULL WHERE id = ?").bind(dealId).run();
+    doc = await saveDraft(s, s.cookie, doc, { route: [hank] });
+    expect((await json<Err>(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).body.error.code).toBe("approval_required");
+    doc = await saveDraft(s, s.cookie, doc, { route: [{ role: "approve", step: 1, userId: anyone.id, email: "", name: "" }, hank] });
+    expect((await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).status).toBe(200);
+  });
+
 });

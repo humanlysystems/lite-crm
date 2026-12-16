@@ -19,7 +19,7 @@ import {
   updatedSinceSql,
 } from "../crm/common";
 import { guardRecord, ownerScope, relatedScope, visibleColumn, visibleFilter } from "../crm/visibility";
-import { CustomChangesBody, customUpdate, parseCustomValues, withCustomFieldNames } from "../crm/custom-fields";
+import { CustomChangesBody, RECORD_JSON_BYTES, customUpdate, parseCustomValues, withCustomFieldNames } from "../crm/custom-fields";
 import { CommonFilterParams, createdSql, customFiltersSql, joinSql, ownerSql } from "../crm/list-filters";
 import { InvalidDomainError, normaliseDomain } from "../crm/normalise";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
@@ -156,15 +156,17 @@ export const companyRoutes = new Hono<AppEnv>()
 
   .get("/", async (c) => {
     const { params: { cursor, limit }, where, filterBinds } = await companyListWhere(c);
+    // Counts the contacts the company page would list for this reader, not ones hidden from them.
+    const counted = visibleFilter(await relatedScope(c), "contacts", "p");
     const [{ results }, total] = await Promise.all([
       c.env.DB.prepare(
         `SELECT c.*, o.name AS owner_name, o.email AS owner_email,
-                (SELECT COUNT(*) FROM contacts p WHERE p.company_id = c.id AND p.archived_at IS NULL) AS contact_count
+                (SELECT COUNT(*) FROM contacts p WHERE p.company_id = c.id AND p.archived_at IS NULL${counted.sql}) AS contact_count
            FROM companies c LEFT JOIN users o ON o.id = c.owner_id
           WHERE ${where} AND (? IS NULL OR c.id < ?)
           ORDER BY c.id DESC LIMIT ${limit + 1}`,
       )
-        .bind(...filterBinds, cursor ?? null, cursor ?? null)
+        .bind(...counted.binds, ...filterBinds, cursor ?? null, cursor ?? null)
         .all<CompanyRow>(),
       firstPageTotal(c.env.DB, !cursor, "companies c", where, filterBinds),
     ]);
@@ -173,7 +175,7 @@ export const companyRoutes = new Hono<AppEnv>()
   })
 
   .post("/", requireWriter, async (c) => {
-    const body = await parseJson(c, CreateBody);
+    const body = await parseJson(c, CreateBody, RECORD_JSON_BYTES);
     const actor = c.get("user");
     const ownerId = body.ownerId === undefined ? actor.id : body.ownerId;
     assertOwnerChangeAllowed(actor, null, ownerId);
@@ -213,7 +215,7 @@ export const companyRoutes = new Hono<AppEnv>()
     });
   })
 
-  .patch("/:id", requireWriter, async (c) => c.json({ company: companyJson(await updateCompany(c, c.req.param("id"), await parseJson(c, UpdateBody))) }))
+  .patch("/:id", requireWriter, async (c) => c.json({ company: companyJson(await updateCompany(c, c.req.param("id"), await parseJson(c, UpdateBody, RECORD_JSON_BYTES))) }))
 
   .route("/", archiveRoutes(ARCHIVE_CONFIG.companies));
 

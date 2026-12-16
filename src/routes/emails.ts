@@ -4,7 +4,6 @@ import { auditStatement } from "../audit";
 import { requireUser } from "../auth/require-user";
 import { notFound, requireWriter, text } from "../crm/common";
 import {
-  EMAILS_PER_DAY,
   type EmailRecordKind,
   assertNothingLeftToFill,
   emailRecipients,
@@ -12,9 +11,9 @@ import {
   fillEmailFields,
   loadEmailTemplate,
   pickRecipient,
-  sendWindowStart,
 } from "../crm/emails";
 import { assertVisible, relatedScope } from "../crm/visibility";
+import { dailyLimitError, takeSendStatement } from "../email/send-allowance";
 import { sendMail } from "../email/send-mail";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
@@ -102,19 +101,19 @@ export const emailRoutes = new Hono<AppEnv>()
     const id = newId();
     const now = nowIso();
     const links = activityLinks(body.kind, body.id, recipient.id);
-    // The email is written down before it is sent, in one statement that also checks the daily limit, so requests in
-    // parallel can't pass the limit together and a sent email always has its timeline line. A failed send removes it.
-    const reserved = await db
-      .prepare(
-        `INSERT INTO activities (id, type, subject, body, lead_id, contact_id, company_id, deal_id, sent_to, sent_to_name, created_at, updated_at, created_by, updated_by)
-         SELECT ?, 'email', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-          WHERE (SELECT count(*) FROM activities WHERE created_by = ? AND sent_to IS NOT NULL AND created_at > ?) < ?`,
-      )
-      .bind(id, body.subject, body.body, links.lead_id, links.contact_id, links.company_id, links.deal_id, recipient.email, recipient.name, now, now, sender.id, sender.id, sender.id, sendWindowStart(), EMAILS_PER_DAY)
-      .run();
-    if (!reserved.meta.changes) {
-      throw new AppError(429, "daily_limit", `You've sent ${EMAILS_PER_DAY} emails in the last 24 hours, the most one person can send. Try again later.`);
-    }
+    // The email is written down before it is sent, in one transaction with the send it takes from the daily
+    // allowance: the timeline line is added only when the allowance had room, so a sent email always has its line.
+    // A failed send removes both.
+    const [taken] = await db.batch([
+      takeSendStatement(db, id, sender.id, "record_email"),
+      db
+        .prepare(
+          `INSERT INTO activities (id, type, subject, body, lead_id, contact_id, company_id, deal_id, sent_to, sent_to_name, created_at, updated_at, created_by, updated_by)
+           SELECT ?, 'email', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM mail_sends WHERE id = ?)`,
+        )
+        .bind(id, body.subject, body.body, links.lead_id, links.contact_id, links.company_id, links.deal_id, recipient.email, recipient.name, now, now, sender.id, sender.id, id),
+    ]);
+    if (!taken!.meta.changes) throw dailyLimitError();
     try {
       // Replies go to the sender's own mailbox, not to the CRM's sending address.
       await sendMail(c.env, {
@@ -125,7 +124,7 @@ export const emailRoutes = new Hono<AppEnv>()
         text: body.body,
       });
     } catch (error) {
-      await db.prepare("DELETE FROM activities WHERE id = ?").bind(id).run();
+      await db.batch([db.prepare("DELETE FROM activities WHERE id = ?").bind(id), db.prepare("DELETE FROM mail_sends WHERE id = ?").bind(id)]);
       throw error;
     }
     await auditStatement(db, { actorId: sender.id, action: "activity.created", objectType: body.kind, objectId: body.id, detail: { activityId: id, type: "email", sent: true } }).run();

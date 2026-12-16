@@ -2,7 +2,7 @@ import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { ErrorNote } from "../../components/ErrorNote";
 import { useSaveTracker } from "../../components/SaveStatus";
 import { Sheet } from "../../components/Sheet";
-import { api } from "../../lib/api";
+import { api, downloadFile } from "../../lib/api";
 import {
   type Backup,
   type BackupsPage,
@@ -127,7 +127,7 @@ export function BackupsPane() {
           <div className="list">
             {backups.length === 0 && <EmptyRow>No backups yet. The first runs tonight at {nightlyClock(page)}.</EmptyRow>}
             {shown.map((b) => (
-              <BackupItem key={b.id} backup={b} timeZone={page.timeZone} busy={busy} onRestore={() => setRestoring(b)} />
+              <BackupItem key={b.id} backup={b} timeZone={page.timeZone} busy={busy} onRestore={() => setRestoring(b)} onDownloadError={setError} />
             ))}
           </div>
           {!showAll && backups.length > FIRST_ROWS && (
@@ -158,7 +158,7 @@ export function BackupsPane() {
   );
 }
 
-function BackupItem({ backup, timeZone, busy, onRestore }: { backup: Backup; timeZone: string; busy: boolean; onRestore: () => void }) {
+function BackupItem({ backup, timeZone, busy, onRestore, onDownloadError }: { backup: Backup; timeZone: string; busy: boolean; onRestore: () => void; onDownloadError: (message: string) => void }) {
   const when = backupWhen(backup.createdAt, timeZone);
   return (
     <div className="item">
@@ -168,7 +168,17 @@ function BackupItem({ backup, timeZone, busy, onRestore }: { backup: Backup; tim
       </span>
       {backup.status === "done" && (
         <>
-          <a className="btn" href={`/api/backups/${backup.id}/download`} download aria-label={`Download the backup from ${when}`}>
+          <a
+            className="btn"
+            href={`/api/backups/${backup.id}/download`}
+            download
+            aria-label={`Download the backup from ${when}`}
+            onClick={(event) => {
+              // Fetched rather than followed, so "sign in again" shows here instead of downloading as a file.
+              event.preventDefault();
+              downloadFile(`/api/backups/${backup.id}/download`).catch((e: unknown) => onDownloadError(errorMessage(e)));
+            }}
+          >
             Download
           </a>
           <button className="btn quiet" type="button" disabled={busy} aria-label={`Restore the backup from ${when}`} onClick={onRestore}>

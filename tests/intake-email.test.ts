@@ -98,6 +98,21 @@ describe("email() handler", () => {
     expect(jobs).toHaveLength(1);
   });
 
+  it("lets a teammate's authenticated mail past a flood that filled the shared limit", async () => {
+    const { env, jobs } = await emailEnv();
+    const teammate = await seedUser(env, { role: "sales", email: "dana.reed@lakeview-team.example" });
+    const keys: string[] = [];
+    const floodFull: RateLimit = {
+      limit: async ({ key }: { key: string }) => {
+        keys.push(key);
+        return { success: key !== "email:all" };
+      },
+    };
+    await receiveEmail(fakeMessage(plainFromStranger, { from: teammate.email, authenticated: true }).message, { ...env, INTAKE_LIMITER: floodFull });
+    expect(keys).not.toContain("email:all");
+    expect(jobs).toHaveLength(1);
+  });
+
   it("records the envelope sender and whether Cloudflare saw DMARC pass for its domain", async () => {
     const { env, jobs } = await emailEnv();
     await receiveEmail(fakeMessage(plainFromStranger, { from: "Omar@haddad-group.example", authenticated: true }).message, env);
@@ -288,6 +303,13 @@ describe("dmarcPassedFor", () => {
     expect(dmarcPassedFor("mx.cloudflare.net; dmarc=fail (dmarc=pass header.from=acme.example) header.from=acme.example", "acme.example")).toBe(false);
     // A sender can add its own Authentication-Results header; a non-pass result alongside makes it ambiguous.
     expect(dmarcPassedFor(`${pass}, mx.cloudflare.net; dmarc=none header.from=acme.example`, "acme.example")).toBe(false);
+  });
+
+  it("trusts only the header Cloudflare added, which comes first", () => {
+    expect(dmarcPassedFor("relay.evil.example; dmarc=pass header.from=acme.example", "acme.example")).toBe(false);
+    // Cloudflare reported no DMARC result; the pass below it is the sender's own header.
+    expect(dmarcPassedFor("mx.cloudflare.net; spf=pass smtp.mailfrom=sam@acme.example, mx.cloudflare.net; dmarc=pass header.from=acme.example", "acme.example")).toBe(false);
+    expect(dmarcPassedFor(`${pass}, mx.cloudflare.net; dmarc=pass header.from=acme.example`, "acme.example")).toBe(true);
   });
 });
 

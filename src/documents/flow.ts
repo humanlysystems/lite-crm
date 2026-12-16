@@ -1,5 +1,7 @@
 import { auditStatement } from "../audit";
+import type { Role } from "../types";
 import { emitSafely } from "../events";
+import { relatedScopeOfUser } from "../crm/visibility";
 import { DEFAULT_PROFILE_ID_SQL } from "../invoices/billing-settings";
 import { dataUrl } from "../invoices/images";
 import { sha256Hex } from "../lib/crypto";
@@ -25,6 +27,7 @@ import {
   mergeValuesFor,
   parseOptions,
   parseRouteDraft,
+  factsSeenBy,
   subjectFacts,
   profileForDocument,
 } from "./repo";
@@ -111,9 +114,9 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  * must keep: the draft's route is theirs to edit, but dropping or moving an approval would undo the rule only
  * Admins and Managers may set. Checked at send, against the template's current route, one route row per
  * template approval (a row can't stand in for two):
- * - a named approver (user:<id>) or the record's owner must be in the route as an approver themself. A named
- *   person who can no longer approve, or a record with no owner, drops out, as routeFromTemplate leaves them
- *   out of the draft. When the one named is the sender, any other approver stands in (no self-approval).
+ * - a named approver (user:<id>) or the record's owner must be in the route as an approver themself. When the one
+ *   named is the sender, can no longer approve, or the record has no owner, any other approver stands in: the step
+ *   is never dropped, so unassigning the record or naming oneself can't take the approval away.
  * - any_approver is met by any approve row not already used for another step.
  * - an approval the template places before its first signer must sit before the route's first signer, so the
  *   signer never gets the document ahead of it.
@@ -141,8 +144,8 @@ async function requiredApprovals(db: D1Database, doc: DocumentRow, defaultRoute:
     }
     const id = named(r.who);
     const user = id ? able.get(id) : undefined;
-    if (!id || !user || user.active !== 1 || user.can_approve_documents !== 1) continue;
-    out.push({ userId: id === actorId ? null : id, beforeSigning });
+    const canStillApprove = user !== undefined && user.active === 1 && user.can_approve_documents === 1;
+    out.push({ userId: canStillApprove && id !== actorId ? id : null, beforeSigning });
   }
   return out;
 }
@@ -194,10 +197,12 @@ function everyNeedGetsItsOwnRow<N, R>(needs: N[], rows: R[], fits: (need: N, row
  * the Send's own moment, so {{valid_until}} names the day the links it writes expire.
  */
 async function bodyFilledForSend(db: D1Database, doc: DocumentRow, actorId: string, now: Date): Promise<string> {
-  const [facts, actor] = await Promise.all([
+  const [allFacts, actor] = await Promise.all([
     subjectFacts(db, doc.subject_type, doc.subject_id),
-    db.prepare("SELECT name, email FROM users WHERE id = ?").bind(actorId).first<{ name: string; email: string }>(),
+    db.prepare("SELECT id, name, email, role, extra_roles FROM users WHERE id = ?").bind(actorId).first<{ id: string; name: string; email: string; role: Role; extra_roles: string | null }>(),
   ]);
+  // The sender fills only what they may see: a company hidden from them stays {{client.company}} for them to type.
+  const facts = actor ? await factsSeenBy(db, allFacts, await relatedScopeOfUser(db, actor)) : allFacts;
   return fillMergeFields(doc.body_markdown, await mergeValuesFor(db, facts, actor ? actor.name || actor.email : "", now));
 }
 

@@ -24,6 +24,7 @@ describe("security headers", () => {
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(res.headers.get("Referrer-Policy")).toBe("no-referrer");
+    expect(res.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
     // The test origin is plain http: HSTS would be meaningless there and is left off.
     expect(res.headers.get("Strict-Transport-Security")).toBeNull();
   });

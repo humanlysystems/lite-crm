@@ -25,6 +25,8 @@ export const securityHeaders: MiddlewareHandler = async (c, next) => {
   await next();
   setHeaderWhenAbsent(c, "X-Content-Type-Options", "nosniff");
   setHeaderWhenAbsent(c, "Referrer-Policy", "no-referrer");
+  // A CRM is private: its signing, invoice and form links reach customers, but none belong in a search index.
+  setHeaderWhenAbsent(c, "X-Robots-Tag", "noindex, nofollow");
   if (isHttpsRequest(c)) setHeaderWhenAbsent(c, "Strict-Transport-Security", `max-age=${ONE_YEAR_SECONDS}`);
   if (isApiPath(c)) setHeaderWhenAbsent(c, "Cache-Control", "no-store");
 };

@@ -12,11 +12,13 @@ import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
 import { getSetting } from "../settings-repo";
 import type { SessionUser } from "../types";
-import { parseCsv } from "./csv";
+import { CsvTooWideError, parseCsv } from "./csv";
 import { type ImportKind, autoMapping, customFieldKey, detectPreset, importFieldsOf, parseAmount, parseDate } from "./import-fields";
 
 export const MAX_IMPORT_ROWS = 5_000;
 export const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
+/** Far past any real export (a CRM export has a few dozen columns), well short of what a crafted file could hold. */
+export const MAX_IMPORT_COLUMNS = 200;
 /** Rows per D1 batch: a deal is up to four statements, so 50 rows stay well inside one batch. */
 const ROWS_PER_BATCH = 50;
 const ISSUES_SHOWN = 100;
@@ -296,10 +298,19 @@ function planDeal(v: Values, line: number, lookup: Lookup): PlannedRow {
 
 export class ImportFileError extends Error {}
 
+function parseWithinWidth(csv: string): string[][] {
+  try {
+    return parseCsv(csv, { keepBlankRows: true, maxColumns: MAX_IMPORT_COLUMNS });
+  } catch (error) {
+    if (error instanceof CsvTooWideError) throw new ImportFileError(`A row has more than ${MAX_IMPORT_COLUMNS} columns. Remove the columns you don't import.`);
+    throw error;
+  }
+}
+
 function readFile(csv: string, kind: ImportKind, mapping: Record<string, string> | undefined, customFields: CustomField[]) {
   if (csv.length > MAX_IMPORT_BYTES) throw new ImportFileError("The file is over 5 MB. Split it and import each part.");
   // Blank rows are kept until here so each row's line number is the one a spreadsheet shows; then dropped.
-  const all = parseCsv(csv, { keepBlankRows: true });
+  const all = parseWithinWidth(csv);
   while (all.length && all.at(-1)!.every((cell) => cell.trim() === "")) all.pop();
   const rows = all;
   if (rows.filter((r) => r.some((cell) => cell.trim() !== "")).length < 2) throw new ImportFileError("The file needs a header row and at least one row of data.");

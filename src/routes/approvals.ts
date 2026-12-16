@@ -13,8 +13,9 @@ import type { AppEnv, Role } from "../types";
 // (read-only, "Team"), and what was approved or returned in the last 30 days ("Done"). Invoices for people
 // with "Can approve invoices"; documents for "Can approve documents". The browser merges and sorts.
 // "Sales see only own records" applies to Team and Done through the record each item belongs to (an invoice's
-// deal, a document's lead, contact or deal), as on every other list. What waits for me is shown regardless:
-// the route names me, so I need to see it to act.
+// deal, a document's lead, contact or deal), as on every other list. What waits for me by name is shown regardless:
+// the route names me, so I need to see it to act, and its page opens for me (namedApproverOf). An "any approver"
+// step on a record I can't see is someone else's to take, so it isn't listed for me.
 
 /** How far back "Done" reaches, as the mock's empty row says. */
 const DONE_DAYS = 30;
@@ -137,9 +138,11 @@ async function waitingInvoices(db: D1Database, approver: Approver) {
   const pending: PendingItem<WaitingInvoiceRow>[] = [];
   for (const row of results) {
     const fullRoute = routes.get(row.id) ?? [];
-    const isMine = actionableRowIn(row, fullRoute, approver.id, approver.canApproveInvoices) !== null;
-    // The SQL let through my current-step rows; code adds the checks it leaves out (not my own submission).
-    if (!isMine && row.deal_visible !== 1) continue;
+    const actionable = actionableRowIn(row, fullRoute, approver.id, approver.canApproveInvoices);
+    const isMine = actionable !== null;
+    // The SQL let through my named current-step rows; code adds the checks it leaves out (not my own submission).
+    // Outside my scope only a row naming me counts: an "any approver" row there isn't mine to see.
+    if (row.deal_visible !== 1 && actionable?.user_id !== approver.id) continue;
     const route = fullRoute.filter((r: RouteRow) => r.status !== "cancelled");
     const latestRound = route.reduce((max, r) => (r.created_at > max ? r.created_at : max), "");
     const round = route.filter((r) => r.created_at === latestRound);
@@ -180,8 +183,9 @@ async function waitingDocuments(db: D1Database, approver: Approver) {
     const open = openRows(route);
     // The SQL already kept only documents whose open step is an approval; this guards a route changed in between.
     if (!open.some((r) => r.role === "approve")) continue;
-    const isMine = actionableApprovalIn(row, route, approver.id, approver.canApproveDocuments) !== null;
-    if (!isMine && row.subject_visible !== 1) continue;
+    const actionable = actionableApprovalIn(row, route, approver.id, approver.canApproveDocuments);
+    const isMine = actionable !== null;
+    if (row.subject_visible !== 1 && actionable?.user_id !== approver.id) continue;
     const acting = route.filter((r: DocRouteSummaryRow) => r.role !== "copy");
     pending.push({ row, isMine, open: open.filter((r) => r.role === "approve"), lastStep: Math.max(1, ...acting.map((r) => r.step)) });
   }
@@ -194,15 +198,15 @@ async function waitingDocuments(db: D1Database, approver: Approver) {
 }
 
 /**
- * SQL: the item's current step (see currentStepSql) has a waiting approve row naming the approver (`?1`) or
- * anyone. This is actionableRowIn / actionableApprovalIn's step-and-person test (the sender and approver-flag
- * checks stay in code), applied before LIMIT: a looser "any waiting approve row" also matched items where the
+ * SQL: the item's current step (see currentStepSql) has a waiting approve row naming the approver (`?1`). This is
+ * the scope exception: actionableRowIn / actionableApprovalIn's step-and-person test for a named row (the sender
+ * and approver-flag checks stay in code), applied before LIMIT: a looser "any waiting approve row" also matched items where the
  * approver sits on a later step, and enough of those, older than everything else, filled the LIMIT and were then
  * dropped in code, hiding newer items that really were waiting for this person.
  */
 function waitingApproveRowFor(subjectType: "invoice" | "document", idColumn: string): string {
   return `EXISTS (SELECT 1 FROM route_recipients mine WHERE mine.subject_type = '${subjectType}' AND mine.subject_id = ${idColumn}
-      AND mine.role = 'approve' AND mine.status = 'waiting' AND (mine.user_id = ?1 OR mine.user_id IS NULL)
+      AND mine.role = 'approve' AND mine.status = 'waiting' AND mine.user_id = ?1
       AND mine.step = ${currentStepSql(subjectType, idColumn)})`;
 }
 

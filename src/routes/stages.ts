@@ -6,6 +6,7 @@ import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
 import { parseJson } from "../lib/validate";
+import { ownerScope, visibleFilter } from "../crm/visibility";
 import type { AppEnv } from "../types";
 
 const StagesBody = z.object({
@@ -23,13 +24,19 @@ interface StageRow {
   open_deals: number;
 }
 
-async function liveStages(db: D1Database): Promise<StageRow[]> {
+/**
+ * The live stages with their open deals. A limited rep reading them counts only the deals they can see; the Admin's
+ * check before removing a stage counts every deal.
+ */
+async function liveStages(db: D1Database, scope: string | null = null): Promise<StageRow[]> {
+  const seen = visibleFilter(scope, "deals", "d");
   const { results } = await db
     .prepare(
       `SELECT s.id, s.name, s.position, s.probability,
-              (SELECT COUNT(*) FROM deals d WHERE d.stage_id = s.id AND d.outcome = 'open' AND d.archived_at IS NULL) AS open_deals
+              (SELECT COUNT(*) FROM deals d WHERE d.stage_id = s.id AND d.outcome = 'open' AND d.archived_at IS NULL${seen.sql}) AS open_deals
          FROM stages s WHERE s.archived_at IS NULL ORDER BY s.position`,
     )
+    .bind(...seen.binds)
     .all<StageRow>();
   return results;
 }
@@ -39,7 +46,7 @@ const stageJson = (s: StageRow) => ({ id: s.id, name: s.name, probability: s.pro
 export const stageRoutes = new Hono<AppEnv>()
   .use("*", requireUser)
 
-  .get("/", async (c) => c.json({ stages: (await liveStages(c.env.DB)).map(stageJson) }))
+  .get("/", async (c) => c.json({ stages: (await liveStages(c.env.DB, await ownerScope(c))).map(stageJson) }))
 
   /**
    * Replaces the ordered list of stages. Rows with an id are renamed/reordered; rows without one are new;

@@ -5,9 +5,10 @@
 
 /**
  * Rows that mean nothing at another moment: sign-in sessions and links, passkey and mailbox sign-in challenges, retry
- * keys; and connected mailboxes, whose sealed access stays out of backup files and which a restore never reconnects.
+ * keys; connected mailboxes, whose sealed access stays out of backup files and which a restore never reconnects; and
+ * the day's email sends, which a restore must not rewind into a fresh daily allowance.
  */
-const LEFT_OUT = new Set(["sessions", "login_tokens", "webauthn_challenges", "oauth_states", "mailboxes", "idempotency_keys", "api_idempotency", "backups", "backup_restores", "restore_carry", "restore_applied"]);
+const LEFT_OUT = new Set(["sessions", "login_tokens", "webauthn_challenges", "oauth_states", "mailboxes", "idempotency_keys", "api_idempotency", "backups", "backup_restores", "restore_carry", "restore_applied", "mail_sends"]);
 
 /**
  * In the backup, but a restore leaves them as they are now (mock backups, frame 2): people and their sign-in

@@ -6,7 +6,7 @@ import { ARCHIVE_CONFIG, archiveRoutes } from "../crm/archive";
 import { matchingIds } from "../crm/bulk-ids";
 import { ListQuery, type OwnerColumns, VersionBody, firstPageTotal, notFound, ownerJson, pageOf, parseQuery, requireWriter, text, updatedSinceBinds, updatedSinceSql } from "../crm/common";
 import { assertLinkable, assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleColumn, visibleFilter, visibleSqlWithParam } from "../crm/visibility";
-import { CustomChangesBody, customUpdate, parseCustomValues, withCustomFieldNames } from "../crm/custom-fields";
+import { CustomChangesBody, RECORD_JSON_BYTES, customUpdate, parseCustomValues, withCustomFieldNames } from "../crm/custom-fields";
 import { LinkedInUrlSchema } from "../crm/linkedin-url";
 import { CommonFilterParams, createdSql, customFiltersSql, joinSql, ownerSql } from "../crm/list-filters";
 import { normaliseEmail } from "../crm/normalise";
@@ -196,7 +196,7 @@ export const contactRoutes = new Hono<AppEnv>()
   })
 
   .post("/", requireWriter, async (c) => {
-    const body = await parseJson(c, CreateBody);
+    const body = await parseJson(c, CreateBody, RECORD_JSON_BYTES);
     const actor = c.get("user");
     const ownerId = body.ownerId === undefined ? actor.id : body.ownerId;
     assertOwnerChangeAllowed(actor, null, ownerId);
@@ -250,6 +250,6 @@ export const contactRoutes = new Hono<AppEnv>()
     });
   })
 
-  .patch("/:id", requireWriter, async (c) => c.json({ contact: contactJson(await updateContact(c, c.req.param("id"), await parseJson(c, UpdateBody)), await relatedScope(c)) }))
+  .patch("/:id", requireWriter, async (c) => c.json({ contact: contactJson(await updateContact(c, c.req.param("id"), await parseJson(c, UpdateBody, RECORD_JSON_BYTES)), await relatedScope(c)) }))
 
   .route("/", archiveRoutes(ARCHIVE_CONFIG.contacts));

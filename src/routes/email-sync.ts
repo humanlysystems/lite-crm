@@ -17,6 +17,7 @@ import {
 } from "../email-sync/sync";
 import { base64url, randomToken, sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
+import { enforceLimit } from "../lib/rate-limit";
 import { newId } from "../lib/ids";
 import { openSecret, sealSecret } from "../lib/secret-box";
 import { nowIso } from "../lib/time";
@@ -84,7 +85,10 @@ async function disconnect(c: Context<AppEnv>, mailbox: MailboxRow, remove: boole
   // source_ref is "sync:<64-character key>:<table>:<id>" (src/email-sync/sync.ts).
   const removals = remove
     ? [
-        db.prepare("DELETE FROM activities WHERE source_ref LIKE 'sync:%' AND substr(source_ref, 6, 64) IN (SELECT message_key FROM synced_emails WHERE mailbox_id = ?)").bind(mailbox.id),
+        // Only this mailbox's own rows: another mailbox may have added the same email to records only its owner sees.
+        db
+          .prepare("DELETE FROM activities WHERE source_ref LIKE 'sync:%' AND created_by = ? AND substr(source_ref, 6, 64) IN (SELECT message_key FROM synced_emails WHERE mailbox_id = ?)")
+          .bind(mailbox.user_id, mailbox.id),
         // Marked removed, not deleted: like Remove from timeline, these never come back, even if the mailbox is connected again.
         db.prepare("UPDATE synced_emails SET removed_at = coalesce(removed_at, ?) WHERE mailbox_id = ?").bind(nowIso(), mailbox.id),
       ]
@@ -136,6 +140,8 @@ export const emailSyncRoutes = new Hono<AppEnv>()
 
   // Starts the provider's sign-in: a single-use state tied to this person, and a PKCE verifier kept here.
   .post("/connect", requireWriter, async (c) => {
+    // Each Connect stores a sign-in in progress, so a person can't pile them up.
+    await enforceLimit(c.env.AUTH_LIMITER, `mailbox-connect:${c.get("user").id}`);
     const { provider } = await parseJson(c, ProviderBody);
     if (!providerReady(c.env, provider)) throw new AppError(409, "not_set_up", "This provider isn't set up. An Admin turns it on in Settings › Email sync.");
     const existing = await ownMailbox(c);

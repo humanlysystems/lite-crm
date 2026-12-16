@@ -1,5 +1,6 @@
 import { type ReactNode, useMemo, useState } from "react";
 import { paperStyle, scopePaperCss } from "../../../../src/invoices/paper-css";
+import { useStyleSheet } from "../../lib/use-style-sheet";
 import { Icon } from "../../components/Icon";
 import { ProductSheet } from "../../components/ProductPicker";
 import { minorDigits, toInputValue } from "../../lib/money";
@@ -50,7 +51,7 @@ export function InvoicePaper({ invoice, paper, lists, draft, onChange }: Invoice
   const layout = template.layout;
   const accent = template.options.accent;
   // The phone rules follow the window at 760px, as the app's own paper rules did: the editor is never framed.
-  const css = useMemo(() => scopePaperCss(paperStyle(layout, accent, "", "viewport"), `.${PAPER_SCOPE}`), [layout, accent]);
+  useStyleSheet(useMemo(() => scopePaperCss(paperStyle(layout, accent, "", "viewport"), `.${PAPER_SCOPE}`), [layout, accent]));
   const title = invoice.kind === "credit_note" ? "Credit note" : template.title;
   const totals = useMemo(() => {
     const parsed = parsedLines(draft, draft.currency).map((p) => ({ quantityMilli: p.quantityMilli ?? 0, unitPriceMinor: p.unitPriceMinor ?? 0, taxRateIds: p.taxRateIds }));
@@ -181,7 +182,6 @@ export function InvoicePaper({ invoice, paper, lists, draft, onChange }: Invoice
   return (
     <>
       <div className={`${PAPER_SCOPE} editing`}>
-        <style>{css}</style>
         <div className={`page tpl-${layout}`} aria-label="Edit draft" role="form">
           {body}
         </div>

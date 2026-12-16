@@ -4,7 +4,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
 import { requireRole, requireUser } from "../auth/require-user";
-import { type RecordTable, canSeeRecord, ownerScope } from "../crm/visibility";
+import { type RecordTable, canSeeRecord, ownerScope, relatedScope } from "../crm/visibility";
 import {
   type OnCompleteDetail,
   actionableApproval,
@@ -33,9 +33,11 @@ import {
   parseOptions,
   parseRouteDraft,
   signerJobTitles,
+  factsSeenBy,
   subjectFacts,
 } from "../documents/repo";
 import { dataUrl } from "../invoices/images";
+import { takeSend } from "../email/send-allowance";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
@@ -87,12 +89,18 @@ async function assertSubjectVisible(c: Context<AppEnv>, type: SubjectType, id: s
   const facts = await subjectFacts(c.env.DB, type, id);
   // Deals, contacts and companies also count deal teams (src/crm/visibility.ts); a missing subject already threw.
   if (!(await canSeeRecord(c.env.DB, await ownerScope(c), SUBJECT_TABLE[type], id))) throw new AppError(404, "not_found", "Not found.");
-  return facts;
+  return factsSeenBy(c.env.DB, facts, await relatedScope(c));
 }
 
-async function visibleDocument(c: Context<AppEnv>): Promise<{ doc: DocumentRow; subjectName: string; facts: SubjectFacts }> {
+/**
+ * The document and its record's facts, or 404 when the record is hidden from the reader. With `allowNamedApprover`,
+ * an approver the open step names may open it all the same (to read, approve or return it): the rule chose them.
+ */
+async function visibleDocument(c: Context<AppEnv>, allowNamedApprover = false): Promise<{ doc: DocumentRow; subjectName: string; facts: SubjectFacts }> {
   const doc = await loadDocument(c.env.DB, c.req.param("id")!);
-  const facts = await assertSubjectVisible(c, doc.subject_type, doc.subject_id);
+  const userId = c.get("user").id;
+  const named = allowNamedApprover && (await actionableApproval(c.env.DB, doc, userId))?.user_id === userId;
+  const facts = named ? await factsSeenBy(c.env.DB, await subjectFacts(c.env.DB, doc.subject_type, doc.subject_id), await relatedScope(c)) : await assertSubjectVisible(c, doc.subject_type, doc.subject_id);
   return { doc, subjectName: facts.info.name, facts };
 }
 
@@ -430,7 +438,7 @@ export const documentRoutes = new Hono<AppEnv>()
   })
 
   .get("/:id", async (c) => {
-    const { doc, facts } = await visibleDocument(c);
+    const { doc, facts } = await visibleDocument(c, true);
     return c.json(await fullJson(c, doc, facts));
   })
 
@@ -506,7 +514,7 @@ export const documentRoutes = new Hono<AppEnv>()
   })
 
   .get("/:id/preview", async (c) => {
-    const { doc, facts } = await visibleDocument(c);
+    const { doc, facts } = await visibleDocument(c, true);
     const view = await documentView(c.env, doc);
     if (doc.status === "draft") {
       // Filled as Send would fill it, so only what nothing fills stays marked.
@@ -523,26 +531,41 @@ export const documentRoutes = new Hono<AppEnv>()
     // Admins and Managers set templates' approval steps, so they may also change them on one document.
     const user = c.get("user");
     const mayChangeApproval = hasAnyRole(user, "admin", "manager");
-    return c.json(await fullJson(c, await sendDocument(c.env, c.req.param("id"), version, user.id, mayChangeApproval), facts));
+    const giveBack = await takeSend(c.env.DB, user.id, "document");
+    let sent;
+    try {
+      sent = await sendDocument(c.env, c.req.param("id"), version, user.id, mayChangeApproval);
+    } catch (error) {
+      await giveBack();
+      throw error;
+    }
+    return c.json(await fullJson(c, sent, facts));
   })
 
   // Approvers act on what's waiting for them whatever their role, like invoice approval.
   .post("/:id/approve", async (c) => {
     const { note } = await parseJson(c, z.object({ note: z.string().trim().max(1000).default("") }));
-    const { facts } = await visibleDocument(c);
+    const { facts } = await visibleDocument(c, true);
     const user = c.get("user");
     return c.json(await fullJson(c, await approveDocument(c.env, c.req.param("id"), user, note), facts));
   })
   .post("/:id/return", async (c) => {
     const { note } = await parseJson(c, z.object({ note: z.string().trim().min(1).max(1000) }));
-    const { facts } = await visibleDocument(c);
+    const { facts } = await visibleDocument(c, true);
     const user = c.get("user");
     return c.json(await fullJson(c, await returnDocument(c.env, c.req.param("id"), user, note), facts));
   })
 
   .post("/:id/remind", DOCUMENT_SENDERS, async (c) => {
     const { doc, facts } = await visibleDocument(c);
-    const count = await remindDocument(c.env, doc, c.get("user").id);
+    const giveBack = await takeSend(c.env.DB, c.get("user").id, "document_reminder");
+    let count;
+    try {
+      count = await remindDocument(c.env, doc, c.get("user").id);
+    } catch (error) {
+      await giveBack();
+      throw error;
+    }
     return c.json({ ...(await fullJson(c, await loadDocument(c.env.DB, doc.id), facts)), reminded: count });
   })
   .post("/:id/send-again", DOCUMENT_SENDERS, async (c) => {
