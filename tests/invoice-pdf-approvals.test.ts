@@ -215,8 +215,10 @@ describe("approval before delivery", () => {
     await env.DB.batch(fill);
     await expect(takeSend(env.DB, user.id, "record_email")).rejects.toMatchObject({ code: "daily_limit" });
     await env.DB.prepare("DELETE FROM mail_sends WHERE id LIKE 'fill:%'").run();
+    // A hold kept under the old per-invoice id is re-dated the same way.
+    await env.DB.prepare("UPDATE mail_sends SET id = ? WHERE id LIKE ?").bind(`approval:${inv.id}`, `approval:${inv.id}:%`).run();
     const approved = await json<{ invoice: Full }>(approver.env, approver.cookie, "POST", `/api/invoices/${inv.id}/approve`, { note: "Checked" });
-    const hold = await env.DB.prepare("SELECT at FROM mail_sends WHERE id LIKE ?").bind(`approval:${inv.id}:%`).first<{ at: string }>();
+    const hold = await env.DB.prepare("SELECT at FROM mail_sends WHERE id = ?").bind(`approval:${inv.id}`).first<{ at: string }>();
     expect(Date.now() - Date.parse(hold!.at)).toBeLessThan(60_000);
     expect(approved.body.invoice.status).toBe("sent");
     expect(approved.body.invoice.number).toMatch(/^INV-\d{4}$/);

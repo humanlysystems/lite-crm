@@ -261,7 +261,12 @@ type AfterCompletionItem =
  */
 async function afterCompletion(db: D1Database, doc: DocumentRow, route: DocRouteSummaryRow[]): Promise<AfterCompletionItem[]> {
   if (doc.status !== "completed" || !doc.final_sha256) return [];
-  const names = [...new Set(route.filter((r) => r.role === "sign" || r.role === "copy").map((r) => r.name || r.email))];
+  const emailed = await db
+    .prepare("SELECT detail FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.final_emailed' ORDER BY at DESC, id DESC LIMIT 1")
+    .bind(doc.id)
+    .first<{ detail: string }>();
+  // Documents completed before the list was recorded show every signer and Copy on the route.
+  const names = emailed ? (JSON.parse(emailed.detail) as { names: string[] }).names : [...new Set(route.filter((r) => r.role === "sign" || r.role === "copy").map((r) => r.name || r.email))];
   const items: AfterCompletionItem[] = [{ kind: "emailed", names, at: doc.completed_at ?? doc.updated_at }];
   const { results } = await db
     .prepare("SELECT at, detail FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.on_complete' ORDER BY at, id")

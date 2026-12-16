@@ -19,16 +19,18 @@ export const takeSendStatement = (db: D1Database, sendId: string, userId: string
       `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?)
        INSERT INTO mail_sends (id, user_id, kind, at)
        SELECT CASE WHEN ? = 1 THEN ? ELSE ? || ':' || n END, ?, ?, ? FROM seq
-       WHERE (SELECT count(*) FROM mail_sends m WHERE m.user_id = ? AND (m.at > ? OR ${HOLD_STILL_WAITING})) + ? <= ?`,
+       WHERE (SELECT count(*) FROM mail_sends m WHERE m.user_id = ? AND m.at > ?) + ${OLDER_HOLDS_STILL_WAITING} + ? <= ?`,
     )
-    .bind(count, count, sendId, sendId, userId, kind, nowIso(), userId, sendWindowStart(), count, EMAILS_PER_DAY);
+    .bind(count, count, sendId, sendId, userId, kind, nowIso(), userId, sendWindowStart(), userId, sendWindowStart(), count, EMAILS_PER_DAY);
 
 /**
- * True for an approval hold (row `m`) whose invoice still waits for approval: it counts however old it is, so a
- * long approval can't age its email's charge out of the window while other mail uses the room.
+ * The person's approval holds dated before the window whose invoice still waits: they count however old they are,
+ * so a long approval can't age its email's charge out while other mail uses the room. Read from the waiting
+ * invoices by hold id, so a charge never scans the person's older sends. Binds: user id, window start.
  */
-const HOLD_STILL_WAITING = `(substr(m.id, 1, 9) = 'approval:' AND EXISTS (SELECT 1 FROM invoices i WHERE i.status = 'awaiting_approval'
-  AND m.id IN ('approval:' || i.id || ':' || i.version, 'approval:' || i.id)))`;
+const OLDER_HOLDS_STILL_WAITING = `(SELECT count(*) FROM invoices i JOIN mail_sends m
+  ON m.id IN ('approval:' || i.id || ':' || i.version, 'approval:' || i.id)
+  WHERE i.status = 'awaiting_approval' AND m.user_id = ? AND m.at <= ?)`;
 
 /** Deletes the send(s) one takeSendStatement stored under `sendId`. */
 const giveBackStatement = (db: D1Database, sendId: string): D1PreparedStatement =>
@@ -46,6 +48,17 @@ export const approvalSendId = (invoiceId: string, routeVersion: number) => `appr
 
 /** The id used before holds were kept per round; an invoice sent for approval then still holds it. */
 const legacyApprovalSendId = (invoiceId: string) => `approval:${invoiceId}`;
+
+/**
+ * Dates the hold of the round that waited at `routeVersion` (or its old per-invoice id) at the moment its email is
+ * sent, in the batch that sends it: `applied` is SQL true only once that batch moved the invoice to sent. Done in
+ * the same transaction, the hold never stops counting between the send and its new date.
+ */
+export function redateApprovalSendStatement(db: D1Database, invoiceId: string, routeVersion: number, applied: string, appliedBinds: unknown[]): D1PreparedStatement {
+  return db
+    .prepare(`UPDATE mail_sends SET at = ? WHERE id IN (?, ?) AND ${applied}`)
+    .bind(nowIso(), approvalSendId(invoiceId, routeVersion), legacyApprovalSendId(invoiceId), ...appliedBinds);
+}
 
 /**
  * Gives back the hold of the round that waited at `routeVersion`, in the batch that ends the round: `applied` is

@@ -703,6 +703,8 @@ describe("the route and the signer", () => {
       await runJobs(s.env, s.jobs);
       expect(mailTo(s, "d@globex.example").some((m) => m.subject?.startsWith("Signed:"))).toBe(true);
       expect(mailTo(s, colleague.email).some((m) => m.subject?.startsWith("Signed:"))).toBe(false);
+      const after = (await json<{ afterCompletion: { kind: string; names?: string[] }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`)).body.afterCompletion;
+      expect(after.find((i) => i.kind === "emailed")?.names).toEqual(["Dee Signer"]);
     } finally {
       await s.env.DB.prepare("DELETE FROM settings WHERE key = 'own_records_only'").run();
     }

@@ -579,9 +579,10 @@ export async function completeDocument(env: Env, documentId: string): Promise<vo
   // A colleague named on the route who was deactivated or deleted since, or who can no longer see the record,
   // doesn't get the signed PDF.
   const goneIds = await colleaguesWithoutAccess(env.DB, doc, route.map((r) => r.user_id));
-  const recipients = [
-    ...new Set(route.filter((r) => (r.role === "sign" || r.role === "copy") && !(r.user_id && goneIds.has(r.user_id))).map((r) => r.email).filter(Boolean)),
-  ];
+  const receiving = route.filter((r) => (r.role === "sign" || r.role === "copy") && !(r.user_id && goneIds.has(r.user_id)) && r.email);
+  const recipients = [...new Set(receiving.map((r) => r.email))];
+  // Who the signed PDF went to, for the document's "after completion" list: route rows can't say, since some are skipped.
+  await auditStatement(env.DB, { actorId: null, action: "document.final_emailed", objectType: "document", objectId: doc.id, detail: { names: [...new Set(receiving.map((r) => r.name || r.email))] } }).run().catch(logEmail);
   for (const to of recipients) await emailFinal(env, to, doc.title, bytes).catch(logEmail);
   const sender = await senderEmail(env.DB, doc);
   if (sender && !recipients.includes(sender)) await emailSender(env, sender, doc.title, doc.id, "completed", "", "").catch(logEmail);

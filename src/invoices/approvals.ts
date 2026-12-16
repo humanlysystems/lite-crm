@@ -7,7 +7,7 @@ import type { Role } from "../types";
 import { peopleWhoCanSee } from "../crm/visibility";
 import { getInvoiceApproval, needsApproval } from "./billing-settings";
 import { type InvoiceRow, approvalBasis, loadInvoice } from "./repo";
-import { approvalSendId, giveBackApprovalSendStatement } from "../email/send-allowance";
+import { giveBackApprovalSendStatement, redateApprovalSendStatement } from "../email/send-allowance";
 import { SendCommittedError, afterSend, assertReadyToSend, deliverCommittedSend, sealCheck, sendInvoice } from "./send";
 
 // Approval before delivery (design §7), on the routing table shared with documents (design §8).
@@ -358,31 +358,18 @@ export async function sendApprovedInvoice(env: Env, invoiceId: string, approvedV
       from: "awaiting_approval",
       approvedBy: { name: approver.name || approver.email, at: approvedAt.slice(0, 10), ...(role ? { role } : {}) },
       sealUserId: fresh.submitted_by ?? approver.id,
+      // The hold taken at submit is this email's charge: dated now, in the send's own transaction, it counts in the
+      // window the email goes out in however long the approval took, with no moment where it counts nowhere.
+      alsoOnSend: (applied, binds) => [redateApprovalSendStatement(env.DB, invoiceId, approvedVersion, applied, binds)],
     });
   } catch (error) {
     // This request committed the send itself: deliver it, never mistake it for another approver's send.
-    if (error instanceof SendCommittedError) {
-      await redateApprovalHold(env.DB, invoiceId, approvedVersion);
-      return deliverCommittedSend(env, error);
-    }
+    if (error instanceof SendCommittedError) return deliverCommittedSend(env, error);
     return recoverRefusedSend(env, invoiceId, approvedVersion, approver.id, error);
   }
-  await redateApprovalHold(env.DB, invoiceId, approvedVersion);
   // Outside the recovery on purpose: once numbered, a queue failure is a delivery problem on a sent invoice,
   // which afterSend records as "Email not delivered" (with Email again), as on the ordinary Send path.
   return afterSend(env, sendResult.invoice, sendResult.viewToken);
-}
-
-/**
- * Dates the hold taken at submit, this email's charge, at the moment the send commits: it counts in the window the
- * email goes out in, however long the approval took. A failure only leaves the earlier date, so it is logged.
- */
-async function redateApprovalHold(db: D1Database, invoiceId: string, approvedVersion: number): Promise<void> {
-  await db
-    .prepare("UPDATE mail_sends SET at = ? WHERE id = ?")
-    .bind(nowIso(), approvalSendId(invoiceId, approvedVersion))
-    .run()
-    .catch((error: unknown) => console.error(JSON.stringify({ level: "error", step: "approval_hold_redate", message: error instanceof Error ? error.message : String(error) })));
 }
 
 /** Send's readiness refusals: every 400, plus those that only a new draft and route settle. Never "busy" or "stale". */

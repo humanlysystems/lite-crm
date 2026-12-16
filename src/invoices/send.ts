@@ -131,6 +131,11 @@ export interface SendOptions {
   approvedBy?: ApprovedBy | null;
   /** Whose permission covers the seal: the person who submitted it for approval, else the sender. */
   sealUserId?: string;
+  /**
+   * Statements to commit in the same transaction as the send, built from SQL that is true only once this send moved
+   * the invoice to sent (bind the invoice id and the version the send leaves it at).
+   */
+  alsoOnSend?: (sentApplied: string, sentBinds: unknown[]) => D1PreparedStatement[];
 }
 
 /**
@@ -238,6 +243,9 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
           )
           .bind(now, now, invoice.credits_invoice_id, invoiceId, number),
       );
+    }
+    if (options.alsoOnSend) {
+      statements.push(...options.alsoOnSend("EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'sent' AND version = ?)", [invoiceId, version + 1]));
     }
     const results = await env.DB.batch(statements);
     if (results[0]!.meta.changes === 1) {
