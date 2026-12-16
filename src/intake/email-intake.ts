@@ -4,6 +4,7 @@ import type { Role } from "../types";
 import { OWN_RECORDS_KEY, canSeeRecord } from "../crm/visibility";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
+import { dmarcPassedFor, firstHeaderField, readHeaderBlock } from "./authentication-results";
 import { CHANNELS } from "./channel";
 import { getEmailIntake } from "./email-settings";
 import { mapFields } from "./fields";
@@ -60,83 +61,6 @@ async function withinInboundLimits(limiter: RateLimit, envelopeFrom: string, tea
     if (!success) return false;
   }
   return true;
-}
-
-
-/** The authserv-id Cloudflare Email Routing writes at the start of the Authentication-Results header it adds. */
-export const CLOUDFLARE_AUTHSERV_ID = "mx.cloudflare.net";
-
-/** The most header bytes read from the raw message to find Cloudflare's Authentication-Results field. */
-const MAX_HEADER_BLOCK_CHARS = 256 * 1024;
-
-/**
- * Reads a raw message's header block: everything before the first blank line, or the whole message when it has no
- * body. Null when the block runs past MAX_HEADER_BLOCK_CHARS, since a cut-off field can't be trusted.
- */
-async function readHeaderBlock(raw: ReadableStream<Uint8Array>): Promise<string | null> {
-  const reader = raw.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return text.length <= MAX_HEADER_BLOCK_CHARS ? text : null;
-      text += decoder.decode(value, { stream: true });
-      const end = text.search(/\r?\n\r?\n/);
-      if (end >= 0) return end <= MAX_HEADER_BLOCK_CHARS ? text.slice(0, end) : null;
-      if (text.length > MAX_HEADER_BLOCK_CHARS) return null;
-    }
-  } finally {
-    // Only this copy of the stream is cancelled; the copy stored in R2 reads on.
-    await reader.cancel().catch(() => undefined);
-  }
-}
-
-/** The value of the topmost header field called `name` in a raw header block, unfolded; null when there is none. */
-export function firstHeaderField(headerBlock: string, name: string): string | null {
-  const prefix = `${name.toLowerCase()}:`;
-  const line = headerBlock.replace(/\r?\n(?=[ \t])/g, "").split(/\r?\n/).find((field) => field.toLowerCase().startsWith(prefix));
-  return line === undefined ? null : line.slice(prefix.length).trim();
-}
-
-/**
- * One header value with its RFC 8601 comments removed and its quoted strings emptied, so a ";", "(" or "=" inside
- * either can't be read as structure. Null when a quote or comment is left open.
- */
-function withoutCommentsAndQuotes(value: string): string | null {
-  let out = "";
-  let depth = 0;
-  let quoted = false;
-  for (let i = 0; i < value.length; i++) {
-    const char = value[i]!;
-    if (char === "\\" && (quoted || depth > 0)) i++;
-    else if (quoted) quoted = char !== '"';
-    else if (depth > 0) depth += char === "(" ? 1 : char === ")" ? -1 : 0;
-    else if (char === '"') { quoted = true; out += '""'; }
-    else if (char === "(") { depth = 1; out += " "; }
-    else if (char === ")") return null;
-    else out += char;
-  }
-  return quoted || depth > 0 ? null : out;
-}
-
-/**
- * True only when Cloudflare's Authentication-Results field reports DMARC pass for exactly `domain`.
- *
- * Email Routing prepends its field before it runs the Worker, so `topmostField` must be the first Authentication-Results
- * field of the raw message. A sender can write fields of their own below it, with any authserv-id, so later fields are
- * never read: when the first one isn't Cloudflare's or doesn't parse, Cloudflare's result counts as unavailable.
- */
-export function dmarcPassedFor(topmostField: string | null, domain: string): boolean {
-  if (!topmostField || !domain) return false;
-  const text = withoutCommentsAndQuotes(topmostField.toLowerCase());
-  if (text === null) return false;
-  const [authservId = "", ...results] = text.split(";").map((part) => part.trim());
-  if (authservId.split(/\s+/)[0] !== CLOUDFLARE_AUTHSERV_ID) return false;
-  const expectedDomain = domain.toLowerCase();
-  const passes = (result: string) => result.match(/^dmarc\s*=\s*([a-z]+)/)?.[1] === "pass" && result.match(/\bheader\.from\s*=\s*([^\s;]+)/)?.[1] === expectedDomain;
-  const dmarc = results.filter((result) => /^dmarc\s*=/.test(result));
-  return dmarc.length > 0 && dmarc.every(passes);
 }
 
 /**

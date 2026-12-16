@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { type EmailReceivedJob, InboundLimitReached, MAX_EMAIL_BYTES, dmarcPassedFor, firstHeaderField, forwardedSender, processEmail, receiveEmail } from "../src/intake/email-intake";
+import { type EmailReceivedJob, InboundLimitReached, MAX_EMAIL_BYTES, forwardedSender, processEmail, receiveEmail } from "../src/intake/email-intake";
+import { dmarcPassedFor, firstHeaderField, parseAuthenticationResults, readHeaderBlock } from "../src/intake/authentication-results";
 import { loadTimeline } from "../src/crm/timeline";
 import { handleJobs } from "../src/jobs/queue";
 import { bccByUser, forwardedByUser, htmlOnly, plainFromStranger } from "./fixtures/emails";
@@ -316,6 +317,66 @@ describe("dmarcPassedFor", () => {
     // A quote or comment left open makes the field unreadable.
     expect(dmarcPassedFor('mx.cloudflare.net; spf=pass smtp.mailfrom="open@acme.example; dmarc=pass header.from=acme.example', "acme.example")).toBe(false);
     expect(dmarcPassedFor("mx.cloudflare.net; spf=pass ) dmarc=pass header.from=acme.example", "acme.example")).toBe(false);
+  });
+});
+
+describe("parseAuthenticationResults", () => {
+  const domain = "acme.example";
+  it("counts a DMARC result with a method version like any other", () => {
+    expect(dmarcPassedFor("mx.cloudflare.net; dmarc=pass header.from=acme.example; dmarc/1=fail header.from=acme.example", domain)).toBe(false);
+    expect(dmarcPassedFor("mx.cloudflare.net; dmarc/1=pass header.from=acme.example", domain)).toBe(true);
+  });
+
+  it("treats a field that breaks the grammar as no result", () => {
+    expect(dmarcPassedFor("mx.cloudflare.net nonsense; dmarc=pass header.from=acme.example", domain)).toBe(false);
+    expect(dmarcPassedFor("mx.cloudflare.net; dmarc=pass1 header.from=acme.example", domain)).toBe(false);
+    expect(dmarcPassedFor("mx.cloudflare.net; dmarc=pass x-header.from=acme.example", domain)).toBe(false);
+    expect(dmarcPassedFor("mx.cloudflare.net; dmarc=pass header.from=acme.example garbage", domain)).toBe(false);
+    expect(dmarcPassedFor("mx.cloudflare.net", domain)).toBe(false);
+  });
+
+  it("reads space around the property dot, a quoted authserv-id, a version and the no-result form", () => {
+    expect(dmarcPassedFor("mx.cloudflare.net; dmarc=pass header . from=acme.example", domain)).toBe(true);
+    expect(dmarcPassedFor('"mx.cloudflare.net"; dmarc=pass header.from=acme.example', domain)).toBe(true);
+    expect(dmarcPassedFor("mx.cloudflare.net 1; dmarc=pass header.from=acme.example", domain)).toBe(true);
+    expect(parseAuthenticationResults("mx.cloudflare.net; none")).toEqual({ authservId: "mx.cloudflare.net", results: [] });
+  });
+
+  it("reads a field shaped like the ones Cloudflare writes", () => {
+    const field =
+      'mx.cloudflare.net; dkim=pass header.d=acme.example header.s=s1 header.b=Ab+c/D=; dmarc=pass header.from=acme.example policy.dmarc=reject; spf=pass (mx.cloudflare.net: domain of sam@acme.example designates 192.0.2.1 as permitted sender) smtp.mailfrom="sam"@acme.example; arc=none smtp.remote-ip=2001:db8::1';
+    expect(dmarcPassedFor(field, domain)).toBe(true);
+    expect(dmarcPassedFor(field.replace("dmarc=pass", "dmarc=fail"), domain)).toBe(false);
+  });
+});
+
+describe("readHeaderBlock", () => {
+  const streamOf = (...chunks: (string | Uint8Array)[]) =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk);
+        controller.close();
+      },
+    });
+  const cap = 256 * 1024;
+
+  it("finds the end of the headers across chunk boundaries, with CRLF or LF", async () => {
+    expect(await readHeaderBlock(streamOf("A: 1\r", "\n\r", "\nbody"))).toBe("A: 1");
+    expect(await readHeaderBlock(streamOf("A: 1\n", "\nbody"))).toBe("A: 1");
+    expect(await readHeaderBlock(streamOf("A: 1\r\nB: 2"))).toBe("A: 1\r\nB: 2");
+  });
+
+  it("stops at an empty first line, so body text never reads as a header", async () => {
+    expect(await readHeaderBlock(streamOf("\r\nAuthentication-Results: mx.cloudflare.net; dmarc=pass header.from=acme.example\r\n\r\n"))).toBe("");
+    expect(await readHeaderBlock(streamOf("\r", "\nAuthentication-Results: x\r\n\r\n"))).toBe("");
+  });
+
+  it("keeps a block of exactly the cap however the break is split, and counts bytes, not characters", async () => {
+    const block = `X: ${"a".repeat(cap - 3)}`;
+    expect(await readHeaderBlock(streamOf(`${block}\r\n\r\nbody`))).toBe(block);
+    expect(await readHeaderBlock(streamOf(`${block}\r`, "\n\r\nbody"))).toBe(block);
+    expect(await readHeaderBlock(streamOf(`${block}a\r\n\r\nbody`))).toBeNull();
+    expect(await readHeaderBlock(streamOf(`X: ${"\u00e9".repeat(140000)}\r\n\r\nbody`))).toBeNull();
   });
 });
 
