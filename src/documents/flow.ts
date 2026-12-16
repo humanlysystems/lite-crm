@@ -576,8 +576,9 @@ export async function completeDocument(env: Env, documentId: string): Promise<vo
     await auditStatement(env.DB, { actorId: null, action: "document.seal_applied", objectType: "document", objectId: doc.id, detail: { sealKey: seal.key } }).run();
   }
 
-  // A colleague named on the route who was deactivated or deleted since doesn't get the signed PDF.
-  const goneIds = await inactiveUserIds(env.DB, route.map((r) => r.user_id));
+  // A colleague named on the route who was deactivated or deleted since, or who can no longer see the record,
+  // doesn't get the signed PDF.
+  const goneIds = await colleaguesWithoutAccess(env.DB, doc, route.map((r) => r.user_id));
   const recipients = [
     ...new Set(route.filter((r) => (r.role === "sign" || r.role === "copy") && !(r.user_id && goneIds.has(r.user_id))).map((r) => r.email).filter(Boolean)),
   ];
@@ -588,14 +589,16 @@ export async function completeDocument(env: Env, documentId: string): Promise<vo
   await runOnComplete(env, doc);
 }
 
-async function inactiveUserIds(db: D1Database, ids: (string | null)[]): Promise<Set<string>> {
+/** Of these colleagues, those who are no longer active (or no longer exist) or can no longer see the document's record. */
+async function colleaguesWithoutAccess(db: D1Database, doc: Pick<DocumentRow, "subject_type" | "subject_id">, ids: (string | null)[]): Promise<Set<string>> {
   const named = [...new Set(ids.filter((id): id is string => id !== null))];
   if (named.length === 0) return new Set();
   const { results } = await db
-    .prepare(`SELECT id FROM users WHERE active = 0 AND id IN (SELECT value FROM json_each(?))`)
+    .prepare("SELECT id, role, extra_roles FROM users WHERE active = 1 AND id IN (SELECT value FROM json_each(?))")
     .bind(JSON.stringify(named))
-    .all<{ id: string }>();
-  return new Set(results.map((r) => r.id));
+    .all<{ id: string; role: Role; extra_roles: string | null }>();
+  const seeing = new Set(await peopleWhoCanSee(db, results, SUBJECT_TABLES[doc.subject_type], doc.subject_id));
+  return new Set(named.filter((id) => !seeing.has(id)));
 }
 
 /** The task "Create a task" makes once everyone has signed; the draft's checkbox shows the same words. */
@@ -644,7 +647,8 @@ async function runOnComplete(env: Env, doc: DocumentRow): Promise<void> {
     if (onComplete.createTask) {
       const deal = await env.DB.prepare("SELECT owner_id FROM deals WHERE id = ?").bind(doc.subject_id).first<{ owner_id: string | null }>();
       const taskId = newId();
-      const ownerId = deal?.owner_id ?? doc.sender_id;
+      // With no deal owner the sender follows up, but only while they can still see the deal.
+      const ownerId = deal?.owner_id ?? ((await colleaguesWithoutAccess(env.DB, doc, [doc.sender_id])).size ? null : doc.sender_id);
       const subject = completionTaskSubject(doc.title);
       await env.DB.batch([
         env.DB.prepare("INSERT INTO activities (id, type, subject, body, due_at, owner_id, deal_id, created_at, updated_at) VALUES (?, 'task', ?, '', ?, ?, ?, ?, ?)").bind(

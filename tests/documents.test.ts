@@ -682,6 +682,32 @@ describe("the route and the signer", () => {
     expect((await form(s.env, `/s/${link}/code`, {})).location).toBe(`/s/${link}?m=too_many_codes`);
   });
 
+  it("sends the signed PDF only to colleagues who can still see the document's record", async () => {
+    const s = await sessionAs("sales");
+    htmlDependentBrowser(s);
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const colleague = await person(s, "sales", {}, "Cole Copy");
+    const t = await template(s, "One signer.");
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    doc = await saveDraft(s, s.cookie, doc, {
+      route: [
+        { role: "sign", step: 1, userId: null, email: "d@globex.example", name: "Dee Signer" },
+        { role: "copy", step: 1, userId: colleague.id, email: "", name: "" },
+      ],
+    });
+    expect((await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).status).toBe(200);
+    await runJobs(s.env, s.jobs);
+    await s.env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('own_records_only', '1', ?) ON CONFLICT (key) DO UPDATE SET value = '1'").bind(new Date().toISOString()).run();
+    try {
+      await signAs(s, linkIn(mailTo(s, "d@globex.example")[0]), "d@globex.example", "Dee Signer");
+      await runJobs(s.env, s.jobs);
+      expect(mailTo(s, "d@globex.example").some((m) => m.subject?.startsWith("Signed:"))).toBe(true);
+      expect(mailTo(s, colleague.email).some((m) => m.subject?.startsWith("Signed:"))).toBe(false);
+    } finally {
+      await s.env.DB.prepare("DELETE FROM settings WHERE key = 'own_records_only'").run();
+    }
+  });
+
   it("tells the sender of a return only while they can still see the document's record", async () => {
     const s = await sessionAs("sales", { name: "Sam Sender" });
     const { approver, docId } = await sentNda(s);

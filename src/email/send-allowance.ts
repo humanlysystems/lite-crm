@@ -19,9 +19,16 @@ export const takeSendStatement = (db: D1Database, sendId: string, userId: string
       `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?)
        INSERT INTO mail_sends (id, user_id, kind, at)
        SELECT CASE WHEN ? = 1 THEN ? ELSE ? || ':' || n END, ?, ?, ? FROM seq
-       WHERE (SELECT count(*) FROM mail_sends WHERE user_id = ? AND at > ?) + ? <= ?`,
+       WHERE (SELECT count(*) FROM mail_sends m WHERE m.user_id = ? AND (m.at > ? OR ${HOLD_STILL_WAITING})) + ? <= ?`,
     )
     .bind(count, count, sendId, sendId, userId, kind, nowIso(), userId, sendWindowStart(), count, EMAILS_PER_DAY);
+
+/**
+ * True for an approval hold (row `m`) whose invoice still waits for approval: it counts however old it is, so a
+ * long approval can't age its email's charge out of the window while other mail uses the room.
+ */
+const HOLD_STILL_WAITING = `(substr(m.id, 1, 9) = 'approval:' AND EXISTS (SELECT 1 FROM invoices i WHERE i.status = 'awaiting_approval'
+  AND m.id IN ('approval:' || i.id || ':' || i.version, 'approval:' || i.id)))`;
 
 /** Deletes the send(s) one takeSendStatement stored under `sendId`. */
 const giveBackStatement = (db: D1Database, sendId: string): D1PreparedStatement =>

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sendInvoiceApproval } from "../src/notify";
+import { takeSend } from "../src/email/send-allowance";
 import { app } from "../src/app";
 import { hmacSha256Hex, sha256Hex } from "../src/lib/crypto";
 import { SendCommittedError, deliverCommittedSend } from "../src/invoices/send";
@@ -209,6 +210,11 @@ describe("approval before delivery", () => {
 
     // The hold dates from the submit; the email it pays for goes out at the approval, so it counts from then.
     await env.DB.prepare("UPDATE mail_sends SET at = ? WHERE id LIKE ?").bind(new Date(Date.now() - 2 * 86_400_000).toISOString(), `approval:${inv.id}:%`).run();
+    // While the invoice waits, its hold still counts however old it is: 99 other sends fill the allowance.
+    const fill = Array.from({ length: 99 }, (_, i) => env.DB.prepare("INSERT INTO mail_sends (id, user_id, kind, at) VALUES (?, ?, 'record_email', ?)").bind(`fill:${i}`, user.id, new Date().toISOString()));
+    await env.DB.batch(fill);
+    await expect(takeSend(env.DB, user.id, "record_email")).rejects.toMatchObject({ code: "daily_limit" });
+    await env.DB.prepare("DELETE FROM mail_sends WHERE id LIKE 'fill:%'").run();
     const approved = await json<{ invoice: Full }>(approver.env, approver.cookie, "POST", `/api/invoices/${inv.id}/approve`, { note: "Checked" });
     const hold = await env.DB.prepare("SELECT at FROM mail_sends WHERE id LIKE ?").bind(`approval:${inv.id}:%`).first<{ at: string }>();
     expect(Date.now() - Date.parse(hold!.at)).toBeLessThan(60_000);
