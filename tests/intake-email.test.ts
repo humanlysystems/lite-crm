@@ -342,6 +342,10 @@ describe("Cloudflare's field in the raw message", () => {
     const genuine = fakeMessage(forwardedByUser(sam.email), { from: sam.email, authResults: [cloudflareAuthResults(sam.email), "relay.example; dmarc=fail header.from=acme.example"] });
     await receiveEmail(genuine.message, env);
     expect(jobs.at(-1)!.senderAuthenticated).toBe(true);
+    // A header block too long to read whole counts as no result, even with Cloudflare's pass on top.
+    const padded = fakeMessage(`X-Padding: ${"a".repeat(300 * 1024)}\r\n${forwardedByUser(sam.email)}`, { from: sam.email, authResults: [cloudflareAuthResults(sam.email)] });
+    await receiveEmail(padded.message, env);
+    expect(jobs.at(-1)!.senderAuthenticated).toBe(false);
     // The whole message, Cloudflare's field included, still reaches R2.
     expect(await (await env.FILES.get(jobs.at(-1)!.key))!.text()).toContain("Authentication-Results: mx.cloudflare.net");
   });

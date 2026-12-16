@@ -69,20 +69,23 @@ export const CLOUDFLARE_AUTHSERV_ID = "mx.cloudflare.net";
 /** The most header bytes read from the raw message to find Cloudflare's Authentication-Results field. */
 const MAX_HEADER_BLOCK_CHARS = 256 * 1024;
 
-/** Reads a raw message's header block (everything before the first blank line), up to MAX_HEADER_BLOCK_CHARS. */
-async function readHeaderBlock(raw: ReadableStream<Uint8Array>): Promise<string> {
+/**
+ * Reads a raw message's header block: everything before the first blank line, or the whole message when it has no
+ * body. Null when the block runs past MAX_HEADER_BLOCK_CHARS, since a cut-off field can't be trusted.
+ */
+async function readHeaderBlock(raw: ReadableStream<Uint8Array>): Promise<string | null> {
   const reader = raw.getReader();
   const decoder = new TextDecoder();
   let text = "";
   try {
-    while (text.length < MAX_HEADER_BLOCK_CHARS) {
+    for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) return text.length <= MAX_HEADER_BLOCK_CHARS ? text : null;
       text += decoder.decode(value, { stream: true });
       const end = text.search(/\r?\n\r?\n/);
-      if (end >= 0) return text.slice(0, end);
+      if (end >= 0) return end <= MAX_HEADER_BLOCK_CHARS ? text.slice(0, end) : null;
+      if (text.length > MAX_HEADER_BLOCK_CHARS) return null;
     }
-    return text;
   } finally {
     // Only this copy of the stream is cancelled; the copy stored in R2 reads on.
     await reader.cancel().catch(() => undefined);
@@ -150,12 +153,14 @@ export async function receiveEmail(message: ForwardableEmailMessage, env: Env): 
   const senderDomain = envelopeFrom.split("@").at(-1) ?? "";
   // Headers.get joins repeated fields, so Cloudflare's field is read from the raw message, from a copy of its stream.
   const [rawForHeaders, rawForStorage] = message.raw.tee();
-  const topmostAuthResults = firstHeaderField(await readHeaderBlock(rawForHeaders), "Authentication-Results");
+  const headerBlock = await readHeaderBlock(rawForHeaders);
+  const topmostAuthResults = headerBlock === null ? null : firstHeaderField(headerBlock, "Authentication-Results");
   const senderAuthenticated = dmarcPassedFor(topmostAuthResults, senderDomain);
   const teammate = senderAuthenticated && (await activeUserByEmail(env.DB, envelopeFrom)) !== null;
   if (!(await withinInboundLimits(env.INTAKE_LIMITER, envelopeFrom, teammate))) {
     // Thrown, not setReject(): setReject is a permanent 5xx and the sender would never retry. An uncaught error
     // gives a temporary 4xx, so mail delayed by a flood (ours to a stranger's limit, or the global one) still arrives.
+    await rawForStorage.cancel().catch(() => undefined);
     throw new InboundLimitReached();
   }
 
