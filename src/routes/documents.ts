@@ -92,9 +92,15 @@ async function assertSubjectVisible(c: Context<AppEnv>, type: SubjectType, id: s
   return factsSeenBy(c.env.DB, facts, await relatedScope(c));
 }
 
-async function visibleDocument(c: Context<AppEnv>): Promise<{ doc: DocumentRow; subjectName: string; facts: SubjectFacts }> {
+/**
+ * The document and its record's facts, or 404 when the record is hidden from the reader. With `allowNamedApprover`,
+ * an approver the open step names may open it all the same (to read, approve or return it): the rule chose them.
+ */
+async function visibleDocument(c: Context<AppEnv>, allowNamedApprover = false): Promise<{ doc: DocumentRow; subjectName: string; facts: SubjectFacts }> {
   const doc = await loadDocument(c.env.DB, c.req.param("id")!);
-  const facts = await assertSubjectVisible(c, doc.subject_type, doc.subject_id);
+  const userId = c.get("user").id;
+  const named = allowNamedApprover && (await actionableApproval(c.env.DB, doc, userId))?.user_id === userId;
+  const facts = named ? await factsSeenBy(c.env.DB, await subjectFacts(c.env.DB, doc.subject_type, doc.subject_id), await relatedScope(c)) : await assertSubjectVisible(c, doc.subject_type, doc.subject_id);
   return { doc, subjectName: facts.info.name, facts };
 }
 
@@ -432,7 +438,7 @@ export const documentRoutes = new Hono<AppEnv>()
   })
 
   .get("/:id", async (c) => {
-    const { doc, facts } = await visibleDocument(c);
+    const { doc, facts } = await visibleDocument(c, true);
     return c.json(await fullJson(c, doc, facts));
   })
 
@@ -508,7 +514,7 @@ export const documentRoutes = new Hono<AppEnv>()
   })
 
   .get("/:id/preview", async (c) => {
-    const { doc, facts } = await visibleDocument(c);
+    const { doc, facts } = await visibleDocument(c, true);
     const view = await documentView(c.env, doc);
     if (doc.status === "draft") {
       // Filled as Send would fill it, so only what nothing fills stays marked.
@@ -539,13 +545,13 @@ export const documentRoutes = new Hono<AppEnv>()
   // Approvers act on what's waiting for them whatever their role, like invoice approval.
   .post("/:id/approve", async (c) => {
     const { note } = await parseJson(c, z.object({ note: z.string().trim().max(1000).default("") }));
-    const { facts } = await visibleDocument(c);
+    const { facts } = await visibleDocument(c, true);
     const user = c.get("user");
     return c.json(await fullJson(c, await approveDocument(c.env, c.req.param("id"), user, note), facts));
   })
   .post("/:id/return", async (c) => {
     const { note } = await parseJson(c, z.object({ note: z.string().trim().min(1).max(1000) }));
-    const { facts } = await visibleDocument(c);
+    const { facts } = await visibleDocument(c, true);
     const user = c.get("user");
     return c.json(await fullJson(c, await returnDocument(c.env, c.req.param("id"), user, note), facts));
   })

@@ -114,9 +114,9 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  * must keep: the draft's route is theirs to edit, but dropping or moving an approval would undo the rule only
  * Admins and Managers may set. Checked at send, against the template's current route, one route row per
  * template approval (a row can't stand in for two):
- * - a named approver (user:<id>) or the record's owner must be in the route as an approver themself. A named
- *   person who can no longer approve, or a record with no owner, drops out, as routeFromTemplate leaves them
- *   out of the draft. When the one named is the sender, any other approver stands in (no self-approval).
+ * - a named approver (user:<id>) or the record's owner must be in the route as an approver themself. When the one
+ *   named is the sender, can no longer approve, or the record has no owner, any other approver stands in: the step
+ *   is never dropped, so unassigning the record or naming oneself can't take the approval away.
  * - any_approver is met by any approve row not already used for another step.
  * - an approval the template places before its first signer must sit before the route's first signer, so the
  *   signer never gets the document ahead of it.
@@ -144,8 +144,8 @@ async function requiredApprovals(db: D1Database, doc: DocumentRow, defaultRoute:
     }
     const id = named(r.who);
     const user = id ? able.get(id) : undefined;
-    if (!id || !user || user.active !== 1 || user.can_approve_documents !== 1) continue;
-    out.push({ userId: id === actorId ? null : id, beforeSigning });
+    const canStillApprove = user !== undefined && user.active === 1 && user.can_approve_documents === 1;
+    out.push({ userId: canStillApprove && id !== actorId ? id : null, beforeSigning });
   }
   return out;
 }

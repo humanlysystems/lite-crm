@@ -520,13 +520,23 @@ export interface InvoiceViewOptions {
   withSeal?: boolean;
 }
 
+/**
+ * The amount the approval rule judges. A credit note voids the whole invoice it credits when it is sent, so it is
+ * judged by the larger of its own total and that invoice's: editing it down to zero can't slip under the threshold.
+ */
+export async function approvalBasis(db: D1Database, invoice: Pick<InvoiceRow, "kind" | "credits_invoice_id" | "currency" | "total_minor">): Promise<{ currency: string; total_minor: number }> {
+  if (invoice.kind !== "credit_note" || !invoice.credits_invoice_id) return invoice;
+  const credited = await db.prepare("SELECT total_minor FROM invoices WHERE id = ?").bind(invoice.credits_invoice_id).first<{ total_minor: number }>();
+  return { currency: invoice.currency, total_minor: Math.max(invoice.total_minor, credited?.total_minor ?? 0) };
+}
+
 /** The HTML view of an invoice: from its frozen snapshot once sent, from live settings while a draft. */
 export async function invoiceView(env: Env, invoice: InvoiceRow, lineRows: LineRow[], options: InvoiceViewOptions = {}): Promise<InvoiceView> {
   const snapshot = invoice.snapshot ? (JSON.parse(invoice.snapshot) as InvoiceSnapshot) : await buildSnapshot(env, invoice);
   const [seal, sealPending, approvalNeeded, stripeOn, approverNames] = await Promise.all([
     options.withSeal ? sealDataUrlFor(env, invoice) : Promise.resolve(null),
     sealPendingFor(env, invoice),
-    invoice.number ? Promise.resolve(false) : getInvoiceApproval(env.DB).then((rule) => needsApproval(rule, invoice)),
+    invoice.number ? Promise.resolve(false) : Promise.all([getInvoiceApproval(env.DB), approvalBasis(env.DB, invoice)]).then(([rule, basis]) => needsApproval(rule, basis)),
     // Settings' Stripe on/off switch, as the public page's Pay button follows it (stripe.ts canPayOnline).
     stripeConfigured(env) ? getStripeSwitch(env.DB) : Promise.resolve(false),
     invoice.number ? Promise.resolve(null) : finalApproverNames(env.DB),

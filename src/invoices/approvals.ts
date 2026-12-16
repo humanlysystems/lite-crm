@@ -5,7 +5,7 @@ import { nowIso } from "../lib/time";
 import { currentStep } from "../routing/engine";
 import type { Role } from "../types";
 import { getInvoiceApproval, needsApproval } from "./billing-settings";
-import { type InvoiceRow, loadInvoice } from "./repo";
+import { type InvoiceRow, approvalBasis, loadInvoice } from "./repo";
 import { SendCommittedError, afterSend, assertReadyToSend, deliverCommittedSend, sealCheck, sendInvoice } from "./send";
 
 // Approval before delivery (design §7), on the routing table shared with documents (design §8).
@@ -100,6 +100,15 @@ export function actionableRowIn(invoice: Pick<InvoiceRow, "submitted_by" | "vers
   return alreadyApproved ? null : (waiting.find((r) => r.user_id === null) ?? null);
 }
 
+/**
+ * True when the invoice's current step waits for this person by name. Such an approver may open the invoice even
+ * when "own records only" hides its deal from them: the rule chose them, so they need to see what they approve.
+ */
+export async function namedApproverOf(db: D1Database, invoice: InvoiceRow, userId: string): Promise<boolean> {
+  if (invoice.status !== "awaiting_approval") return false;
+  return (await actionableRow(db, invoice, await loadRoute(db, invoice.id), userId))?.user_id === userId;
+}
+
 export async function canActOn(db: D1Database, invoice: InvoiceRow, userId: string): Promise<boolean> {
   if (invoice.status !== "awaiting_approval") return false;
   return (await actionableRow(db, invoice, await loadRoute(db, invoice.id), userId)) !== null;
@@ -122,8 +131,8 @@ export async function loadRoutes(db: D1Database, invoiceIds: readonly string[]):
 }
 
 /** Whether Send should go to approval instead of straight out. */
-export async function approvalRequired(db: D1Database, invoice: Pick<InvoiceRow, "currency" | "total_minor">): Promise<boolean> {
-  return needsApproval(await getInvoiceApproval(db), invoice);
+export async function approvalRequired(db: D1Database, invoice: Pick<InvoiceRow, "kind" | "credits_invoice_id" | "currency" | "total_minor">): Promise<boolean> {
+  return needsApproval(await getInvoiceApproval(db), await approvalBasis(db, invoice));
 }
 
 /**

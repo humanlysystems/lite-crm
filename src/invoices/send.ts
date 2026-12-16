@@ -140,6 +140,19 @@ export interface SendOptions {
  *   2. move that counter on, only if step 1 changed a row.
  * A batch is one transaction, so either both happen or neither: a lost race or a stale edit leaves no gap.
  */
+/**
+ * SQL over the invoice being sent: true unless it is a credit note whose invoice is no longer sent or paid. Checked
+ * in the numbering UPDATE, so of two credit notes for one invoice sent at once, only the first goes out: the second
+ * sees the invoice already voided by the first, in the same transaction order.
+ */
+const CREDITED_INVOICE_STILL_OPEN = `kind != 'credit_note' OR credits_invoice_id IS NULL
+  OR EXISTS (SELECT 1 FROM invoices credited WHERE credited.id = invoices.credits_invoice_id AND credited.status IN ('sent', 'paid'))`;
+
+async function assertStillCreditable(db: D1Database, creditedId: string): Promise<void> {
+  const credited = await db.prepare("SELECT status FROM invoices WHERE id = ?").bind(creditedId).first<{ status: string }>();
+  if (credited?.status !== "sent" && credited?.status !== "paid") throw new AppError(409, "already_credited", "The invoice this credits is already void. Delete this credit note.");
+}
+
 export async function sendInvoice(env: Env, invoiceId: string, version: number, actorId: string, options: SendOptions = {}): Promise<{ invoice: InvoiceRow; viewToken: string }> {
   const from = options.from ?? "draft";
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -153,6 +166,7 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
     const billTo = JSON.parse(invoice.bill_to) as { name: string; email: string };
     if (!billTo.name.trim()) throw new AppError(400, "no_bill_to", "Add who the invoice is for before sending.");
     if (invoice.kind === "invoice" && !billTo.email.trim()) throw new AppError(400, "no_email", "Add the email the invoice goes to before sending.");
+    if (invoice.kind === "credit_note" && invoice.credits_invoice_id) await assertStillCreditable(env.DB, invoice.credits_invoice_id);
 
     const sealed = await sealCheck(env, invoice, options.sealUserId ?? actorId);
     const [built, profile, printApprover, lines, timeZone] = await Promise.all([
@@ -208,7 +222,8 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
                   sent_event_payload = CASE WHEN kind = 'invoice' THEN ? ELSE NULL END,
                   version = version + 1, updated_at = ?, updated_by = ?
             WHERE id = ? AND status = ? AND version = ?
-              AND (SELECT ${counterColumn} FROM business_profiles WHERE id = ? AND archived_at IS NULL) = ?`,
+              AND (SELECT ${counterColumn} FROM business_profiles WHERE id = ? AND archived_at IS NULL) = ?
+              AND (${CREDITED_INVOICE_STILL_OPEN})`,
         )
         .bind(number, profile.id, snapshotJson, today, now, viewTokenHash, now, viewTokenHash, sentEvent, now, actorId, invoiceId, from, version, profile.id, counter),
       env.DB.prepare(`UPDATE business_profiles SET ${counterColumn} = ? WHERE id = ? AND ${counterColumn} = ? AND changes() = 1`).bind(counter + 1, profile.id, counter),
