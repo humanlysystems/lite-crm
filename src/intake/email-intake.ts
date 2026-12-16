@@ -62,49 +62,78 @@ async function withinInboundLimits(limiter: RateLimit, envelopeFrom: string, tea
   return true;
 }
 
-/** Removes RFC 8601 comments "( … )", innermost first, so text inside a comment can never look like a result. */
-function stripHeaderComments(value: string): string {
-  let previous: string;
-  let current = value;
-  do {
-    previous = current;
-    current = current.replace(/\([^()]*\)/g, " ");
-  } while (current !== previous);
-  return current;
-}
 
 /** The authserv-id Cloudflare Email Routing writes at the start of the Authentication-Results header it adds. */
 export const CLOUDFLARE_AUTHSERV_ID = "mx.cloudflare.net";
 
-/** The dmarc= results in one header's text. */
-const dmarcResults = (text: string): string[] =>
-  text
-    .split(/[;,]/)
-    .map((part) => part.trim())
-    .filter((part) => part.startsWith("dmarc="));
+/** The most header bytes read from the raw message to find Cloudflare's Authentication-Results field. */
+const MAX_HEADER_BLOCK_CHARS = 256 * 1024;
+
+/** Reads a raw message's header block (everything before the first blank line), up to MAX_HEADER_BLOCK_CHARS. */
+async function readHeaderBlock(raw: ReadableStream<Uint8Array>): Promise<string> {
+  const reader = raw.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    while (text.length < MAX_HEADER_BLOCK_CHARS) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+      const end = text.search(/\r?\n\r?\n/);
+      if (end >= 0) return text.slice(0, end);
+    }
+    return text;
+  } finally {
+    // Only this copy of the stream is cancelled; the copy stored in R2 reads on.
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
+/** The value of the topmost header field called `name` in a raw header block, unfolded; null when there is none. */
+export function firstHeaderField(headerBlock: string, name: string): string | null {
+  const prefix = `${name.toLowerCase()}:`;
+  const line = headerBlock.replace(/\r?\n(?=[ \t])/g, "").split(/\r?\n/).find((field) => field.toLowerCase().startsWith(prefix));
+  return line === undefined ? null : line.slice(prefix.length).trim();
+}
 
 /**
- * True only when Cloudflare's own Authentication-Results header reports DMARC pass for exactly `domain`.
- *
- * Several headers arrive joined with ", ", newest first, and Cloudflare adds its header on top of whatever the sender
- * wrote. A sender can write a header that copies Cloudflare's authserv-id, so three things must all hold: the first
- * header names Cloudflare's authserv-id and carries a dmarc= result, no other header names that authserv-id (a copy
- * means one of them is forged, and we can't tell which), and every dmarc= result anywhere is a pass for `domain`.
- * Cloudflare's header separates its results with ";" and holds no ",", so its results end at the first ",": a sender
- * header that starts with a result instead of an authserv-id can't pass as part of Cloudflare's.
+ * One header value with its RFC 8601 comments removed and its quoted strings emptied, so a ";", "(" or "=" inside
+ * either can't be read as structure. Null when a quote or comment is left open.
  */
-export function dmarcPassedFor(authenticationResults: string | null, domain: string): boolean {
-  if (!authenticationResults || !domain) return false;
+function withoutCommentsAndQuotes(value: string): string | null {
+  let out = "";
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i]!;
+    if (char === "\\" && (quoted || depth > 0)) i++;
+    else if (quoted) quoted = char !== '"';
+    else if (depth > 0) depth += char === "(" ? 1 : char === ")" ? -1 : 0;
+    else if (char === '"') { quoted = true; out += '""'; }
+    else if (char === "(") { depth = 1; out += " "; }
+    else if (char === ")") return null;
+    else out += char;
+  }
+  return quoted || depth > 0 ? null : out;
+}
+
+/**
+ * True only when Cloudflare's Authentication-Results field reports DMARC pass for exactly `domain`.
+ *
+ * Email Routing prepends its field before it runs the Worker, so `topmostField` must be the first Authentication-Results
+ * field of the raw message. A sender can write fields of their own below it, with any authserv-id, so later fields are
+ * never read: when the first one isn't Cloudflare's or doesn't parse, Cloudflare's result counts as unavailable.
+ */
+export function dmarcPassedFor(topmostField: string | null, domain: string): boolean {
+  if (!topmostField || !domain) return false;
+  const text = withoutCommentsAndQuotes(topmostField.toLowerCase());
+  if (text === null) return false;
+  const [authservId = "", ...results] = text.split(";").map((part) => part.trim());
+  if (authservId.split(/\s+/)[0] !== CLOUDFLARE_AUTHSERV_ID) return false;
   const expectedDomain = domain.toLowerCase();
-  const text = stripHeaderComments(authenticationResults.toLowerCase());
-  // A header starts with its authserv-id and a ";", so a ", " followed by "<id>;" starts the next one.
-  const headers = text.split(/,\s*(?=[^\s;,=]+\s*;)/).map((header) => header.trim());
-  const namesCloudflare = (header: string) => header.split(";")[0]!.trim() === CLOUDFLARE_AUTHSERV_ID;
-  const first = headers[0]!;
-  if (!namesCloudflare(first) || headers.filter(namesCloudflare).length !== 1) return false;
-  const passes = (result: string) => result.match(/^dmarc=([a-z]+)/)?.[1] === "pass" && result.match(/\bheader\.from=([^\s;,]+)/)?.[1] === expectedDomain;
-  const fromCloudflare = dmarcResults(first.split(",")[0]!);
-  return fromCloudflare.length > 0 && fromCloudflare.every(passes) && dmarcResults(text).every(passes);
+  const passes = (result: string) => result.match(/^dmarc\s*=\s*([a-z]+)/)?.[1] === "pass" && result.match(/\bheader\.from\s*=\s*([^\s;]+)/)?.[1] === expectedDomain;
+  const dmarc = results.filter((result) => /^dmarc\s*=/.test(result));
+  return dmarc.length > 0 && dmarc.every(passes);
 }
 
 /**
@@ -119,7 +148,10 @@ export async function receiveEmail(message: ForwardableEmailMessage, env: Env): 
   const envelopeFrom = message.from.trim().toLowerCase();
   // Recorded now because only the email() event sees Cloudflare's verdict; processEmail decides with it.
   const senderDomain = envelopeFrom.split("@").at(-1) ?? "";
-  const senderAuthenticated = dmarcPassedFor(message.headers.get("Authentication-Results"), senderDomain);
+  // Headers.get joins repeated fields, so Cloudflare's field is read from the raw message, from a copy of its stream.
+  const [rawForHeaders, rawForStorage] = message.raw.tee();
+  const topmostAuthResults = firstHeaderField(await readHeaderBlock(rawForHeaders), "Authentication-Results");
+  const senderAuthenticated = dmarcPassedFor(topmostAuthResults, senderDomain);
   const teammate = senderAuthenticated && (await activeUserByEmail(env.DB, envelopeFrom)) !== null;
   if (!(await withinInboundLimits(env.INTAKE_LIMITER, envelopeFrom, teammate))) {
     // Thrown, not setReject(): setReject is a permanent 5xx and the sender would never retry. An uncaught error
@@ -128,7 +160,7 @@ export async function receiveEmail(message: ForwardableEmailMessage, env: Env): 
   }
 
   // The raw stream can be read once; buffer it (≤ 10 MB) so R2 gets a body of known length.
-  const raw = await new Response(message.raw).arrayBuffer();
+  const raw = await new Response(rawForStorage).arrayBuffer();
   const now = new Date();
   const key = `mail/${now.toISOString().slice(0, 7)}/${newId(now)}.eml`;
   await env.FILES.put(key, raw, { httpMetadata: { contentType: "message/rfc822" } });
