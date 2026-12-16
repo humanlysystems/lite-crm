@@ -155,6 +155,26 @@ describe("seal", () => {
 });
 
 describe("approval before delivery", () => {
+  it("asks only approvers who can see the invoice's deal when Sales see only their own records", async () => {
+    const { env, cookie, user, jobs } = await sessionAs("sales");
+    const otherRep = await sessionAs("sales");
+    const accounts = await sessionAs("accounts");
+    await grant(env, otherRep.user.id, "can_approve_invoices");
+    await grant(env, accounts.user.id, "can_approve_invoices");
+    await setting(env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [] }));
+    await setting(env, "own_records_only", "1");
+    try {
+      const { dealId } = await wonDeal(env, user.id);
+      const inv = await newInvoice(env, cookie, dealId);
+      expect((await send(env, cookie, inv)).status).toBe(200);
+      const notice = jobs.find((j) => j.type === "notify.invoice_approval") as { userIds: string[] };
+      expect(notice.userIds).toContain(accounts.user.id);
+      expect(notice.userIds).not.toContain(otherRep.user.id);
+    } finally {
+      await env.DB.prepare("DELETE FROM settings WHERE key IN ('own_records_only', 'invoice_approval')").run();
+    }
+  });
+
   it("holds an invoice for any approver, refuses self-approval, and numbers it only on approval", async () => {
     const { env, cookie, user, jobs } = await sessionAs("sales", { name: "Sam Sales" });
     const approver = await sessionAs("accounts", { name: "Nadia Saleh" });
@@ -388,6 +408,15 @@ describe("approval before delivery", () => {
     expect(history.find((h) => h.action === "invoice.emailed")?.detail).toMatchObject({ to: "Hank Scorpio", copyTo: "Sam Sales" });
     // Audit details outside the History's fields never reach the browser.
     expect(JSON.stringify(history)).not.toContain("total");
+  });
+
+  it("keeps a person named twice in one step once, so they can't clear it alone", async () => {
+    const approver = await sessionAs("manager");
+    await grant(approver.env, approver.user.id, "can_approve_invoices");
+    const admin = await sessionAs("admin");
+    const saved = await json<{ steps: string[][] }>(admin.env, admin.cookie, "PUT", "/api/billing/approval", { mode: "off", thresholds: {}, steps: [[approver.user.id, approver.user.id]] });
+    expect(saved.body.steps).toEqual([[approver.user.id]]);
+    await json(admin.env, admin.cookie, "PUT", "/api/billing/approval", { mode: "off", thresholds: {}, steps: [] });
   });
 
   it("runs named steps in order and returns to draft with a comment", async () => {

@@ -73,6 +73,9 @@ async function connectGmail(env: Env, cookie: string) {
 
 const timeline = async (env: Env, cookie: string, path: string) => (await json<{ timeline: Entry[] }>(env, cookie, "GET", path)).body.timeline.filter((e) => e.synced);
 
+/** The next-page link Microsoft returns: the same listing, further along. */
+const nextPage = (url: string, skip: number) => (/\$skip=\d+/.test(url) ? url.replace(/\$skip=\d+/, `$skip=${skip}`) : `${url}&$skip=${skip}`);
+
 describe("email sync helpers", () => {
   it("reads address lists, quoted names included", () => {
     expect(parseAddressList('"Hunt, Nora" <Nora@Riverbendauto.example>, owen@riverbendauto.example')).toEqual([
@@ -528,7 +531,7 @@ describe("reading a busy second", () => {
       const skip = Number(url.match(/\$skip=(\d+)/)?.[1] ?? 0);
       const top = Number(url.match(/\$top=(\d+)/)?.[1] ?? MESSAGES_PER_RUN);
       const page = inSecond.slice(skip, skip + top);
-      return Response.json({ value: page, ...(skip + page.length < inSecond.length ? { "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/messages?next" } : {}) });
+      return Response.json({ value: page, ...(skip + page.length < inSecond.length ? { "@odata.nextLink": nextPage(url, skip + page.length) } : {}) });
     });
     const reader = mailReader("microsoft", "a");
     const seen: string[] = [];
@@ -580,7 +583,7 @@ describe("reading a busy second", () => {
       const skip = Number(url.match(/\$skip=(\d+)/)?.[1] ?? 0);
       const top = Number(url.match(/\$top=(\d+)/)?.[1] ?? MESSAGES_PER_RUN);
       const page = inSecond.slice(skip, skip + top);
-      return Response.json({ value: page, ...(skip + page.length < inSecond.length ? { "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/messages?next" } : {}) });
+      return Response.json({ value: page, ...(skip + page.length < inSecond.length ? { "@odata.nextLink": nextPage(url, skip + page.length) } : {}) });
     });
     const reader = mailReader("microsoft", "a");
     const seen = new Set<string>();
@@ -596,33 +599,48 @@ describe("reading a busy second", () => {
     expect(all.filter((id) => !seen.has(id))).toEqual([]);
   });
 
-  it("misses no Outlook email of a busy second when read ones are deleted while its pages are listed", async () => {
+  /**
+   * A busy Outlook second of `total` emails, those in `read` already read. `deletions` lists, per full-page request
+   * at $skip=0 in order, how many of the oldest already-read emails are deleted right after that page is listed.
+   */
+  async function outlookSecondAfterDeletions(total: number, read: string[], deletions: number[]): Promise<Set<string>> {
     const graphMessage = (n: number) => ({ id: `M${n}`, internetMessageId: `<m${n}@x.example>`, receivedDateTime: since, toRecipients: [] });
-    let inSecond = Array.from({ length: 2001 }, (_, i) => graphMessage(i));
-    let deleted = false;
+    let inSecond = Array.from({ length: total }, (_, i) => graphMessage(i));
+    let firstPages = 0;
+    const readIds = new Set(read);
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
       const url = decodeURIComponent(input instanceof Request ? input.url : String(input));
       const skip = Number(url.match(/\$skip=(\d+)/)?.[1] ?? 0);
       const top = Number(url.match(/\$top=(\d+)/)?.[1] ?? MESSAGES_PER_RUN);
       const page = inSecond.slice(skip, skip + top);
-      // The first 1000, all read already, are deleted right after the first page is listed.
-      if (!deleted && skip === 0 && top === 1000) {
-        deleted = true;
-        inSecond = inSecond.slice(1000);
+      const more = skip + page.length < inSecond.length;
+      if (skip === 0 && top === 1000) {
+        const gone = new Set(inSecond.filter((m) => readIds.has(m.id)).slice(0, deletions[firstPages++] ?? 0).map((m) => m.id));
+        inSecond = inSecond.filter((m) => !gone.has(m.id));
       }
-      return Response.json({ value: page });
+      return Response.json({ value: page, ...(more ? { "@odata.nextLink": nextPage(url, skip + page.length) } : {}) });
     });
     const reader = mailReader("microsoft", "a");
-    const alreadyRead = Array.from({ length: 1900 }, (_, i) => `M${i}`);
     const seen = new Set<string>();
-    let read = await reader.list(since, now, alreadyRead);
-    read.messages.forEach((m) => seen.add(m.providerId));
-    for (let runs = 0; read.seen.length > 0 && runs < 10; runs++) {
-      read = await reader.list(read.readUntil, now, read.seen);
-      read.messages.forEach((m) => seen.add(m.providerId));
+    let listing = await reader.list(since, now, read);
+    listing.messages.forEach((m) => seen.add(m.providerId));
+    for (let runs = 0; listing.seen.length > 0 && runs < 10; runs++) {
+      listing = await reader.list(listing.readUntil, now, listing.seen);
+      listing.messages.forEach((m) => seen.add(m.providerId));
     }
-    const unread = Array.from({ length: 101 }, (_, i) => `M${1900 + i}`);
-    expect(unread.filter((id) => !seen.has(id))).toEqual([]);
+    return seen;
+  }
+
+  it("misses no Outlook email of a busy second when read ones are deleted while its pages are listed", async () => {
+    const seen = await outlookSecondAfterDeletions(2001, Array.from({ length: 1900 }, (_, i) => `M${i}`), [1000]);
+    expect(Array.from({ length: 101 }, (_, i) => `M${1900 + i}`).filter((id) => !seen.has(id))).toEqual([]);
+  });
+
+  it("misses no Outlook email when deletions shift both listings of a busy second", async () => {
+    // The one unread email sits on the page boundary: one deletion during the first listing shifts it out of view.
+    const read = Array.from({ length: 2001 }, (_, i) => `M${i}`).filter((id) => id !== "M1000");
+    const seen = await outlookSecondAfterDeletions(2001, read, [1, 1000]);
+    expect(seen.has("M1000")).toBe(true);
   });
 
   it("reads a Gmail second with more emails than one run reads across runs, missing none", async () => {

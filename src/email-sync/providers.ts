@@ -345,24 +345,28 @@ function outlookReader(accessToken: string): MailReader {
         // Inside a second with more emails than one run reads: the whole second is listed, page by page.
         const end = new Date(nextSecond(start)).toISOString();
         const filter = encodeURIComponent(`receivedDateTime ge ${since} and receivedDateTime lt ${end} and isDraft eq false`);
+        // Pages follow Microsoft's next link, as its docs require, and only while it stays on the Graph API: the
+        // access token goes with every request.
         const listSecond = async (fields: string) => {
           const listed: GraphMessage[] = [];
-          for (let page = 0; ; page++) {
+          let url: string | undefined = `${GRAPH}/me/messages?$filter=${filter}&$orderby=receivedDateTime asc&$top=${GRAPH_PAGE}&$select=${fields}`;
+          for (let page = 0; url; page++) {
             if (page === GRAPH_BUSY_SECOND_PAGES) throw new Error("Too many emails in one second to list");
-            const { value } = await get<GraphPage>(`${GRAPH}/me/messages?$filter=${filter}&$orderby=receivedDateTime asc&$top=${GRAPH_PAGE}&$skip=${page * GRAPH_PAGE}&$select=${fields}`);
-            listed.push(...value);
-            if (value.length < GRAPH_PAGE) return { listed, pages: page + 1 };
+            const body: GraphPage = await get<GraphPage>(url);
+            listed.push(...body.value);
+            const nextLink = body["@odata.nextLink"];
+            if (nextLink && !nextLink.startsWith(`${GRAPH}/`)) throw new Error("Unexpected next page link from Microsoft");
+            url = nextLink;
           }
+          return listed;
         };
-        const { listed: inSecond, pages } = await listSecond(select);
-        // Pages are found by position, so an email deleted while they are listed shifts the later pages and can
-        // hide an unread one. Before the second is left, it is listed again: an id that only the second listing
-        // has means the first missed something, and the second is read on in the next run.
-        let complete = true;
-        if (pages > 1) {
-          const known = new Set([...seen, ...inSecond.map((m) => m.id)]);
-          complete = (await listSecond("id")).listed.every((m) => known.has(m.id));
-        }
+        const inSecond = await listSecond(select);
+        // Microsoft pages by position, so an email deleted while the pages are listed can shift one out of view.
+        // The second is left only once a second listing finds exactly the same emails; otherwise the next run reads
+        // it again (the ids already read keep anything from being logged twice).
+        const firstIds = new Set(inSecond.map((m) => m.id));
+        const again = await listSecond("id");
+        const complete = again.length === firstIds.size && again.every((m) => firstIds.has(m.id));
         const next = nextInBusySecond(inSecond, (m) => m.id, seen, start, since, complete);
         return { messages: next.batch.map(toListed), readUntil: next.readUntil, seen: next.seen };
       }

@@ -163,3 +163,18 @@ export async function relatedScopeOfUser(db: D1Database, user: { id: string; rol
   if (!isLimitedSalesperson({ roles: effectiveRoles(user.role, user.extra_roles) }) || (await getSetting(db, OWN_RECORDS_KEY)) !== "1") return null;
   return (await getRelatedRecords(db)) === "visible" ? null : user.id;
 }
+
+/**
+ * Of these people, the ones who may see the record with this id. Own-records mode limits only salespeople, so
+ * everyone else passes; with the mode off, everyone does. Used where the app reaches out to people (an "any
+ * approver" request), so a request never names a record the person can't open.
+ */
+export async function peopleWhoCanSee(db: D1Database, people: readonly { id: string; role: Role; extra_roles: string | null }[], table: RecordTable, id: string | null): Promise<string[]> {
+  if ((await getSetting(db, OWN_RECORDS_KEY)) !== "1") return people.map((p) => p.id);
+  // No record, or one since gone, has no owner a limited rep could match (canSeeRecord answers true for a missing row).
+  const exists = id !== null && (await db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`).bind(id).first()) !== null;
+  const visible = await Promise.all(
+    people.map(async (p) => !isLimitedSalesperson({ roles: effectiveRoles(p.role, p.extra_roles) }) || (exists && (await canSeeRecord(db, p.id, table, id!)))),
+  );
+  return people.filter((_, i) => visible[i]).map((p) => p.id);
+}

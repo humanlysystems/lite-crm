@@ -4,6 +4,7 @@ import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
 import { currentStep } from "../routing/engine";
 import type { Role } from "../types";
+import { peopleWhoCanSee } from "../crm/visibility";
 import { getInvoiceApproval, needsApproval } from "./billing-settings";
 import { type InvoiceRow, approvalBasis, loadInvoice } from "./repo";
 import { giveBackApprovalSendStatement } from "../email/send-allowance";
@@ -63,12 +64,16 @@ async function canApprove(db: D1Database, userId: string): Promise<boolean> {
   return row?.can_approve_invoices === 1;
 }
 
-/** Who gets the "please approve" email for a step: the named people, or every approver for an "any" row. */
-async function stepRecipients(db: D1Database, route: RouteRow[], step: number, exclude: string | null): Promise<string[]> {
+/**
+ * Who gets the "please approve" email for a step: the named people, or for an "any" row every approver who can see
+ * the invoice's deal (the request names the customer and the amount).
+ */
+async function stepRecipients(db: D1Database, invoice: InvoiceRow, route: RouteRow[], step: number, exclude: string | null): Promise<string[]> {
   const rows = route.filter((r) => r.step === step && r.status === "waiting");
   if (rows.some((r) => r.user_id === null)) {
-    const { results } = await db.prepare("SELECT id FROM users WHERE can_approve_invoices = 1 AND active = 1").all<{ id: string }>();
-    return results.map((r) => r.id).filter((id) => id !== exclude);
+    const { results } = await db.prepare("SELECT id, role, extra_roles FROM users WHERE can_approve_invoices = 1 AND active = 1").all<{ id: string; role: Role; extra_roles: string | null }>();
+    const candidates = results.filter((r) => r.id !== exclude);
+    return peopleWhoCanSee(db, candidates, "deals", invoice.deal_id);
   }
   // Only named people who may still approve: someone whose approval right was taken away since gets no request.
   const named = rows.map((r) => r.user_id!).filter((id) => id !== exclude);
@@ -222,7 +227,8 @@ export async function submitForApproval(env: Env, invoiceId: string, version: nu
   // may still name them) becomes "any approver", so the invoice can't wait on someone who will never act. Checked in
   // the INSERT, at the moment the batch commits.
   steps.forEach((people, i) => {
-    const users = people.length ? people : [null];
+    // A rule saved before steps were de-duplicated may name someone twice in a step; they approve once.
+    const users = people.length ? [...new Set(people)] : [null];
     for (const userId of users) {
       statements.push(
         env.DB
@@ -243,7 +249,7 @@ export async function submitForApproval(env: Env, invoiceId: string, version: nu
   if (results[1]!.meta.changes !== 1) throw new AppError(409, "stale", "This invoice changed since you opened it. Reload and try again.");
   try {
     const route = await loadRoute(env.DB, invoiceId);
-    await notify(env, { type: "notify.invoice_approval", invoiceId, event: "requested", userIds: await stepRecipients(env.DB, route, 1, actorId) });
+    await notify(env, { type: "notify.invoice_approval", invoiceId, event: "requested", userIds: await stepRecipients(env.DB, invoice, route, 1, actorId) });
     return await loadInvoice(env.DB, invoiceId);
   } catch (error) {
     throw new AfterCommitError(error);
@@ -299,7 +305,7 @@ export async function approveInvoice(env: Env, invoiceId: string, actor: { id: s
   const after = await loadRoute(env.DB, invoiceId);
   const next = currentStep(after);
   if (next !== null) {
-    if (next > row.step) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "requested", userIds: await stepRecipients(env.DB, after, next, invoice.submitted_by) });
+    if (next > row.step) await notify(env, { type: "notify.invoice_approval", invoiceId, event: "requested", userIds: await stepRecipients(env.DB, invoice, after, next, invoice.submitted_by) });
     return loadInvoice(env.DB, invoiceId);
   }
   // The version this approver acted on. Approving changes no invoice version, so a different one at send time

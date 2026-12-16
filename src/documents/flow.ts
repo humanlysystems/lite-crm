@@ -1,7 +1,7 @@
 import { auditStatement } from "../audit";
 import type { Role } from "../types";
 import { emitSafely } from "../events";
-import { relatedScopeOfUser } from "../crm/visibility";
+import { type RecordTable, peopleWhoCanSee, relatedScopeOfUser } from "../crm/visibility";
 import { DEFAULT_PROFILE_ID_SQL } from "../invoices/billing-settings";
 import { dataUrl } from "../invoices/images";
 import { sha256Hex } from "../lib/crypto";
@@ -337,13 +337,21 @@ export async function prepareSentDocument(env: Env, documentId: string): Promise
   await openCurrentStep(env, doc);
 }
 
-/** Who gets the "please approve" email for an approve row: the named person, or every document approver. */
-async function approverEmails(db: D1Database, row: DocRouteRow, senderId: string | null): Promise<string[]> {
+const SUBJECT_TABLES: Record<DocumentRow["subject_type"], RecordTable> = { lead: "leads", contact: "contacts", deal: "deals" };
+
+/**
+ * Who gets the "please approve" email for an approve row: the named person (the rule chose them, so they may open
+ * it), or every document approver who can see the document's record.
+ */
+async function approverEmails(db: D1Database, doc: DocumentRow, row: DocRouteRow, senderId: string | null): Promise<string[]> {
+  type Approver = { id: string; email: string; notify_email: number; role: Role; extra_roles: string | null };
+  const columns = "id, email, notify_email, role, extra_roles";
   const query = row.user_id
-    ? db.prepare("SELECT id, email, notify_email FROM users WHERE id = ? AND active = 1").bind(row.user_id)
-    : db.prepare("SELECT id, email, notify_email FROM users WHERE can_approve_documents = 1 AND active = 1");
-  const { results } = await query.all<{ id: string; email: string; notify_email: number }>();
-  return results.filter((u) => u.id !== senderId && u.notify_email === 1).map((u) => u.email);
+    ? db.prepare(`SELECT ${columns} FROM users WHERE id = ? AND active = 1 AND can_approve_documents = 1`).bind(row.user_id)
+    : db.prepare(`SELECT ${columns} FROM users WHERE can_approve_documents = 1 AND active = 1`);
+  const results = (await query.all<Approver>()).results.filter((u) => u.id !== senderId && u.notify_email === 1);
+  const allowed = new Set(row.user_id ? results.map((u) => u.id) : await peopleWhoCanSee(db, results, SUBJECT_TABLES[doc.subject_type], doc.subject_id));
+  return results.filter((u) => allowed.has(u.id)).map((u) => u.email);
 }
 
 /**
@@ -367,7 +375,7 @@ export async function openCurrentStep(env: Env, doc: DocumentRow): Promise<void>
 async function tell(env: Env, doc: DocumentRow, row: DocRouteRow, reminder: boolean): Promise<void> {
   try {
     if (row.role === "sign") await emailSignRequest(env, { email: row.email, name: row.name, recipientId: row.id }, doc.title, reminder);
-    else if (row.role === "approve") for (const to of await approverEmails(env.DB, row, doc.sender_id)) await emailApprovalRequest(env, to, doc.title, doc.id, reminder);
+    else if (row.role === "approve") for (const to of await approverEmails(env.DB, doc, row, doc.sender_id)) await emailApprovalRequest(env, to, doc.title, doc.id, reminder);
   } catch (error) {
     console.error(JSON.stringify({ level: "error", job: "document.tell", message: error instanceof Error ? error.message : String(error) }));
   }
