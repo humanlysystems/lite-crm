@@ -438,6 +438,23 @@ describe("approval before delivery", () => {
     expect((await json<{ invoice: Full }>(ben.env, ben.cookie, "POST", `/api/invoices/${inv.id}/approve`, {})).body.invoice.status).toBe("sent");
   });
 
+  it("opens a step to any approver when the person it names lost the right to approve, or is the one sending", async () => {
+    const { env, cookie, user } = await sessionAs("sales");
+    const ana = await sessionAs("accounts", { name: "Ana Approver" });
+    const ben = await sessionAs("manager", { name: "Ben Approver" });
+    await grant(env, ana.user.id, "can_approve_invoices");
+    await grant(env, ben.user.id, "can_approve_invoices");
+    await grant(env, user.id, "can_approve_invoices");
+    await setting(env, "invoice_approval", JSON.stringify({ mode: "all", thresholds: {}, steps: [[ana.user.id], [user.id]] }));
+    await env.DB.prepare("UPDATE users SET can_approve_invoices = 0 WHERE id = ?").bind(ana.user.id).run();
+    const inv = await newInvoice(env, cookie, (await wonDeal(env, user.id)).dealId);
+    await send(env, cookie, inv);
+    const { results } = await env.DB.prepare("SELECT user_id FROM route_recipients WHERE subject_id = ? AND status = 'waiting' ORDER BY step").bind(inv.id).all<{ user_id: string | null }>();
+    expect(results.map((r) => r.user_id)).toEqual([null, null]);
+    expect((await json(ben.env, ben.cookie, "POST", `/api/invoices/${inv.id}/approve`, {})).status).toBe(200);
+    expect((await json<{ invoice: Full }>(ana.env, ana.cookie, "POST", `/api/invoices/${inv.id}/approve`, {})).status).toBe(403);
+  });
+
   it("someone named on a later step can't take the earlier \"any approver\" step", async () => {
     const { env, cookie, user } = await sessionAs("sales");
     const ana = await sessionAs("accounts", { name: "Ana Approver" });

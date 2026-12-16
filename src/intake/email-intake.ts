@@ -42,15 +42,16 @@ export interface EmailReceivedJob {
 }
 
 /**
- * Same binding, up to three keys: one sender, one sending domain, and every stranger's message together.
- * The envelope sender is chosen by whoever connects, so a per-address key alone is bypassed by rotating mailboxes.
- * The domain key catches rotation within one domain; the global key caps a many-domain flood (it shares
- * INTAKE_LIMITER's limit, which is ample for a small team's inbound mail). A teammate's own authenticated mail skips
- * the global key, so a stranger's flood can't hold back the mail the team forwards.
+ * Same binding, separate keys. A stranger gets one key per sender, one per sending domain and one shared by every
+ * stranger: the envelope sender is chosen by whoever connects, so a per-address key alone is bypassed by rotating
+ * mailboxes, the domain key catches rotation within one domain and the shared key caps a many-domain flood.
+ * A teammate's DMARC-authenticated mail is counted only on a key of its own, so no stranger (even one claiming the
+ * team's domain, or one at the same mail provider) can use up the budget the team's forwarded mail needs.
  */
 function inboundLimitKeys(envelopeFrom: string, teammate: boolean): string[] {
+  if (teammate) return [`mail-team:${envelopeFrom}`];
   const domain = envelopeFrom.split("@").at(-1) ?? "";
-  return [`mail:${envelopeFrom}`, `mail-domain:${domain}`, ...(teammate ? [] : ["email:all"])];
+  return [`mail:${envelopeFrom}`, `mail-domain:${domain}`, "email:all"];
 }
 
 async function withinInboundLimits(limiter: RateLimit, envelopeFrom: string, teammate: boolean): Promise<boolean> {
@@ -86,17 +87,19 @@ const dmarcResults = (text: string): string[] =>
  * True only when Cloudflare's own Authentication-Results header reports DMARC pass for exactly `domain`.
  *
  * Several headers arrive joined with ", ", newest first, and Cloudflare adds its header on top of whatever the sender
- * wrote. Only that first header is trusted, and only when it names Cloudflare's authserv-id: a sender can write a
- * header that claims a pass, but never ahead of Cloudflare's. As before, every dmarc= result anywhere must also be a
- * pass for `domain`, so a contradicting result still counts as not authenticated.
+ * wrote. A sender can write a header that copies Cloudflare's authserv-id, so three things must all hold: the first
+ * header names Cloudflare's authserv-id and carries a dmarc= result, no other header names that authserv-id (a copy
+ * means one of them is forged, and we can't tell which), and every dmarc= result anywhere is a pass for `domain`.
  */
 export function dmarcPassedFor(authenticationResults: string | null, domain: string): boolean {
   if (!authenticationResults || !domain) return false;
   const expectedDomain = domain.toLowerCase();
   const text = stripHeaderComments(authenticationResults.toLowerCase());
   // A header starts with its authserv-id and a ";", so a ", " followed by "<id>;" starts the next one.
-  const first = text.split(/,\s*(?=[^\s;,=]+\s*;)/)[0]!.trim();
-  if (first.split(";")[0]!.trim() !== CLOUDFLARE_AUTHSERV_ID) return false;
+  const headers = text.split(/,\s*(?=[^\s;,=]+\s*;)/).map((header) => header.trim());
+  const namesCloudflare = (header: string) => header.split(";")[0]!.trim() === CLOUDFLARE_AUTHSERV_ID;
+  const first = headers[0]!;
+  if (!namesCloudflare(first) || headers.filter(namesCloudflare).length !== 1) return false;
   const passes = (result: string) => result.match(/^dmarc=([a-z]+)/)?.[1] === "pass" && result.match(/\bheader\.from=([^\s;,]+)/)?.[1] === expectedDomain;
   const fromCloudflare = dmarcResults(first);
   return fromCloudflare.length > 0 && fromCloudflare.every(passes) && dmarcResults(text).every(passes);

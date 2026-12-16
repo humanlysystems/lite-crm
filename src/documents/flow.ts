@@ -6,6 +6,7 @@ import { DEFAULT_PROFILE_ID_SQL } from "../invoices/billing-settings";
 import { dataUrl } from "../invoices/images";
 import { sha256Hex } from "../lib/crypto";
 import { AppError } from "../lib/errors";
+import { takeSend } from "../email/send-allowance";
 import { newId } from "../lib/ids";
 import { DAY, HOUR, nowIso } from "../lib/time";
 import { embeddedFontCss, htmlToPdf } from "../pdf/browser";
@@ -685,6 +686,15 @@ export async function reopenDeclinedDocument(env: Env, documentId: string, actor
   return loadDocument(env.DB, documentId);
 }
 
+/**
+ * How many sends from the daily allowance one Send takes: one per signer (the request) and per copy (the signed PDF),
+ * the mail that goes to addresses the sender types. Approval requests go to our own users and aren't counted.
+ */
+export const outsideMailCount = (route: readonly { role: string }[]): number => route.filter((r) => r.role === "sign" || r.role === "copy").length;
+
+/** How many sends one reminder takes: one per signer still waiting. */
+export const reminderMailCount = (route: readonly DocRouteRow[]): number => openRows(route).filter((r) => r.role === "sign").length;
+
 /** How soon after a reminder (sent by hand or on schedule) a person may send another: each one emails every open signer. */
 export const MANUAL_REMIND_GAP = HOUR;
 
@@ -734,6 +744,21 @@ async function unlockSignerCodes(db: D1Database, openRecipients: DocRouteRow[]):
 }
 
 /**
+ * Takes a scheduled reminder's sends from the sender's allowance, like a reminder sent by hand. False when the
+ * allowance is used up (or no sender is left): the reminder waits for a later pass instead of going out uncounted.
+ */
+async function takeScheduledReminder(db: D1Database, doc: DocumentRow): Promise<boolean> {
+  if (!doc.sender_id) return false;
+  try {
+    await takeSend(db, doc.sender_id, "document_reminder", newId(), reminderMailCount(await loadDocRoute(db, doc.id)));
+    return true;
+  } catch (error) {
+    if (error instanceof AppError && error.status === 429) return false;
+    throw error;
+  }
+}
+
+/**
  * The cron pass (every 15 minutes): expire documents past their 30 days, then remind open steps every N days
  * (the template's setting). Returns counts for the log.
  */
@@ -753,6 +778,7 @@ export async function remindAndExpireDocuments(env: Env, now = new Date()): Prom
     const every = parseOptions(doc.options).remindEveryDays;
     const last = Date.parse(doc.last_reminded_at ?? doc.sent_at ?? at);
     if (every > 0 && now.getTime() - last >= every * DAY) {
+      if (!(await takeScheduledReminder(env.DB, doc))) continue;
       await remindDocument(env, doc, null);
       reminded++;
     }

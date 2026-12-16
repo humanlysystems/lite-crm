@@ -70,7 +70,14 @@ async function stepRecipients(db: D1Database, route: RouteRow[], step: number, e
     const { results } = await db.prepare("SELECT id FROM users WHERE can_approve_invoices = 1 AND active = 1").all<{ id: string }>();
     return results.map((r) => r.id).filter((id) => id !== exclude);
   }
-  return rows.map((r) => r.user_id!).filter((id) => id !== exclude);
+  // Only named people who may still approve: someone whose approval right was taken away since gets no request.
+  const named = rows.map((r) => r.user_id!).filter((id) => id !== exclude);
+  if (!named.length) return [];
+  const { results } = await db
+    .prepare(`SELECT id FROM users WHERE can_approve_invoices = 1 AND active = 1 AND id IN (${named.map(() => "?").join(", ")})`)
+    .bind(...named)
+    .all<{ id: string }>();
+  return results.map((r) => r.id);
 }
 
 /**
@@ -211,8 +218,9 @@ export async function submitForApproval(env: Env, invoiceId: string, version: nu
   ];
   // route_version is always set here. adoptRolloutRouteRows fills it only for rows inserted without one (the
   // previous Worker, during the deploy window), so it never touches these rows.
-  // A named approver who was deactivated or deleted (the rule may still name them) becomes "any approver", so the
-  // invoice can't wait on someone who will never act. Checked in the INSERT, at the moment the batch commits.
+  // A named approver who was deactivated or deleted, lost the right to approve, or is the person submitting (the rule
+  // may still name them) becomes "any approver", so the invoice can't wait on someone who will never act. Checked in
+  // the INSERT, at the moment the batch commits.
   steps.forEach((people, i) => {
     const users = people.length ? people : [null];
     for (const userId of users) {
@@ -220,9 +228,9 @@ export async function submitForApproval(env: Env, invoiceId: string, version: nu
         env.DB
           .prepare(
             `INSERT INTO route_recipients (id, subject_type, subject_id, step, role, user_id, created_at, route_version)
-             SELECT ?, 'invoice', ?, ?, 'approve', (SELECT id FROM users WHERE id = ? AND active = 1), ?, ? WHERE ${guard}`,
+             SELECT ?, 'invoice', ?, ?, 'approve', (SELECT id FROM users WHERE id = ? AND active = 1 AND can_approve_invoices = 1 AND id != ?), ?, ? WHERE ${guard}`,
           )
-          .bind(newId(), invoiceId, i + 1, userId, now, routeVersion, invoiceId, routeVersion, actorId, now),
+          .bind(newId(), invoiceId, i + 1, userId, actorId, now, routeVersion, invoiceId, routeVersion, actorId, now),
       );
     }
   });

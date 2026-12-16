@@ -9,13 +9,23 @@ import { nowIso } from "../lib/time";
 export type SendKind = "record_email" | "document" | "document_reminder" | "invoice";
 
 /**
- * The statement that takes one send from the person's allowance, in a single INSERT that also checks the limit, so
- * requests in parallel can't pass it together. It changes no row when the allowance is used up.
+ * The statement that takes `count` sends (one per email the action sends) from the person's allowance, in a single
+ * INSERT that also checks the limit, so requests in parallel can't pass it together. It changes no row when the
+ * allowance can't cover all of them. One send is stored as `sendId`; several as `sendId:1`, `sendId:2`, and so on.
  */
-export const takeSendStatement = (db: D1Database, sendId: string, userId: string, kind: SendKind): D1PreparedStatement =>
+export const takeSendStatement = (db: D1Database, sendId: string, userId: string, kind: SendKind, count = 1): D1PreparedStatement =>
   db
-    .prepare("INSERT INTO mail_sends (id, user_id, kind, at) SELECT ?, ?, ?, ? WHERE (SELECT count(*) FROM mail_sends WHERE user_id = ? AND at > ?) < ?")
-    .bind(sendId, userId, kind, nowIso(), userId, sendWindowStart(), EMAILS_PER_DAY);
+    .prepare(
+      `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?)
+       INSERT INTO mail_sends (id, user_id, kind, at)
+       SELECT CASE WHEN ? = 1 THEN ? ELSE ? || ':' || n END, ?, ?, ? FROM seq
+       WHERE (SELECT count(*) FROM mail_sends WHERE user_id = ? AND at > ?) + ? <= ?`,
+    )
+    .bind(count, count, sendId, sendId, userId, kind, nowIso(), userId, sendWindowStart(), count, EMAILS_PER_DAY);
+
+/** Deletes the send(s) one takeSendStatement stored under `sendId`. */
+const giveBackStatement = (db: D1Database, sendId: string): D1PreparedStatement =>
+  db.prepare("DELETE FROM mail_sends WHERE id = ? OR substr(id, 1, length(?) + 1) = ? || ':'").bind(sendId, sendId, sendId);
 
 export const dailyLimitError = () => new AppError(429, "daily_limit", `You've sent ${EMAILS_PER_DAY} emails in the last 24 hours, the most one person can send. Try again later.`);
 
@@ -26,15 +36,32 @@ export const dailyLimitError = () => new AppError(429, "daily_limit", `You've se
  */
 export const approvalSendId = (invoiceId: string) => `approval:${invoiceId}`;
 
+/**
+ * Gives the hold back, but only while the invoice is a draft: every caller first moves the invoice out of
+ * awaiting_approval, and a request that raced one which re-submitted it must not free the new round's hold.
+ */
 export async function giveBackApprovalSend(db: D1Database, invoiceId: string): Promise<void> {
-  await db.prepare("DELETE FROM mail_sends WHERE id = ?").bind(approvalSendId(invoiceId)).run();
+  await db
+    .prepare("DELETE FROM mail_sends WHERE id = ? AND EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'draft')")
+    .bind(approvalSendId(invoiceId), invoiceId)
+    .run();
 }
 
-/** Takes one send from the allowance, or answers 429. Returns a function that gives it back when the send fails. */
-export async function takeSend(db: D1Database, userId: string, kind: SendKind, sendId = newId()): Promise<() => Promise<void>> {
-  const taken = await takeSendStatement(db, sendId, userId, kind).run();
+/**
+ * Takes `count` sends from the allowance, or answers 429. Returns a function that gives them back when the send
+ * fails. A send id already in use (another request holds it) answers 409, and the function never touches that row.
+ */
+export async function takeSend(db: D1Database, userId: string, kind: SendKind, sendId = newId(), count = 1): Promise<() => Promise<void>> {
+  if (count < 1) return async () => {};
+  let taken: D1Result;
+  try {
+    taken = await takeSendStatement(db, sendId, userId, kind, count).run();
+  } catch (error) {
+    if (String(error).includes("UNIQUE")) throw new AppError(409, "stale", "This changed since you opened it. Reload and try again.");
+    throw error;
+  }
   if (!taken.meta.changes) throw dailyLimitError();
   return async () => {
-    await db.prepare("DELETE FROM mail_sends WHERE id = ?").bind(sendId).run();
+    await giveBackStatement(db, sendId).run();
   };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { remindDocument } from "../src/documents/flow";
+import { remindAndExpireDocuments, remindDocument } from "../src/documents/flow";
 import { loadDocument } from "../src/documents/repo";
 import { handleSchedule } from "../src/jobs/queue";
 import { sha256Hex } from "../src/lib/crypto";
@@ -615,6 +615,28 @@ describe("the route and the signer", () => {
     expect((await form(s.env, `/s/${link}/code`, {})).location).toBe(`/s/${link}?m=sent`);
     const fresh = codeIn(mailTo(s, "c@globex.example").at(-1));
     expect((await form(s.env, `/s/${link}/verify`, { code: fresh })).location).toBe(`/s/${link}`);
+  });
+
+  it("counts one send per signer and copy, and charges reminders, scheduled ones included, to the sender", async () => {
+    const s = await sessionAs("sales");
+    htmlDependentBrowser(s);
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const t = await template(s, "Two signers and a copy.", { options: { remindEveryDays: 1, needsSeal: false, onComplete: {} } });
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    doc = await saveDraft(s, s.cookie, doc, {
+      route: [
+        { role: "sign", step: 1, userId: null, email: "p@globex.example", name: "P" },
+        { role: "sign", step: 1, userId: null, email: "q@globex.example", name: "Q" },
+        { role: "copy", step: 1, userId: null, email: "r@globex.example", name: "R" },
+      ],
+    });
+    const sends = async () => (await s.env.DB.prepare("SELECT COUNT(*) AS n FROM mail_sends WHERE user_id = ?").bind(s.user.id).first<{ n: number }>())!.n;
+    await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version });
+    await runJobs(s.env, s.jobs);
+    expect(await sends()).toBe(3);
+
+    await remindAndExpireDocuments(s.env, new Date(Date.now() + 2 * 24 * 3600 * 1000));
+    expect(await sends()).toBe(5);
   });
 
   it("the scheduled reminder does not unlock a locked link", async () => {

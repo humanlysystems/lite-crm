@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { MESSAGES_PER_RUN, SAME_SECOND_LIMIT, mailReader } from "../src/email-sync/providers";
+import { MESSAGES_PER_RUN, mailReader } from "../src/email-sync/providers";
 import { syncMailbox } from "../src/email-sync/sync";
 import { parseAddressList, trimQuoted } from "../src/email-sync/text";
 import { call, json, seedUser, sessionAs, signIn } from "./helpers";
@@ -234,6 +234,89 @@ describe("syncing", () => {
     }
   });
 
+  it("lets each owner remove only their own copies of an email two mailboxes logged", async () => {
+    const admin = await sessionAs("admin");
+    const env = { ...admin.env, ...PROVIDER_SECRETS };
+    const repA = await seedUser(env, { role: "sales" });
+    const repB = await seedUser(env, { role: "sales" });
+    const cookieA = await signIn(env, admin.sent, repA.email);
+    const cookieB = await signIn(env, admin.sent, repB.email);
+    const ivy = await json<{ contact: { id: string } }>(env, cookieA, "POST", "/api/contacts", { firstName: "Ivy", email: "ivy@harbor.example" });
+    const max = await json<{ contact: { id: string } }>(env, cookieB, "POST", "/api/contacts", { firstName: "Max", email: "max@harbor.example" });
+    expect((await json(env, admin.cookie, "PUT", "/api/settings/general", { ownRecordsOnly: true, relatedRecordsOfOthers: "hidden" })).status).toBe(200);
+    try {
+      const message = { id: "r1", at: new Date(Date.now() - 3_600_000).toISOString(), from: "ivy@harbor.example", to: "a@acmefleet.example, b@acmefleet.example", cc: "max@harbor.example", subject: "Plan", messageId: "<r1@harbor.example>", text: "Plan" };
+      stubGoogle([message], { address: "a@acmefleet.example" });
+      const boxA = await connectGmail(env, cookieA);
+      stubGoogle([message], { address: "b@acmefleet.example" });
+      const boxB = await connectGmail(env, cookieB);
+      await syncMailbox(env, boxA.id);
+      await syncMailbox(env, boxB.id);
+      const [onMax] = await timeline(env, cookieB, `/api/contacts/${max.body.contact.id}`);
+      expect((await json<{ mailbox: Mailbox }>(env, cookieB, "GET", "/api/email-sync/me")).body.mailbox.loggedCount).toBe(1);
+
+      // B removes their copy: A's stays, and B's mailbox doesn't add it back.
+      expect((await json(env, cookieB, "DELETE", `/api/email-sync/emails/${onMax!.id}`)).status).toBe(200);
+      expect(await timeline(env, cookieA, `/api/contacts/${ivy.body.contact.id}`)).toHaveLength(1);
+      expect(await syncMailbox(env, boxB.id)).toBe(0);
+      expect(await timeline(env, cookieB, `/api/contacts/${max.body.contact.id}`)).toHaveLength(0);
+
+      // B disconnects with Remove: A's copy still stays.
+      expect((await json(env, cookieB, "POST", "/api/email-sync/me/disconnect", { remove: true })).status).toBe(200);
+      expect(await timeline(env, cookieA, `/api/contacts/${ivy.body.contact.id}`)).toHaveLength(1);
+    } finally {
+      await env.DB.prepare("DELETE FROM settings WHERE key IN ('own_records_only', 'related_records_of_others')").run();
+    }
+  });
+
+  it("removes on disconnect the copies a mailbox added under another mailbox's claim", async () => {
+    const admin = await sessionAs("admin");
+    const env = { ...admin.env, ...PROVIDER_SECRETS };
+    const repA = await seedUser(env, { role: "sales" });
+    const repB = await seedUser(env, { role: "sales" });
+    const cookieA = await signIn(env, admin.sent, repA.email);
+    const cookieB = await signIn(env, admin.sent, repB.email);
+    await json(env, cookieA, "POST", "/api/contacts", { firstName: "Ola", email: "ola@quay.example" });
+    const max = await json<{ contact: { id: string } }>(env, cookieB, "POST", "/api/contacts", { firstName: "Max", email: "max@quay.example" });
+    expect((await json(env, admin.cookie, "PUT", "/api/settings/general", { ownRecordsOnly: true, relatedRecordsOfOthers: "hidden" })).status).toBe(200);
+    try {
+      const message = { id: "q1", at: new Date(Date.now() - 3_600_000).toISOString(), from: "ola@quay.example", to: "a@acmefleet.example, b@acmefleet.example", cc: "max@quay.example", subject: "Quay", messageId: "<q1@quay.example>", text: "Quay" };
+      stubGoogle([message], { address: "a@acmefleet.example" });
+      const boxA = await connectGmail(env, cookieA);
+      stubGoogle([message], { address: "b@acmefleet.example" });
+      const boxB = await connectGmail(env, cookieB);
+      await syncMailbox(env, boxA.id);
+      await syncMailbox(env, boxB.id);
+      expect(await timeline(env, cookieB, `/api/contacts/${max.body.contact.id}`)).toHaveLength(1);
+
+      expect((await json(env, cookieB, "POST", "/api/email-sync/me/disconnect", { remove: true })).status).toBe(200);
+      expect(await timeline(env, cookieB, `/api/contacts/${max.body.contact.id}`)).toHaveLength(0);
+      stubGoogle([message], { address: "b@acmefleet.example" });
+      const again = await connectGmail(env, cookieB);
+      expect(await syncMailbox(env, again.id)).toBe(0);
+      expect(await timeline(env, cookieB, `/api/contacts/${max.body.contact.id}`)).toHaveLength(0);
+    } finally {
+      await env.DB.prepare("DELETE FROM settings WHERE key IN ('own_records_only', 'related_records_of_others')").run();
+    }
+  });
+
+  it("adds nothing when the mailbox is disconnected while an email is being read", async () => {
+    const base = await sessionAs("sales");
+    const env = { ...base.env, ...PROVIDER_SECRETS };
+    const cookie = base.cookie;
+    const lead = await json<{ lead: { id: string } }>(env, cookie, "POST", "/api/leads", { name: "Tess Vale", email: "tess@vale.example" });
+    stubGoogle([{ id: "t1", at: new Date(Date.now() - 3_600_000).toISOString(), from: "tess@vale.example", to: "marco@acmefleet.example", subject: "Hi", messageId: "<t1@vale.example>", text: "Hi" }]);
+    const mailbox = await connectGmail(env, cookie);
+    const inner = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.includes("format=full")) await env.DB.prepare("DELETE FROM mailboxes WHERE id = ?").bind(mailbox.id).run();
+      return inner(input, init);
+    });
+    expect(await syncMailbox(env, mailbox.id)).toBe(0);
+    expect(await timeline(env, cookie, `/api/leads/${lead.body.lead.id}`)).toHaveLength(0);
+  });
+
   it("leaves out the team's and the person's excluded addresses", async () => {
     const base = await sessionAs("admin");
     const env = { ...base.env, ...PROVIDER_SECRETS };
@@ -420,22 +503,31 @@ describe("reading a busy second", () => {
   const since = "2026-12-01T10:00:00.000Z";
   const now = new Date("2026-12-02T10:00:00.000Z");
 
-  it("moves an Outlook read past a second with more emails than one page", async () => {
+  it("reads an Outlook second with more emails than one page across runs, missing none", async () => {
     const graphMessage = (n: number, at: string) => ({ id: `M${n}`, internetMessageId: `<m${n}@x.example>`, receivedDateTime: at, toRecipients: [] });
-    const firstPage = Array.from({ length: MESSAGES_PER_RUN }, (_, i) => graphMessage(i, since));
+    const inSecond = Array.from({ length: 2 * MESSAGES_PER_RUN + 30 }, (_, i) => graphMessage(i, since));
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
-      const url = input instanceof Request ? input.url : String(input);
-      if (url.includes("skiptoken=2")) return Response.json({ value: [graphMessage(100, since), graphMessage(101, "2026-12-01T10:00:05Z")], "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/messages?skiptoken=3" });
-      if (url.startsWith("https://graph.microsoft.com/v1.0/me/messages?")) return Response.json({ value: firstPage, "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/messages?skiptoken=2" });
-      throw new Error(`unexpected outbound fetch in a test: ${url}`);
+      const url = decodeURIComponent(input instanceof Request ? input.url : String(input));
+      if (!url.startsWith("https://graph.microsoft.com/v1.0/me/messages?")) throw new Error(`unexpected outbound fetch in a test: ${url}`);
+      const skip = Number(url.match(/\$skip=(\d+)/)?.[1] ?? 0);
+      const page = inSecond.slice(skip, skip + MESSAGES_PER_RUN);
+      return Response.json({ value: page, ...(skip + page.length < inSecond.length ? { "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/messages?next" } : {}) });
     });
-    const read = await mailReader("microsoft", "a").list(since, now);
-    expect(read.messages).toHaveLength(MESSAGES_PER_RUN + 2);
-    expect(read.readUntil).toBe("2026-12-01T10:00:05.000Z");
+    const reader = mailReader("microsoft", "a");
+    const seen: string[] = [];
+    let read = await reader.list(since, now);
+    seen.push(...read.messages.map((m) => m.providerId));
+    while (read.offset > 0) {
+      expect(read.readUntil).toBe(since);
+      read = await reader.list(read.readUntil, now, read.offset);
+      seen.push(...read.messages.map((m) => m.providerId));
+    }
+    expect(new Set(seen).size).toBe(inSecond.length);
+    expect(read.readUntil).toBe("2026-12-01T10:00:01.000Z");
   });
 
-  it("moves a Gmail read past a second with more emails than one run reads", async () => {
-    const count = SAME_SECOND_LIMIT + 50;
+  it("reads a Gmail second with more emails than one run reads across runs, missing none", async () => {
+    const count = 2 * MESSAGES_PER_RUN + 50;
     const start = Date.parse(since);
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
       const url = input instanceof Request ? input.url : String(input);
@@ -445,8 +537,15 @@ describe("reading a busy second", () => {
       if (one) return Response.json({ id: one[1], internalDate: String(start + 200), payload: { headers: [] } });
       throw new Error(`unexpected outbound fetch in a test: ${url}`);
     });
-    const read = await mailReader("google", "a").list(since, now);
-    expect(read.messages).toHaveLength(SAME_SECOND_LIMIT);
+    const reader = mailReader("google", "a");
+    const seen: string[] = [];
+    let read = await reader.list(since, now);
+    seen.push(...read.messages.map((m) => m.providerId));
+    while (read.offset > 0) {
+      read = await reader.list(read.readUntil, now, read.offset);
+      seen.push(...read.messages.map((m) => m.providerId));
+    }
+    expect(new Set(seen).size).toBe(count);
     expect(Date.parse(read.readUntil)).toBeGreaterThan(start);
   });
 });

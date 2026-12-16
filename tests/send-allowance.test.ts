@@ -39,4 +39,18 @@ describe("send allowance", () => {
     expect((await json(env, cookie, "POST", `/api/invoices/${full.id}/withdraw`)).status).toBe(200);
     expect(await sendsOf(env, user.id)).toBe(EMAILS_PER_DAY - 1);
   });
+
+  it("leaves the hold alone when Send is repeated on an invoice already waiting for approval", async () => {
+    const { env, cookie, user } = await sessionAs("accounts");
+    const owner = await sessionAs("sales");
+    await env.DB.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('invoice_approval', ?, ?)").bind(JSON.stringify({ mode: "all", thresholds: {}, steps: [] }), new Date().toISOString()).run();
+    const invoice = await newInvoice(env, cookie, (await wonDeal(env, owner.user.id)).dealId);
+    const submitted = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${invoice.id}/send`, { version: invoice.version });
+    expect(submitted.body.invoice.status).toBe("awaiting_approval");
+
+    const again = await json<Err>(env, cookie, "POST", `/api/invoices/${invoice.id}/send`, { version: submitted.body.invoice.version });
+    expect(again.status).toBe(409);
+    const hold = await env.DB.prepare("SELECT user_id FROM mail_sends WHERE id = ?").bind(`approval:${invoice.id}`).first<{ user_id: string }>();
+    expect(hold?.user_id).toBe(user.id);
+  });
 });

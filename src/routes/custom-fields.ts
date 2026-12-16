@@ -138,6 +138,15 @@ function choiceStatements(db: D1Database, field: CustomField, changes: { renamed
 }
 
 /**
+ * A renamed field: records holding a value show it under the new name (the records API keys values by name), so
+ * each is marked changed for a sync that asks for records changed since its last run.
+ */
+function renameStatement(db: D1Database, field: CustomField, actorId: string): D1PreparedStatement {
+  const path = valuePath(field.id);
+  return db.prepare(`UPDATE ${field.recordType} SET ${RECORD_CHANGED} WHERE json_type(custom_values, ?) IS NOT NULL`).bind(nowIso(), actorId, path);
+}
+
+/**
  * What every value change made here sets on the record, binding the time and the Admin: a sync that asks for records
  * changed since its last run (the records API's updated_since) then sees them.
  */
@@ -207,6 +216,7 @@ export const customFieldRoutes = new Hono<AppEnv>()
     await batchMappingNameTaken(db, [
       db.prepare("UPDATE custom_fields SET name = ?, choices = ?, updated_at = ? WHERE id = ?").bind(name, JSON.stringify(choices), nowIso(), field.id),
       ...choiceStatements(db, field, changes, c.get("user").id),
+      ...(name !== field.name ? [renameStatement(db, field, c.get("user").id)] : []),
       auditStatement(db, {
         actorId: c.get("user").id,
         action: "custom_field.updated",

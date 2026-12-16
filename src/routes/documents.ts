@@ -11,6 +11,8 @@ import {
   approveDocument,
   completionTaskSubject,
   documentView,
+  outsideMailCount,
+  reminderMailCount,
   remindDocument,
   reopenDeclinedDocument,
   returnDocument,
@@ -26,6 +28,7 @@ import {
   type SubjectType,
   documentJson,
   documentPhase,
+  loadDocRoute,
   loadDocRouteSummaries,
   loadDocRouteSummary,
   loadDocument,
@@ -527,11 +530,12 @@ export const documentRoutes = new Hono<AppEnv>()
 
   .post("/:id/send", DOCUMENT_SENDERS, async (c) => {
     const { version } = await parseJson(c, z.object({ version: z.number().int().min(1) }));
-    const { facts } = await visibleDocument(c);
+    const { doc, facts } = await visibleDocument(c);
     // Admins and Managers set templates' approval steps, so they may also change them on one document.
     const user = c.get("user");
     const mayChangeApproval = hasAnyRole(user, "admin", "manager");
-    const giveBack = await takeSend(c.env.DB, user.id, "document");
+    // One send per address that gets mail from this Send: each signer's request and each signed copy at the end.
+    const giveBack = await takeSend(c.env.DB, user.id, "document", newId(), outsideMailCount(parseRouteDraft(doc.route_draft)));
     let sent;
     try {
       sent = await sendDocument(c.env, c.req.param("id"), version, user.id, mayChangeApproval);
@@ -558,7 +562,7 @@ export const documentRoutes = new Hono<AppEnv>()
 
   .post("/:id/remind", DOCUMENT_SENDERS, async (c) => {
     const { doc, facts } = await visibleDocument(c);
-    const giveBack = await takeSend(c.env.DB, c.get("user").id, "document_reminder");
+    const giveBack = await takeSend(c.env.DB, c.get("user").id, "document_reminder", newId(), reminderMailCount(await loadDocRoute(c.env.DB, doc.id)));
     let count;
     try {
       count = await remindDocument(c.env, doc, c.get("user").id);

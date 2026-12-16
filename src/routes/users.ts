@@ -135,13 +135,16 @@ async function deleteRecipient(db: D1Database, recipientId: string | null, delet
   return { id: row.id, email: row.email };
 }
 
-/** The invoice approval steps without the deleted person, as a statement for the delete batch (none if unnamed). */
+/**
+ * The invoice approval steps without the deleted person, as a statement for the delete batch (none if unnamed). A
+ * step left empty stays, as "any approver": dropping it would take an approval step out of the rule.
+ */
 async function approvalStepsWithout(db: D1Database, stamp: DeleteStamp): Promise<D1PreparedStatement[]> {
   const raw = await getSetting(db, INVOICE_APPROVAL_KEY);
   if (!raw) return [];
   const rule = JSON.parse(raw) as { steps?: string[][] };
   if (!rule.steps?.some((step) => step.includes(stamp.userId))) return [];
-  const steps = rule.steps.map((step) => step.filter((id) => id !== stamp.userId)).filter((step) => step.length > 0);
+  const steps = rule.steps.map((step) => step.filter((id) => id !== stamp.userId));
   return [approvalStepsStatement(db, stamp, INVOICE_APPROVAL_KEY, raw, JSON.stringify({ ...rule, steps }))];
 }
 

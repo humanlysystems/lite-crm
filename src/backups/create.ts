@@ -29,7 +29,7 @@ const staleCutoff = (now: Date) => iso(new Date(now.getTime() - STALE_AFTER_MS))
  * Used inside INSERT … WHERE NOT EXISTS so checking and claiming are one statement.
  */
 export const BUSY_SQL = `SELECT 1 FROM backups WHERE status = 'running' AND created_at > ?
-  UNION ALL SELECT 1 FROM backup_restores WHERE status IN ('running', 'restored') AND started_at > ?`;
+  UNION ALL SELECT 1 FROM backup_restores WHERE (status = 'running' AND started_at > ?) OR status = 'restored'`;
 
 /**
  * Claims a new backup row, or returns null when another backup or restore is running (or, for a nightly one,

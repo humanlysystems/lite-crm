@@ -154,6 +154,16 @@ describe("custom fields", () => {
     expect((await json<{ lead: Lead }>(env, cookie, "GET", `/api/leads/${gold.id}`)).body.lead.custom[tier.id]).toBeUndefined();
   });
 
+  it("marks the records holding a value changed when the field is renamed, and leaves the rest", async () => {
+    const { env, cookie } = await sessionAs("admin");
+    const region = await addField(env, cookie, "leads", { name: "Region", type: "text" });
+    const held = await newLead(env, cookie, { name: "Held value", custom: { [region.id]: "West" } });
+    const empty = await newLead(env, cookie, { name: "No value" });
+    expect((await json(env, cookie, "PATCH", `/api/custom-fields/${region.id}`, { name: "Sales region" })).status).toBe(200);
+    expect((await json<{ lead: Lead }>(env, cookie, "GET", `/api/leads/${held.id}`)).body.lead.version).toBe(held.version + 1);
+    expect((await json<{ lead: Lead }>(env, cookie, "GET", `/api/leads/${empty.id}`)).body.lead.version).toBe(empty.version);
+  });
+
   it("removing a field deletes its values from every record, and a form opened before can't write them back", async () => {
     const { env, cookie } = await sessionAs("admin");
     const score = await addField(env, cookie, "leads", { name: "Score", type: "number" });

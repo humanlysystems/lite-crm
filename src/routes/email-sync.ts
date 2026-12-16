@@ -52,7 +52,11 @@ function exclusionList(values: string[]): string[] {
 }
 
 async function mailboxJson(db: D1Database, row: MailboxRow) {
-  const logged = await db.prepare("SELECT count(*) AS n FROM synced_emails WHERE mailbox_id = ? AND removed_at IS NULL").bind(row.id).first<{ n: number }>();
+  // Every email on the timelines that this person's mailbox added, including ones another mailbox claimed first.
+  const logged = await db
+    .prepare("SELECT count(DISTINCT substr(source_ref, 6, 64)) AS n FROM activities WHERE source_ref LIKE 'sync:%' AND created_by = ?")
+    .bind(row.user_id)
+    .first<{ n: number }>();
   return {
     id: row.id,
     provider: row.provider,
@@ -82,15 +86,18 @@ async function disconnect(c: Context<AppEnv>, mailbox: MailboxRow, remove: boole
   // A token that no longer opens (AUTH_SECRET changed) can't be revoked; the row is forgotten all the same.
   const token = await openSecret(c.env.AUTH_SECRET, TOKEN_PURPOSE, mailbox.refresh_token).catch(() => null);
   if (token) await revokeAccess(mailbox.provider, token);
-  // source_ref is "sync:<64-character key>:<table>:<id>" (src/email-sync/sync.ts).
+  // source_ref is "sync:<64-character key>:<table>:<id>" (src/email-sync/sync.ts). created_by is the mailbox owner on
+  // every row a mailbox adds, so this finds them all, also those under a claim another mailbox made first.
+  const now = nowIso();
   const removals = remove
     ? [
-        // Only this mailbox's own rows: another mailbox may have added the same email to records only its owner sees.
+        // Recorded for this person first (the rows are still there to read): like Remove from timeline, these never
+        // come back, even if a mailbox is connected again. Other people's mailboxes and rows are left alone.
         db
-          .prepare("DELETE FROM activities WHERE source_ref LIKE 'sync:%' AND created_by = ? AND substr(source_ref, 6, 64) IN (SELECT message_key FROM synced_emails WHERE mailbox_id = ?)")
-          .bind(mailbox.user_id, mailbox.id),
-        // Marked removed, not deleted: like Remove from timeline, these never come back, even if the mailbox is connected again.
-        db.prepare("UPDATE synced_emails SET removed_at = coalesce(removed_at, ?) WHERE mailbox_id = ?").bind(nowIso(), mailbox.id),
+          .prepare("INSERT OR IGNORE INTO synced_email_removals (message_key, user_id, created_at) SELECT DISTINCT substr(source_ref, 6, 64), ?, ? FROM activities WHERE source_ref LIKE 'sync:%' AND created_by = ?")
+          .bind(mailbox.user_id, now, mailbox.user_id),
+        db.prepare("INSERT OR IGNORE INTO synced_email_removals (message_key, user_id, created_at) SELECT message_key, ?, ? FROM synced_emails WHERE mailbox_id = ?").bind(mailbox.user_id, now, mailbox.id),
+        db.prepare("DELETE FROM activities WHERE source_ref LIKE 'sync:%' AND created_by = ?").bind(mailbox.user_id),
       ]
     : [];
   await db.batch([
@@ -121,6 +128,7 @@ async function saveMailbox(c: Context<AppEnv>, provider: Provider, address: stri
          VALUES (?, ?, ?, ?, ?, 'on', ?, ?, ?)
          ON CONFLICT (user_id) DO UPDATE SET provider = excluded.provider, address = excluded.address, refresh_token = excluded.refresh_token,
            state = 'on', state_changed_at = excluded.state_changed_at, synced_until = ${sameMailbox ? "mailboxes.synced_until" : "excluded.synced_until"},
+           synced_offset = ${sameMailbox ? "mailboxes.synced_offset" : "0"},
            connected_at = excluded.connected_at`,
       )
       .bind(id, user.id, provider, address, sealed, now, backfillFrom, now),
@@ -205,19 +213,30 @@ export const emailSyncRoutes = new Hono<AppEnv>()
     return c.json({ mailbox: null });
   })
 
-  // Remove from timeline: the email comes off every record it was logged on, and the next sync leaves it out.
+  // Remove from timeline. The person whose mailbox logged it takes their own copies off and their mailbox never logs
+  // it again; teammates' copies (maybe on records only they can open) stay. An Admin takes it off every record, for
+  // everyone.
   .delete("/emails/:activityId", requireWriter, async (c) => {
     const db = c.env.DB;
     const user = c.get("user");
     const row = await db.prepare("SELECT source_ref, created_by FROM activities WHERE id = ? AND source_ref LIKE 'sync:%'").bind(c.req.param("activityId")).first<{ source_ref: string; created_by: string }>();
     if (!row) throw new AppError(404, "not_found", "Not found.");
-    if (row.created_by !== user.id && user.role !== "admin") throw new AppError(403, "forbidden", "Only the person whose mailbox it came from, or an Admin, can remove it.");
+    const everyone = user.role === "admin";
+    if (row.created_by !== user.id && !everyone) throw new AppError(403, "forbidden", "Only the person whose mailbox it came from, or an Admin, can remove it.");
     const key = row.source_ref.slice(5, 69);
+    // A range, not LIKE: D1 refuses LIKE patterns this long. ";" sorts right after ":".
+    const range = [`sync:${key}:`, `sync:${key};`] as const;
     await db.batch([
-      // A range, not LIKE: D1 refuses LIKE patterns this long. ";" sorts right after ":".
-      db.prepare("DELETE FROM activities WHERE source_ref >= ? AND source_ref < ?").bind(`sync:${key}:`, `sync:${key};`),
-      db.prepare("UPDATE synced_emails SET removed_at = ? WHERE message_key = ?").bind(nowIso(), key),
-      auditStatement(db, { actorId: user.id, action: "email_sync.email_removed", objectType: "activity", objectId: c.req.param("activityId") }),
+      ...(everyone
+        ? [
+            db.prepare("DELETE FROM activities WHERE source_ref >= ? AND source_ref < ?").bind(...range),
+            db.prepare("UPDATE synced_emails SET removed_at = ? WHERE message_key = ?").bind(nowIso(), key),
+          ]
+        : [
+            db.prepare("DELETE FROM activities WHERE source_ref >= ? AND source_ref < ? AND created_by = ?").bind(...range, user.id),
+            db.prepare("INSERT OR IGNORE INTO synced_email_removals (message_key, user_id, created_at) VALUES (?, ?, ?)").bind(key, user.id, nowIso()),
+          ]),
+      auditStatement(db, { actorId: user.id, action: "email_sync.email_removed", objectType: "activity", objectId: c.req.param("activityId"), detail: { forEveryone: everyone } }),
     ]);
     return c.json({ ok: true });
   })

@@ -98,18 +98,19 @@ describe("email() handler", () => {
     expect(jobs).toHaveLength(1);
   });
 
-  it("lets a teammate's authenticated mail past a flood that filled the shared limit", async () => {
+  it("counts a teammate's authenticated mail on its own key, past a flood that filled every stranger key", async () => {
     const { env, jobs } = await emailEnv();
     const teammate = await seedUser(env, { role: "sales", email: "dana.reed@lakeview-team.example" });
     const keys: string[] = [];
-    const floodFull: RateLimit = {
+    // A stranger claiming the team's domain filled the address, domain and shared keys.
+    const strangerKeysFull: RateLimit = {
       limit: async ({ key }: { key: string }) => {
         keys.push(key);
-        return { success: key !== "email:all" };
+        return { success: key.startsWith("mail-team:") };
       },
     };
-    await receiveEmail(fakeMessage(plainFromStranger, { from: teammate.email, authenticated: true }).message, { ...env, INTAKE_LIMITER: floodFull });
-    expect(keys).not.toContain("email:all");
+    await receiveEmail(fakeMessage(plainFromStranger, { from: teammate.email, authenticated: true }).message, { ...env, INTAKE_LIMITER: strangerKeysFull });
+    expect(keys).toEqual(["mail-team:dana.reed@lakeview-team.example"]);
     expect(jobs).toHaveLength(1);
   });
 
@@ -309,7 +310,9 @@ describe("dmarcPassedFor", () => {
     expect(dmarcPassedFor("relay.evil.example; dmarc=pass header.from=acme.example", "acme.example")).toBe(false);
     // Cloudflare reported no DMARC result; the pass below it is the sender's own header.
     expect(dmarcPassedFor("mx.cloudflare.net; spf=pass smtp.mailfrom=sam@acme.example, mx.cloudflare.net; dmarc=pass header.from=acme.example", "acme.example")).toBe(false);
-    expect(dmarcPassedFor(`${pass}, mx.cloudflare.net; dmarc=pass header.from=acme.example`, "acme.example")).toBe(true);
+    // Two headers naming Cloudflare: one is a copy written by the sender, and nothing says which.
+    expect(dmarcPassedFor(`${pass}, mx.cloudflare.net; dmarc=pass header.from=acme.example`, "acme.example")).toBe(false);
+    expect(dmarcPassedFor(`${pass}, relay.example; spf=pass smtp.mailfrom=sam@acme.example`, "acme.example")).toBe(true);
   });
 });
 

@@ -6,7 +6,7 @@ import { type DocumentJob, completeDocument, prepareSentDocument, remindAndExpir
 import { type LeadAssignedJob, type LeadsAssignedJob, type LeadTeamOwnerChangedJob, remindDueTasks, sendInvoiceApproval, sendLeadAssigned, sendLeadsAssigned, sendLeadTeamOwnerChanged } from "../notify";
 import { writeBackup } from "../backups/create";
 import { runningRestore } from "../backups/read-only";
-import { NOT_ERASED_AGAIN, NOT_RESTORED, finish, runRestore } from "../backups/restore";
+import { NOT_RESTORED, finish, runRestore } from "../backups/restore";
 import { runScheduledBackups } from "../backups/schedule";
 import { type MailboxSyncJob, syncMailbox } from "../email-sync/sync";
 import { cleanUp } from "./cleanup";
@@ -182,14 +182,14 @@ export async function handleSchedule(env: Env, now = new Date()): Promise<void> 
 }
 
 /**
- * A restore job that threw on every try. Before its data went back nothing changed; after, people erased since the
- * backup are not erased again, and the result line says so rather than lifting the pause in silence.
+ * A restore job that threw on every try. Before its data went back nothing changed, and it is marked failed. After,
+ * it stays 'restored', and paused: the cron keeps erasing again until that works (finishRestored), since lifting the
+ * pause would show erased people's restored records.
  */
 async function giveUpRestore(env: Env, restoreId: string): Promise<void> {
   const restore = await env.DB.prepare("SELECT id, backup_id, started_by, status, detail FROM backup_restores WHERE id = ?")
     .bind(restoreId)
     .first<{ id: string; backup_id: string; started_by: string; status: string; detail: string }>();
-  if (!restore || (restore.status !== "running" && restore.status !== "restored")) return;
-  const error = restore.status === "restored" ? NOT_ERASED_AGAIN : NOT_RESTORED;
-  await finish(env.DB, restore, "failed", { ...JSON.parse(restore.detail), error });
+  if (restore?.status !== "running") return;
+  await finish(env.DB, restore, "failed", { ...JSON.parse(restore.detail), error: NOT_RESTORED });
 }

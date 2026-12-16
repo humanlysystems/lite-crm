@@ -563,8 +563,12 @@ export const invoiceRoutes = new Hono<AppEnv>()
     if (invoice.version !== version) throw new AppError(409, "stale", "This invoice changed since you opened it. Reload and try again.");
     // When the approval rule applies, the draft waits for approval and gets its number only at the end.
     if (await approvalRequired(c.env.DB, invoice)) {
+      // Only a draft is sent for approval. Checked before the hold is touched: a repeated Send on an invoice already
+      // waiting must leave its hold alone, or the last approval would email the customer uncounted.
+      if (invoice.status !== "draft") throw new AppError(409, "not_draft", "Only a draft can be sent for approval.");
       // The submitter's send, held while it waits: the last approval emails the customer with no one left to refuse.
-      // A hold left by an earlier round of this invoice is let go first; the draft waits for one approval at a time.
+      // A hold left by an earlier round of this invoice is let go first (only while it is a draft); the draft waits
+      // for one approval at a time.
       await giveBackApprovalSend(c.env.DB, invoice.id);
       const giveBack = await takeSend(c.env.DB, c.get("user").id, "invoice", approvalSendId(invoice.id));
       let submitted: InvoiceRow;
