@@ -85,6 +85,8 @@ async function readDatabase(db: D1Database): Promise<{ bytes: ArrayBuffer; recor
   const results = await db.batch<Record<string, unknown>>(tables.map((t) => db.prepare(`SELECT ${t.columns.map(quoteName).join(", ")} FROM ${quoteName(t.name)} ORDER BY rowid`)));
   tables.forEach((table, i) => {
     const rows = results[i]!.results.map((row) => table.columns.map((column) => jsonValue(row[column])));
+    // Each table's row objects go once converted, so only one table is ever held twice.
+    results[i]!.results = [];
     file.tables[table.name] = { columns: table.columns, rows };
     records += rows.length;
   });

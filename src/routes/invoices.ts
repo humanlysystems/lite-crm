@@ -48,7 +48,7 @@ import {
   viewPath,
 } from "../invoices/send";
 import { randomToken, sha256Hex } from "../lib/crypto";
-import { takeSend } from "../email/send-allowance";
+import { approvalSendId, giveBackApprovalSend, takeSend } from "../email/send-allowance";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
@@ -563,7 +563,18 @@ export const invoiceRoutes = new Hono<AppEnv>()
     if (invoice.version !== version) throw new AppError(409, "stale", "This invoice changed since you opened it. Reload and try again.");
     // When the approval rule applies, the draft waits for approval and gets its number only at the end.
     if (await approvalRequired(c.env.DB, invoice)) {
-      return c.json({ invoice: await fullJson(c, await submitForApproval(c.env, invoice.id, version, c.get("user").id)) });
+      // The submitter's send, held while it waits: the last approval emails the customer with no one left to refuse.
+      // A hold left by an earlier round of this invoice is let go first; the draft waits for one approval at a time.
+      await giveBackApprovalSend(c.env.DB, invoice.id);
+      const giveBack = await takeSend(c.env.DB, c.get("user").id, "invoice", approvalSendId(invoice.id));
+      let submitted: InvoiceRow;
+      try {
+        submitted = await submitForApproval(c.env, invoice.id, version, c.get("user").id);
+      } catch (error) {
+        await giveBack();
+        throw error;
+      }
+      return c.json({ invoice: await fullJson(c, submitted) });
     }
     let delivered: InvoiceRow;
     const giveBack = await takeSend(c.env.DB, c.get("user").id, "invoice");
@@ -735,36 +746,29 @@ export const invoiceRoutes = new Hono<AppEnv>()
     const now = nowIso();
     // The workspace's day, matching the issue date send gives it.
     const today = todayInZone(await getTimeZone(c.env.DB));
-    // The header goes in first, only while no other live credit note exists, so two clicks at once make one draft.
-    const header = await c.env.DB.prepare(
-      `INSERT INTO invoices (id, kind, status, business_id, template_id, deal_id, company_id, contact_id, credits_invoice_id, currency, issue_date, due_date, bill_to, payment_methods, notes, created_at, updated_at, created_by, updated_by)
-       SELECT ?, 'credit_note', 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{"bankAccountIds":[],"paymentLinkIds":[]}', ?, ?, ?, ?, ?
-        WHERE NOT EXISTS (SELECT 1 FROM invoices WHERE credits_invoice_id = ? AND status != 'void')`,
-    )
-      .bind(id, invoice.business_id, invoice.template_id, invoice.deal_id, invoice.company_id, invoice.contact_id, invoice.id, invoice.currency, today, today, invoice.bill_to, `Credit for invoice ${invoice.number}.`, now, now, actor.id, actor.id, invoice.id)
-      .run();
-    if (!header.meta.changes) {
-      const other = await findExisting();
-      if (!other) throw new AppError(409, "busy", "Another credit note was being made at the same moment. Try again.");
-      return c.json({ invoice: await fullJson(c, await loadInvoice(c.env.DB, other.id)) });
-    }
-    const rest = [
+    // One batch: the header goes in only while no other live credit note exists, so two clicks at once make one
+    // draft; its lines, totals and audit row are written only when this request's header is there.
+    const mine = "EXISTS (SELECT 1 FROM invoices WHERE id = ?)";
+    const [header] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO invoices (id, kind, status, business_id, template_id, deal_id, company_id, contact_id, credits_invoice_id, currency, issue_date, due_date, bill_to, payment_methods, notes, created_at, updated_at, created_by, updated_by)
+         SELECT ?, 'credit_note', 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{"bankAccountIds":[],"paymentLinkIds":[]}', ?, ?, ?, ?, ?
+          WHERE NOT EXISTS (SELECT 1 FROM invoices WHERE credits_invoice_id = ? AND status != 'void')`,
+      ).bind(id, invoice.business_id, invoice.template_id, invoice.deal_id, invoice.company_id, invoice.contact_id, invoice.id, invoice.currency, today, today, invoice.bill_to, `Credit for invoice ${invoice.number}.`, now, now, actor.id, actor.id, invoice.id),
       // Same lines with the tax rates they were sent with: the credit mirrors the invoice exactly.
       ...lines.map((l) =>
         c.env.DB.prepare(
           `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, tax_labels, subtotal_minor, tax_minor, total_minor)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).bind(`${id}-${l.position}`, id, l.position, l.description, l.quantity_milli, l.unit_price_minor, l.tax_rate_ids, l.taxes, JSON.stringify(creditedLabels(l)), l.subtotal_minor, l.tax_minor, l.total_minor),
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${mine}`,
+        ).bind(`${id}-${l.position}`, id, l.position, l.description, l.quantity_milli, l.unit_price_minor, l.tax_rate_ids, l.taxes, JSON.stringify(creditedLabels(l)), l.subtotal_minor, l.tax_minor, l.total_minor, id),
       ),
       c.env.DB.prepare("UPDATE invoices SET subtotal_minor = ?, tax_minor = ?, total_minor = ?, taxes = ? WHERE id = ?").bind(invoice.subtotal_minor, invoice.tax_minor, invoice.total_minor, invoice.taxes, id),
-      auditStatement(c.env.DB, { actorId: actor.id, action: "credit_note.created", objectType: "invoice", objectId: id, detail: { credits: invoice.number } }),
-    ];
-    try {
-      await c.env.DB.batch(rest);
-    } catch (error) {
-      // No half-made draft is left to block the next try.
-      await c.env.DB.prepare("DELETE FROM invoices WHERE id = ? AND status = 'draft'").bind(id).run();
-      throw error;
+      auditStatementAfterChange(c.env.DB, { actorId: actor.id, action: "credit_note.created", objectType: "invoice", objectId: id, detail: { credits: invoice.number } }),
+    ]);
+    if (!header!.meta.changes) {
+      const other = await findExisting();
+      if (!other) throw new AppError(409, "busy", "Another credit note was being made at the same moment. Try again.");
+      return c.json({ invoice: await fullJson(c, await loadInvoice(c.env.DB, other.id)) });
     }
     return c.json({ invoice: await fullJson(c, await loadInvoice(c.env.DB, id)) }, 201);
   });
