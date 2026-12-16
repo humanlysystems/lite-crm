@@ -9,7 +9,6 @@ import {
   type OnCompleteDetail,
   actionableApproval,
   approveDocument,
-  colleaguesWithoutAccess,
   completionTaskSubject,
   documentView,
   outsideMailCount,
@@ -266,13 +265,13 @@ async function afterCompletion(db: D1Database, doc: DocumentRow, route: DocRoute
     .prepare("SELECT detail FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.final_emailed' ORDER BY at DESC, id DESC LIMIT 1")
     .bind(doc.id)
     .first<{ detail: string }>();
-  // With no recorded list (completed before it was kept, or its write failed), show the signers and Copies the
-  // completion would have chosen: never a colleague who is inactive or can't see the record.
-  const rowIds = emailed ? new Set((JSON.parse(emailed.detail) as { rowIds?: string[] }).rowIds ?? []) : null;
-  const gone = rowIds ? new Set<string>() : await colleaguesWithoutAccess(db, doc, route.map((r) => r.user_id));
-  const chosen = (r: DocRouteSummaryRow) => (rowIds ? rowIds.has(r.id) : (r.role === "sign" || r.role === "copy") && !(r.user_id && gone.has(r.user_id)));
-  const names = [...new Set(route.filter(chosen).map((r) => r.name || r.email))];
-  const items: AfterCompletionItem[] = [{ kind: "emailed", names, at: doc.completed_at ?? doc.updated_at }];
+  // Only a recorded list says who got the signed PDF (migration 0038 recorded one for every document completed
+  // before). Without one, its sending is still under way or the record failed, and the page shows no "emailed" line.
+  const items: AfterCompletionItem[] = [];
+  if (emailed) {
+    const rowIds = new Set((JSON.parse(emailed.detail) as { rowIds?: string[] }).rowIds ?? []);
+    items.push({ kind: "emailed", names: [...new Set(route.filter((r) => rowIds.has(r.id)).map((r) => r.name || r.email))], at: doc.completed_at ?? doc.updated_at });
+  }
   const { results } = await db
     .prepare("SELECT at, detail FROM audit_log WHERE object_type = 'document' AND object_id = ? AND action = 'document.on_complete' ORDER BY at, id")
     .bind(doc.id)

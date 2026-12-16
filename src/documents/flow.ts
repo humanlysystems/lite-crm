@@ -590,13 +590,13 @@ export async function completeDocument(env: Env, documentId: string): Promise<vo
   const rowIds = receiving.filter((r) => delivered.has(r.email)).map((r) => r.id);
   await auditStatement(env.DB, { actorId: null, action: "document.final_emailed", objectType: "document", objectId: doc.id, detail: { rowIds } }).run().catch(logEmail);
   const sender = await senderEmail(env.DB, doc);
-  if (sender && !recipients.includes(sender)) await emailSender(env, sender, doc.title, doc.id, "completed", "", "").catch(logEmail);
+  if (sender && !delivered.has(sender)) await emailSender(env, sender, doc.title, doc.id, "completed", "", "").catch(logEmail);
   await emitDocument(env, "document.completed", doc.id);
   await runOnComplete(env, doc);
 }
 
 /** Of these colleagues, those who are no longer active (or no longer exist) or can no longer see the document's record. */
-export async function colleaguesWithoutAccess(db: D1Database, doc: Pick<DocumentRow, "subject_type" | "subject_id">, ids: (string | null)[]): Promise<Set<string>> {
+async function colleaguesWithoutAccess(db: D1Database, doc: Pick<DocumentRow, "subject_type" | "subject_id">, ids: (string | null)[]): Promise<Set<string>> {
   const named = [...new Set(ids.filter((id): id is string => id !== null))];
   if (named.length === 0) return new Set();
   const { results } = await db

@@ -705,10 +705,10 @@ describe("the route and the signer", () => {
       expect(mailTo(s, colleague.email).some((m) => m.subject?.startsWith("Signed:"))).toBe(false);
       const after = (await json<{ afterCompletion: { kind: string; names?: string[] }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`)).body.afterCompletion;
       expect(after.find((i) => i.kind === "emailed")?.names).toEqual(["Dee Signer"]);
-      // Without the recorded list, the page still leaves out the colleague who can't see the record.
+      // Without the recorded list, the page claims no one was emailed.
       await s.env.DB.prepare("DELETE FROM audit_log WHERE action = 'document.final_emailed' AND object_id = ?").bind(doc.id).run();
-      const fallback = (await json<{ afterCompletion: { kind: string; names?: string[] }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`)).body.afterCompletion;
-      expect(fallback.find((i) => i.kind === "emailed")?.names).toEqual(["Dee Signer"]);
+      const unrecorded = (await json<{ afterCompletion: { kind: string }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`)).body.afterCompletion;
+      expect(unrecorded.some((i) => i.kind === "emailed")).toBe(false);
     } finally {
       await s.env.DB.prepare("DELETE FROM settings WHERE key = 'own_records_only'").run();
     }
