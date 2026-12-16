@@ -159,6 +159,14 @@ const GMAIL_LIST_PAGES = 10;
 const GMAIL_MIN_SPAN_MS = 60 * 60 * 1000;
 /** Gmail allows a mailbox 250 quota units a second and each header read costs 5, so they go 10 at a time. */
 const GMAIL_PARALLEL_READS = 10;
+/**
+ * When more than MESSAGES_PER_RUN emails share the second a read starts at, a run reads up to this many of them and
+ * then moves past that second. Without it the next run would list the same emails again and never move on.
+ */
+export const SAME_SECOND_LIMIT = 500;
+
+/** The start of the second after the one `at` falls in. */
+const nextSecond = (at: number): number => Math.floor(at / 1000) * 1000 + 1000;
 
 /** Runs `work` over `items` with at most `limit` running at once, keeping the order. */
 async function mapLimited<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
@@ -229,10 +237,8 @@ function gmailReader(accessToken: string): MailReader {
       }
       const { ids } = listed;
       const end = Math.min(start + span, now.getTime());
-      // The oldest ones first; the newer rest of the span waits for the next run.
-      const batch = ids.slice(-MESSAGES_PER_RUN);
       const headerNames = ["From", "To", "Cc", "Subject", "Message-ID"].map((h) => `metadataHeaders=${h}`).join("&");
-      const messages = await mapLimited(batch, GMAIL_PARALLEL_READS, async (id): Promise<ListedMessage> => {
+      const readHeaders = (some: string[]) => mapLimited(some, GMAIL_PARALLEL_READS, async (id): Promise<ListedMessage> => {
           const m = await get<{ id: string; internalDate: string; payload?: GmailPart }>(`${GMAIL}/messages/${id}?format=metadata&${headerNames}`);
           const headers = m.payload?.headers;
           return {
@@ -246,9 +252,20 @@ function gmailReader(accessToken: string): MailReader {
             hasAttachments: true,
           };
       });
+      // The oldest ones first; the newer rest of the span waits for the next run.
+      let batch = ids.slice(-MESSAGES_PER_RUN);
+      const messages = await readHeaders(batch);
       messages.sort((a, b) => a.at.localeCompare(b.at));
       // after: counts whole seconds, so the next run starts a second early and sees the rest of that second too.
-      const readUntil = ids.length > batch.length ? new Date(Math.max(start, Date.parse(messages.at(-1)!.at) - 1000)).toISOString() : caughtUpTo(since, end, now);
+      const resumeAt = () => Date.parse(messages.at(-1)!.at) - 1000;
+      if (ids.length > batch.length && resumeAt() <= start) {
+        // The whole batch sits in the first second: read more of it, then step past that second.
+        const more = ids.slice(-SAME_SECOND_LIMIT, -MESSAGES_PER_RUN);
+        messages.push(...(await readHeaders(more)));
+        messages.sort((a, b) => a.at.localeCompare(b.at));
+        batch = ids.slice(-SAME_SECOND_LIMIT);
+      }
+      const readUntil = ids.length > batch.length ? new Date(Math.max(resumeAt(), nextSecond(start))).toISOString() : caughtUpTo(since, end, now);
       return { messages, readUntil };
     },
     async content(message) {
@@ -272,10 +289,20 @@ function outlookReader(accessToken: string): MailReader {
     async list(since, now) {
       const filter = encodeURIComponent(`receivedDateTime ge ${since} and isDraft eq false`);
       const select = "id,subject,from,toRecipients,ccRecipients,internetMessageId,receivedDateTime,hasAttachments";
-      const page = await get<{ value: Array<{ id: string; subject?: string; from?: GraphPerson; toRecipients?: GraphPerson[]; ccRecipients?: GraphPerson[]; internetMessageId?: string; receivedDateTime: string; hasAttachments?: boolean }> }>(
-        `${GRAPH}/me/messages?$filter=${filter}&$orderby=receivedDateTime asc&$top=${MESSAGES_PER_RUN}&$select=${select}`,
-      );
-      const messages = page.value.map(
+      type GraphMessage = { id: string; subject?: string; from?: GraphPerson; toRecipients?: GraphPerson[]; ccRecipients?: GraphPerson[]; internetMessageId?: string; receivedDateTime: string; hasAttachments?: boolean };
+      type GraphPage = { value: GraphMessage[]; "@odata.nextLink"?: string };
+      let page = await get<GraphPage>(`${GRAPH}/me/messages?$filter=${filter}&$orderby=receivedDateTime asc&$top=${MESSAGES_PER_RUN}&$select=${select}`);
+      const listed = [...page.value];
+      const start = Date.parse(since);
+      const stuck = () => listed.length > 0 && Date.parse(listed.at(-1)!.receivedDateTime) <= start;
+      // A full page all at the second the read starts would be listed again next run: page on through that second.
+      // The next link is only followed on Graph's own host, since the access token goes with it.
+      while (stuck() && listed.length < SAME_SECOND_LIMIT && page["@odata.nextLink"]?.startsWith(`${GRAPH}/`)) {
+        page = await get<GraphPage>(page["@odata.nextLink"]);
+        listed.push(...page.value);
+      }
+      const more = Boolean(page["@odata.nextLink"]) || page.value.length === MESSAGES_PER_RUN;
+      const messages = listed.map(
         (m): ListedMessage => ({
           providerId: m.id,
           messageId: m.internetMessageId || `graph:${m.id}`,
@@ -287,7 +314,8 @@ function outlookReader(accessToken: string): MailReader {
           hasAttachments: Boolean(m.hasAttachments),
         }),
       );
-      const readUntil = messages.length === MESSAGES_PER_RUN ? messages.at(-1)!.at : caughtUpTo(since, now.getTime(), now);
+      const lastAt = messages.length ? Date.parse(messages.at(-1)!.at) : start;
+      const readUntil = more ? new Date(lastAt > start ? lastAt : nextSecond(start)).toISOString() : caughtUpTo(since, now.getTime(), now);
       return { messages, readUntil };
     },
     async content(message) {

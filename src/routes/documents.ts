@@ -36,6 +36,7 @@ import {
   subjectFacts,
 } from "../documents/repo";
 import { dataUrl } from "../invoices/images";
+import { takeSend } from "../email/send-allowance";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
@@ -523,7 +524,15 @@ export const documentRoutes = new Hono<AppEnv>()
     // Admins and Managers set templates' approval steps, so they may also change them on one document.
     const user = c.get("user");
     const mayChangeApproval = hasAnyRole(user, "admin", "manager");
-    return c.json(await fullJson(c, await sendDocument(c.env, c.req.param("id"), version, user.id, mayChangeApproval), facts));
+    const giveBack = await takeSend(c.env.DB, user.id, "document");
+    let sent;
+    try {
+      sent = await sendDocument(c.env, c.req.param("id"), version, user.id, mayChangeApproval);
+    } catch (error) {
+      await giveBack();
+      throw error;
+    }
+    return c.json(await fullJson(c, sent, facts));
   })
 
   // Approvers act on what's waiting for them whatever their role, like invoice approval.
@@ -542,7 +551,14 @@ export const documentRoutes = new Hono<AppEnv>()
 
   .post("/:id/remind", DOCUMENT_SENDERS, async (c) => {
     const { doc, facts } = await visibleDocument(c);
-    const count = await remindDocument(c.env, doc, c.get("user").id);
+    const giveBack = await takeSend(c.env.DB, c.get("user").id, "document_reminder");
+    let count;
+    try {
+      count = await remindDocument(c.env, doc, c.get("user").id);
+    } catch (error) {
+      await giveBack();
+      throw error;
+    }
     return c.json({ ...(await fullJson(c, await loadDocument(c.env.DB, doc.id), facts)), reminded: count });
   })
   .post("/:id/send-again", DOCUMENT_SENDERS, async (c) => {

@@ -47,6 +47,7 @@ import {
   viewPath,
 } from "../invoices/send";
 import { randomToken, sha256Hex } from "../lib/crypto";
+import { takeSend } from "../email/send-allowance";
 import { AppError } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { nowIso } from "../lib/time";
@@ -562,12 +563,16 @@ export const invoiceRoutes = new Hono<AppEnv>()
       return c.json({ invoice: await fullJson(c, await submitForApproval(c.env, invoice.id, version, c.get("user").id)) });
     }
     let delivered: InvoiceRow;
+    const giveBack = await takeSend(c.env.DB, c.get("user").id, "invoice");
     try {
       const { invoice: sent, viewToken } = await sendInvoice(c.env, invoice.id, version, c.get("user").id);
       delivered = await afterSend(c.env, sent, viewToken);
     } catch (error) {
       // Numbered and sent, but a step after the commit failed: still queue the email (or record why not).
-      if (!(error instanceof SendCommittedError)) throw error;
+      if (!(error instanceof SendCommittedError)) {
+        await giveBack();
+        throw error;
+      }
       delivered = await deliverCommittedSend(c.env, error);
     }
     // Numbered and sent by now: a failure building the reply is SENT_NOT_SHOWN, so the app reloads the invoice.
@@ -608,6 +613,8 @@ export const invoiceRoutes = new Hono<AppEnv>()
   .post("/:id/resend", INVOICE_WRITERS, async (c) => {
     const invoice = await visibleInvoice(c);
     if (!invoice.number) throw new AppError(409, "not_sent", "Send the invoice first.");
+    // Taken for good once the link is replaced: a queue failure after that still leaves Email again to retry.
+    const giveBack = await takeSend(c.env.DB, c.get("user").id, "invoice");
     const viewToken = randomToken();
     // Refused while the current email may be on its way (a live claim by its job), as for a new view link: that
     // email's link would die on arrival and the customer would get two. Checked in the same statement that replaces
@@ -620,7 +627,10 @@ export const invoiceRoutes = new Hono<AppEnv>()
     )
       .bind(viewTokenHash, nowIso(), viewTokenHash, invoice.id, claimStaleCutoff())
       .run();
-    if (replaced.meta.changes === 0) throw deliveryInProgress();
+    if (replaced.meta.changes === 0) {
+      await giveBack();
+      throw deliveryInProgress();
+    }
     // A queue failure is recorded as "Email not delivered" (Email again stays available), as on Send. Unlike
     // Send, nothing else happened on this request, so it is answered as an error rather than a success.
     // The old link is already gone, so every failure from here on answers EMAIL_NOT_QUEUED, which makes the page

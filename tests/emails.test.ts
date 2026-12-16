@@ -110,20 +110,25 @@ describe("sending email from a record", () => {
     expect(onContact.body.timeline.find((e) => e.type === "email")).toMatchObject({ subject: "Your proposal", sentTo: { email: "nora@riverbendauto.example" } });
   });
 
-  it("stops at the daily limit", async () => {
+  it("stops at the daily limit, counting sends and not mail that sync logged", async () => {
     const { env, cookie, user } = await sessionAs("sales");
     const lead = await newLead(env, cookie);
     const now = new Date().toISOString();
+    // Synced mail carries created_by and sent_to like a sent email, but it was read, not sent.
     await env.DB.batch(
       Array.from({ length: EMAILS_PER_DAY }, (_, i) =>
-        env.DB.prepare("INSERT INTO activities (id, type, subject, body, lead_id, sent_to, created_at, updated_at, created_by) VALUES (?, 'email', 'Hi', 'Hi', ?, 'x@y.example', ?, ?, ?)").bind(
-          `limit-${i}-${user.id}`,
+        env.DB.prepare("INSERT INTO activities (id, type, subject, body, lead_id, sent_to, created_at, updated_at, created_by, synced_from) VALUES (?, 'email', 'Hi', 'Hi', ?, 'x@y.example', ?, ?, ?, 'google')").bind(
+          `synced-${i}-${user.id}`,
           lead.id,
           now,
           now,
           user.id,
         ),
       ),
+    );
+    expect((await send(env, cookie, { kind: "lead", id: lead.id, to: lead.id, subject: "Hi", body: "Hi" })).status).toBe(201);
+    await env.DB.batch(
+      Array.from({ length: EMAILS_PER_DAY }, (_, i) => env.DB.prepare("INSERT INTO mail_sends (id, user_id, kind, at) VALUES (?, ?, 'invoice', ?)").bind(`limit-${i}-${user.id}`, user.id, now)),
     );
     const res = await send(env, cookie, { kind: "lead", id: lead.id, to: lead.id, subject: "Hi", body: "Hi" });
     expect(res.status).toBe(429);

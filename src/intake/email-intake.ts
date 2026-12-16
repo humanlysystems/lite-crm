@@ -41,17 +41,20 @@ export interface EmailReceivedJob {
   senderAuthenticated?: boolean;
 }
 
-/** Same binding, three keys: one sender, one sending domain, and every inbound message together. */
-function inboundLimitKeys(envelopeFrom: string): string[] {
+/**
+ * Same binding, up to three keys: one sender, one sending domain, and every stranger's message together.
+ * The envelope sender is chosen by whoever connects, so a per-address key alone is bypassed by rotating mailboxes.
+ * The domain key catches rotation within one domain; the global key caps a many-domain flood (it shares
+ * INTAKE_LIMITER's limit, which is ample for a small team's inbound mail). A teammate's own authenticated mail skips
+ * the global key, so a stranger's flood can't hold back the mail the team forwards.
+ */
+function inboundLimitKeys(envelopeFrom: string, teammate: boolean): string[] {
   const domain = envelopeFrom.split("@").at(-1) ?? "";
-  // The envelope sender is chosen by whoever connects, so a per-address key alone is bypassed by rotating
-  // mailboxes. The domain key catches rotation within one domain; the global key caps a many-domain flood
-  // (it shares INTAKE_LIMITER's limit, which is ample for a small team's inbound mail).
-  return [`mail:${envelopeFrom}`, `mail-domain:${domain}`, "email:all"];
+  return [`mail:${envelopeFrom}`, `mail-domain:${domain}`, ...(teammate ? [] : ["email:all"])];
 }
 
-async function withinInboundLimits(limiter: RateLimit, envelopeFrom: string): Promise<boolean> {
-  for (const key of inboundLimitKeys(envelopeFrom)) {
+async function withinInboundLimits(limiter: RateLimit, envelopeFrom: string, teammate: boolean): Promise<boolean> {
+  for (const key of inboundLimitKeys(envelopeFrom, teammate)) {
     const { success } = await limiter.limit({ key });
     if (!success) return false;
   }
@@ -69,26 +72,34 @@ function stripHeaderComments(value: string): string {
   return current;
 }
 
+/** The authserv-id Cloudflare Email Routing writes at the start of the Authentication-Results header it adds. */
+export const CLOUDFLARE_AUTHSERV_ID = "mx.cloudflare.net";
+
+/** The dmarc= results in one header's text. */
+const dmarcResults = (text: string): string[] =>
+  text
+    .split(/[;,]/)
+    .map((part) => part.trim())
+    .filter((part) => part.startsWith("dmarc="));
+
 /**
- * True only when the Authentication-Results header(s) report DMARC pass for exactly `domain`.
+ * True only when Cloudflare's own Authentication-Results header reports DMARC pass for exactly `domain`.
  *
- * Deliberately conservative: a sender can put its own Authentication-Results header in the message, so every
- * dmarc= result present must be "pass" with header.from equal to `domain`; any other dmarc result, a missing
- * header.from, or no dmarc result at all counts as not authenticated. Several headers arrive joined with ", ".
+ * Several headers arrive joined with ", ", newest first, and Cloudflare adds its header on top of whatever the sender
+ * wrote. Only that first header is trusted, and only when it names Cloudflare's authserv-id: a sender can write a
+ * header that claims a pass, but never ahead of Cloudflare's. As before, every dmarc= result anywhere must also be a
+ * pass for `domain`, so a contradicting result still counts as not authenticated.
  */
 export function dmarcPassedFor(authenticationResults: string | null, domain: string): boolean {
   if (!authenticationResults || !domain) return false;
   const expectedDomain = domain.toLowerCase();
-  const results = stripHeaderComments(authenticationResults.toLowerCase())
-    .split(/[;,]/)
-    .map((part) => part.trim())
-    .filter((part) => part.startsWith("dmarc="));
-  if (results.length === 0) return false;
-  return results.every((result) => {
-    const verdict = result.match(/^dmarc=([a-z]+)/)?.[1];
-    const headerFrom = result.match(/\bheader\.from=([^\s;,]+)/)?.[1];
-    return verdict === "pass" && headerFrom === expectedDomain;
-  });
+  const text = stripHeaderComments(authenticationResults.toLowerCase());
+  // A header starts with its authserv-id and a ";", so a ", " followed by "<id>;" starts the next one.
+  const first = text.split(/,\s*(?=[^\s;,=]+\s*;)/)[0]!.trim();
+  if (first.split(";")[0]!.trim() !== CLOUDFLARE_AUTHSERV_ID) return false;
+  const passes = (result: string) => result.match(/^dmarc=([a-z]+)/)?.[1] === "pass" && result.match(/\bheader\.from=([^\s;,]+)/)?.[1] === expectedDomain;
+  const fromCloudflare = dmarcResults(first);
+  return fromCloudflare.length > 0 && fromCloudflare.every(passes) && dmarcResults(text).every(passes);
 }
 
 /**
@@ -101,14 +112,15 @@ export async function receiveEmail(message: ForwardableEmailMessage, env: Env): 
   if (!addresses.includes(to)) return message.setReject("Unknown recipient");
   if (message.rawSize > MAX_EMAIL_BYTES) return message.setReject("Message too large");
   const envelopeFrom = message.from.trim().toLowerCase();
-  if (!(await withinInboundLimits(env.INTAKE_LIMITER, envelopeFrom))) {
+  // Recorded now because only the email() event sees Cloudflare's verdict; processEmail decides with it.
+  const senderDomain = envelopeFrom.split("@").at(-1) ?? "";
+  const senderAuthenticated = dmarcPassedFor(message.headers.get("Authentication-Results"), senderDomain);
+  const teammate = senderAuthenticated && (await activeUserByEmail(env.DB, envelopeFrom)) !== null;
+  if (!(await withinInboundLimits(env.INTAKE_LIMITER, envelopeFrom, teammate))) {
     // Thrown, not setReject(): setReject is a permanent 5xx and the sender would never retry. An uncaught error
     // gives a temporary 4xx, so mail delayed by a flood (ours to a stranger's limit, or the global one) still arrives.
     throw new InboundLimitReached();
   }
-  // Recorded now because only the email() event sees Cloudflare's verdict; processEmail decides with it.
-  const senderDomain = envelopeFrom.split("@").at(-1) ?? "";
-  const senderAuthenticated = dmarcPassedFor(message.headers.get("Authentication-Results"), senderDomain);
 
   // The raw stream can be read once; buffer it (≤ 10 MB) so R2 gets a body of known length.
   const raw = await new Response(message.raw).arrayBuffer();
