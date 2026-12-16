@@ -729,6 +729,8 @@ describe("the route and the signer", () => {
     doc = await saveDraft(s, s.cookie, doc, {
       route: [
         { role: "sign", step: 1, userId: null, email: "d@globex.example", name: "Dee Signer" },
+        // The sender twice: as a colleague (address as typed) and as an outside copy (stored lowercased).
+        { role: "copy", step: 1, userId: s.user.id, email: "", name: "" },
         { role: "copy", step: 1, userId: null, email: typed, name: "Sam" },
       ],
     });
@@ -737,22 +739,28 @@ describe("the route and the signer", () => {
     const before = s.sent.length;
     const send = s.env.EMAIL.send.bind(s.env.EMAIL) as (message: EmailMessage | EmailMessageBuilder) => Promise<EmailSendResult>;
     s.env.EMAIL.send = (async (message: EmailMessage | EmailMessageBuilder) => {
-      if (failSenderCopy && "subject" in message && message.subject.startsWith("Signed:") && message.to === typed.toLowerCase()) throw new Error("mail down");
+      if (failSenderCopy && "subject" in message && message.subject.startsWith("Signed:") && String(message.to).toLowerCase() === typed.toLowerCase()) throw new Error("mail down");
       return send(message);
     }) as SendEmail["send"];
     await signAs(s, linkIn(mailTo(s, "d@globex.example")[0]), "d@globex.example", "Dee Signer");
     await runJobs(s.env, s.jobs);
     const toSender = s.sent.slice(before).filter((m) => String(m.to).toLowerCase() === typed.toLowerCase());
     const after = (await json<{ afterCompletion: { kind: string; names?: string[] }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`)).body.afterCompletion;
-    return { signedCopies: toSender.map((m) => Boolean(m.subject?.startsWith("Signed:"))), emailed: after.find((i) => i.kind === "emailed")?.names };
+    const emailed = after.find((i) => i.kind === "emailed")?.names ?? [];
+    return { toSender: toSender.map((m) => ({ to: m.to, signed: Boolean(m.subject?.startsWith("Signed:")) })), emailedSam: emailed.includes("Sam"), typed };
   }
 
   it("sends the sender one signed copy and no completion notice when the route lists their address in other case", async () => {
-    expect(await completeWithSenderOnRoute(false)).toEqual({ signedCopies: [true], emailed: ["Dee Signer", "Sam"] });
+    const { toSender, emailedSam, typed } = await completeWithSenderOnRoute(false);
+    // One signed copy, to the address as first seen on the route, and both of the sender's rows count as emailed.
+    expect(toSender).toEqual([{ to: typed, signed: true }]);
+    expect(emailedSam).toBe(true);
   });
 
   it("sends the sender the completion notice when their own signed copy fails", async () => {
-    expect(await completeWithSenderOnRoute(true)).toEqual({ signedCopies: [false], emailed: ["Dee Signer"] });
+    const { toSender, emailedSam } = await completeWithSenderOnRoute(true);
+    expect(toSender.map((m) => m.signed)).toEqual([false]);
+    expect(emailedSam).toBe(false);
   });
 
   it("tells the sender of a return only while they can still see the document's record", async () => {

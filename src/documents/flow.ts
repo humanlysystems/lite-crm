@@ -581,9 +581,12 @@ export async function completeDocument(env: Env, documentId: string): Promise<vo
   const goneIds = await colleaguesWithoutAccess(env.DB, doc, route.map((r) => r.user_id));
   const receiving = route.filter((r) => (r.role === "sign" || r.role === "copy") && !(r.user_id && goneIds.has(r.user_id)) && r.email);
   // Colleague rows carry the address as the user typed it and outside rows a lowercased one, so one person can show up
-  // in two cases: compare addresses in lowercase.
-  const addressKey = (email: string) => email.toLowerCase();
-  const recipients = [...new Map(receiving.map((r) => [addressKey(r.email), r.email])).values()];
+  // in two cases: compare addresses with ASCII letters lowercased. Only A-Z is folded, so no Unicode case mapping
+  // (the Kelvin sign to "k", say) can merge two different addresses. Each address is sent to once, spelled as first seen.
+  const addressKey = (email: string) => email.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  const recipientsByKey = new Map<string, string>();
+  for (const r of receiving) if (!recipientsByKey.has(addressKey(r.email))) recipientsByKey.set(addressKey(r.email), r.email);
+  const recipients = [...recipientsByKey.values()];
   const delivered = new Set<string>();
   for (const to of recipients) {
     await emailFinal(env, to, doc.title, bytes).then(() => delivered.add(addressKey(to)), logEmail);
