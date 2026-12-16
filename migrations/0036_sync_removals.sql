@@ -8,5 +8,6 @@ CREATE TABLE synced_email_removals (
   PRIMARY KEY (message_key, user_id)
 );
 
--- How far into the second at synced_until the sync has read, when that second holds more emails than one run reads.
-ALTER TABLE mailboxes ADD COLUMN synced_offset INTEGER NOT NULL DEFAULT 0;
+-- The provider ids read so far of the second at synced_until, when that second holds more emails than one run reads
+-- (a JSON array; empty otherwise).
+ALTER TABLE mailboxes ADD COLUMN synced_seen TEXT NOT NULL DEFAULT '[]';

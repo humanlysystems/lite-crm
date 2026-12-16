@@ -540,7 +540,10 @@ export const documentRoutes = new Hono<AppEnv>()
     try {
       sent = await sendDocument(c.env, c.req.param("id"), version, user.id, mayChangeApproval);
     } catch (error) {
-      await giveBack();
+      // Given back only when the Send never committed: a read failing after it leaves the document sent, and its
+      // emails still go out. If this read fails too, they are given back.
+      const now = await c.env.DB.prepare("SELECT status, version FROM documents WHERE id = ?").bind(doc.id).first<{ status: string; version: number }>().catch(() => null);
+      if (!(now && now.status !== "draft" && now.version === version + 1)) await giveBack();
       throw error;
     }
     return c.json(await fullJson(c, sent, facts));

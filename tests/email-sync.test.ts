@@ -311,7 +311,7 @@ describe("syncing", () => {
     // The claim row went away (a run that failed let it go), while the copy stayed on the timeline.
     await env.DB.prepare("DELETE FROM synced_emails WHERE mailbox_id = ?").bind(mailbox.id).run();
     expect((await json(env, admin.cookie, "DELETE", `/api/email-sync/emails/${entry!.id}`)).status).toBe(200);
-    await env.DB.prepare("UPDATE mailboxes SET synced_until = ?, synced_offset = 0 WHERE id = ?").bind(new Date(Date.now() - 86_400_000).toISOString(), mailbox.id).run();
+    await env.DB.prepare("UPDATE mailboxes SET synced_until = ?, synced_seen = '[]' WHERE id = ?").bind(new Date(Date.now() - 86_400_000).toISOString(), mailbox.id).run();
     expect(await syncMailbox(env, mailbox.id)).toBe(0);
     expect(await timeline(env, admin.cookie, `/api/leads/${lead.body.lead.id}`)).toHaveLength(0);
   });
@@ -526,20 +526,49 @@ describe("reading a busy second", () => {
       const url = decodeURIComponent(input instanceof Request ? input.url : String(input));
       if (!url.startsWith("https://graph.microsoft.com/v1.0/me/messages?")) throw new Error(`unexpected outbound fetch in a test: ${url}`);
       const skip = Number(url.match(/\$skip=(\d+)/)?.[1] ?? 0);
-      const page = inSecond.slice(skip, skip + MESSAGES_PER_RUN);
+      const top = Number(url.match(/\$top=(\d+)/)?.[1] ?? MESSAGES_PER_RUN);
+      const page = inSecond.slice(skip, skip + top);
       return Response.json({ value: page, ...(skip + page.length < inSecond.length ? { "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/messages?next" } : {}) });
     });
     const reader = mailReader("microsoft", "a");
     const seen: string[] = [];
     let read = await reader.list(since, now);
     seen.push(...read.messages.map((m) => m.providerId));
-    while (read.offset > 0) {
+    while (read.seen.length > 0) {
       expect(read.readUntil).toBe(since);
-      read = await reader.list(read.readUntil, now, read.offset);
+      read = await reader.list(read.readUntil, now, read.seen);
       seen.push(...read.messages.map((m) => m.providerId));
     }
     expect(new Set(seen).size).toBe(inSecond.length);
     expect(read.readUntil).toBe("2026-12-01T10:00:01.000Z");
+  });
+
+  it("reads a Gmail second too busy for one listing from its true oldest emails, missing none", async () => {
+    const count = 6000;
+    const start = Date.parse(since);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const gmail = "https://gmail.googleapis.com/gmail/v1/users/me";
+      if (url.startsWith(`${gmail}/messages?`)) {
+        // Newest first, 500 a page.
+        const from = Number(new URL(url).searchParams.get("pageToken") ?? 0);
+        const ids = Array.from({ length: Math.min(500, count - from) }, (_, i) => ({ id: `g${count - 1 - (from + i)}` }));
+        return Response.json({ messages: ids, ...(from + 500 < count ? { nextPageToken: String(from + 500) } : {}) });
+      }
+      const one = url.match(/\/messages\/(g\d+)\?format=metadata/);
+      if (one) return Response.json({ id: one[1], internalDate: String(start + 200), payload: { headers: [] } });
+      throw new Error(`unexpected outbound fetch in a test: ${url}`);
+    });
+    const reader = mailReader("google", "a");
+    let read = await reader.list(since, now);
+    // The first run reads the oldest ones.
+    expect(read.messages.map((m) => m.providerId)).toContain("g0");
+    const seen = new Set(read.messages.map((m) => m.providerId));
+    for (let runs = 0; read.seen.length > 0 && runs < 100; runs++) {
+      read = await reader.list(read.readUntil, now, read.seen);
+      read.messages.forEach((m) => seen.add(m.providerId));
+    }
+    expect(seen.size).toBe(count);
   });
 
   it("misses no Outlook email of a busy second when ones already read are deleted between runs", async () => {
@@ -549,18 +578,19 @@ describe("reading a busy second", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
       const url = decodeURIComponent(input instanceof Request ? input.url : String(input));
       const skip = Number(url.match(/\$skip=(\d+)/)?.[1] ?? 0);
-      const page = inSecond.slice(skip, skip + MESSAGES_PER_RUN);
+      const top = Number(url.match(/\$top=(\d+)/)?.[1] ?? MESSAGES_PER_RUN);
+      const page = inSecond.slice(skip, skip + top);
       return Response.json({ value: page, ...(skip + page.length < inSecond.length ? { "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/messages?next" } : {}) });
     });
     const reader = mailReader("microsoft", "a");
     const seen = new Set<string>();
     let read = await reader.list(since, now);
     read.messages.forEach((m) => seen.add(m.providerId));
-    while (read.offset > 0) {
-      // Five already-read emails deleted before every later run.
-      const gone = new Set([...seen].slice(0, 5));
+    while (read.seen.length > 0) {
+      // More already-read emails deleted before every later run than any fixed overlap would cover.
+      const gone = new Set([...seen].slice(0, 40));
       inSecond = inSecond.filter((m) => !gone.has(m.id));
-      read = await reader.list(read.readUntil, now, read.offset);
+      read = await reader.list(read.readUntil, now, read.seen);
       read.messages.forEach((m) => seen.add(m.providerId));
     }
     expect(all.filter((id) => !seen.has(id))).toEqual([]);
@@ -581,8 +611,8 @@ describe("reading a busy second", () => {
     const seen: string[] = [];
     let read = await reader.list(since, now);
     seen.push(...read.messages.map((m) => m.providerId));
-    while (read.offset > 0) {
-      read = await reader.list(read.readUntil, now, read.offset);
+    while (read.seen.length > 0) {
+      read = await reader.list(read.readUntil, now, read.seen);
       seen.push(...read.messages.map((m) => m.providerId));
     }
     expect(new Set(seen).size).toBe(count);

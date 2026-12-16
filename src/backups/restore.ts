@@ -1,4 +1,4 @@
-import { auditStatement } from "../audit";
+import { auditStatementAfterChange } from "../audit";
 import { emailHash, eraseSubject } from "../privacy/subject";
 import { MINUTE, iso, nowIso } from "../lib/time";
 import { STALE_AFTER_MS, claimBeforeRestoreBackup, readBackupFile, writeBackup } from "./create";
@@ -70,9 +70,12 @@ export async function runRestore(env: Pick<Env, "DB" | "FILES" | "AUTH_SECRET">,
 }
 
 export async function finish(db: D1Database, restore: Pick<RestoreRow, "id" | "backup_id" | "started_by">, status: "done" | "failed", detail: RestoreDetail): Promise<void> {
+  // A restore fails only while it is still running: once its batch has put the data back ('restored'), only erasing
+  // again may end it, or a late failure from another run would lift the pause with erased people back in the data.
+  const from = status === "failed" ? "status = 'running'" : "status IN ('running', 'restored')";
   await db.batch([
-    db.prepare("UPDATE backup_restores SET status = ?, finished_at = ?, detail = ? WHERE id = ?").bind(status, nowIso(), JSON.stringify(detail), restore.id),
-    auditStatement(db, { actorId: restore.started_by, action: status === "done" ? "backup.restored" : "backup.restore_failed", objectType: "backup", objectId: restore.backup_id, detail: { ...detail } }),
+    db.prepare(`UPDATE backup_restores SET status = ?, finished_at = ?, detail = ? WHERE id = ? AND ${from}`).bind(status, nowIso(), JSON.stringify(detail), restore.id),
+    auditStatementAfterChange(db, { actorId: restore.started_by, action: status === "done" ? "backup.restored" : "backup.restore_failed", objectType: "backup", objectId: restore.backup_id, detail: { ...detail } }),
   ]);
 }
 

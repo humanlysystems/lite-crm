@@ -139,19 +139,20 @@ export interface MessageContent {
   attachments: string[];
 }
 
-/** One listing: the emails, and where the next read starts (`readUntil`, and `offset` emails into that second). */
+/** One listing: the emails, and where the next read starts (`readUntil`, and inside a busy second, what is read of it). */
 export interface MailListing {
   messages: ListedMessage[];
   readUntil: string;
-  offset: number;
+  /** Inside a second with more emails than one run reads: the provider ids of that second read so far. */
+  seen: string[];
 }
 
 export interface MailReader {
   /**
-   * Emails after `since`, oldest first. `offset` above 0 means the read is inside a second holding more emails than
-   * one run reads: it skips the first `offset` emails of that second and goes on from there.
+   * Emails after `since`, oldest first. A non-empty `seen` means the read is inside a second holding more emails than
+   * one run reads: it lists that whole second and goes on with the emails not in `seen`.
    */
-  list(since: string, now: Date, offset?: number): Promise<MailListing>;
+  list(since: string, now: Date, seen?: readonly string[]): Promise<MailListing>;
   content(message: ListedMessage): Promise<MessageContent>;
 }
 
@@ -169,16 +170,22 @@ const GMAIL_LIST_PAGES = 10;
 const GMAIL_MIN_SPAN_MS = 60 * 60 * 1000;
 /** Gmail allows a mailbox 250 quota units a second and each header read costs 5, so they go 10 at a time. */
 const GMAIL_PARALLEL_READS = 10;
-/** A second ends the busy read when this many emails have been read in it, or a listing came back short. */
-const secondDone = (offset: number, read: number) => (read < MESSAGES_PER_RUN ? { offset: 0, done: true } : { offset: offset + read, done: false });
 /**
- * A busy second is read again from this many emails before where the last run stopped: an email deleted since then
- * shifts the rest of the second back, and reading a little again (never logged twice) keeps any from being skipped.
+ * The next emails of a busy second not read yet. Picked by id, not position: emails deleted or added since the last
+ * run can't make one be skipped. Ends the second once none are left after these.
  */
-const BUSY_SECOND_REREAD = 20;
-const busySkip = (offset: number) => Math.max(0, offset - BUSY_SECOND_REREAD);
+function nextInBusySecond<T>(listed: readonly T[], idOf: (item: T) => string, seen: readonly string[], at: number, since: string) {
+  const read = new Set(seen);
+  const unread = listed.filter((item) => !read.has(idOf(item)));
+  const batch = unread.slice(0, MESSAGES_PER_RUN);
+  const more = unread.length > batch.length;
+  return { batch, readUntil: more ? since : new Date(nextSecond(at)).toISOString(), seen: more ? [...seen, ...batch.map(idOf)] : [] };
+}
 /** A busy second is listed whole, unlike a span: the listing can't be narrowed further. Past this many pages, it stops. */
 const GMAIL_BUSY_SECOND_PAGES = 200;
+/** Microsoft lists a busy second in pages of this many, up to GRAPH_BUSY_SECOND_PAGES of them. */
+const GRAPH_PAGE = 1000;
+const GRAPH_BUSY_SECOND_PAGES = 100;
 
 /** The start of the second after the one `at` falls in. */
 const nextSecond = (at: number): number => Math.floor(at / 1000) * 1000 + 1000;
@@ -241,7 +248,7 @@ async function listGmailIds(get: <T>(url: string) => Promise<T>, start: number, 
 function gmailReader(accessToken: string): MailReader {
   const get = <T>(url: string) => getJson<T>("google", accessToken, url);
   return {
-    async list(since, now, offset = 0) {
+    async list(since, now, seen = []) {
       const headerNames = ["From", "To", "Cc", "Subject", "Message-ID"].map((h) => `metadataHeaders=${h}`).join("&");
       const readHeaders = (some: string[]) => mapLimited(some, GMAIL_PARALLEL_READS, async (id): Promise<ListedMessage> => {
           const m = await get<{ id: string; internalDate: string; payload?: GmailPart }>(`${GMAIL}/messages/${id}?format=metadata&${headerNames}`);
@@ -258,7 +265,7 @@ function gmailReader(accessToken: string): MailReader {
           };
       });
       const start = Date.parse(since);
-      if (offset > 0) return readBusySecond(start, offset);
+      if (seen.length > 0) return readBusySecond(start);
       let span = GMAIL_SPAN_MS;
       let listed = await listGmailIds(get, start, Math.min(start + span, now.getTime()));
       // Gmail lists newest first, so a cut-off listing would lose the oldest emails: list a shorter span instead.
@@ -266,6 +273,9 @@ function gmailReader(accessToken: string): MailReader {
         span /= 4;
         listed = await listGmailIds(get, start, Math.min(start + span, now.getTime()));
       }
+      // Still cut off at the shortest span: list it whole, so the oldest emails read first really are the oldest.
+      if (listed.cutOff) listed = await listGmailIds(get, start, Math.min(start + span, now.getTime()), GMAIL_BUSY_SECOND_PAGES);
+      if (listed.cutOff) throw new Error("Too many emails in one hour to list");
       const { ids } = listed;
       const end = Math.min(start + span, now.getTime());
       // The oldest ones first; the newer rest of the span waits for the next run.
@@ -275,26 +285,22 @@ function gmailReader(accessToken: string): MailReader {
       // after: counts whole seconds, so the next run starts a second early and sees the rest of that second too.
       const resumeAt = Date.parse(messages.at(-1)?.at ?? since) - 1000;
       // The whole batch sits in the first second: the next runs read the rest of that second, page by page.
-      if (ids.length > batch.length && resumeAt <= start) return { messages, readUntil: since, offset: batch.length };
+      if (ids.length > batch.length && resumeAt <= start) return { messages, readUntil: since, seen: batch };
       const readUntil = ids.length > batch.length ? new Date(Math.max(resumeAt, nextSecond(start))).toISOString() : caughtUpTo(since, end, now);
-      return { messages, readUntil, offset: 0 };
+      return { messages, readUntil, seen: [] };
 
       /**
-       * The next MESSAGES_PER_RUN emails of the second at `start`, oldest first. Gmail lists newest first and keeps
-       * that order between listings, so skipping the oldest picks up where the last run stopped (BUSY_SECOND_REREAD). The listing
-       * starts at the same bound as the run that found the busy second, so its oldest emails are the same ones; it ends
-       * two seconds on, since after: and before: round to whole seconds.
+       * The next emails of the second at `start` not read yet, oldest first. The listing ends two seconds on, since
+       * after: and before: round to whole seconds; the next second's emails read here are never logged twice.
        */
-      async function readBusySecond(at: number, offset: number): Promise<MailListing> {
+      async function readBusySecond(at: number): Promise<MailListing> {
         const listed = await listGmailIds(get, at, at + 2000, GMAIL_BUSY_SECOND_PAGES);
         // Newest first, so a cut-off listing lacks the oldest: stop here rather than move past emails never read.
         if (listed.cutOff) throw new Error("Too many emails in one second to list");
-        const inSecond = listed.ids.reverse();
-        const skip = busySkip(offset);
-        const page = await readHeaders(inSecond.slice(skip, skip + MESSAGES_PER_RUN));
+        const next = nextInBusySecond(listed.ids.reverse(), (id) => id, seen, at, since);
+        const page = await readHeaders(next.batch);
         page.sort((a, b) => a.at.localeCompare(b.at));
-        const next = secondDone(skip, page.length);
-        return { messages: page, readUntil: next.done ? new Date(nextSecond(at)).toISOString() : new Date(at).toISOString(), offset: next.offset };
+        return { messages: page, readUntil: next.readUntil, seen: next.seen };
       }
     },
     async content(message) {
@@ -315,7 +321,7 @@ const graphPerson = (p: GraphPerson | undefined): MailPerson | null => (p?.email
 function outlookReader(accessToken: string): MailReader {
   const get = <T>(url: string, headers?: Record<string, string>) => getJson<T>("microsoft", accessToken, url, headers);
   return {
-    async list(since, now, offset = 0) {
+    async list(since, now, seen = []) {
       const start = Date.parse(since);
       const select = "id,subject,from,toRecipients,ccRecipients,internetMessageId,receivedDateTime,hasAttachments";
       type GraphMessage = { id: string; subject?: string; from?: GraphPerson; toRecipients?: GraphPerson[]; ccRecipients?: GraphPerson[]; internetMessageId?: string; receivedDateTime: string; hasAttachments?: boolean };
@@ -330,14 +336,19 @@ function outlookReader(accessToken: string): MailReader {
         cc: (m.ccRecipients ?? []).flatMap((p) => graphPerson(p) ?? []),
         hasAttachments: Boolean(m.hasAttachments),
       });
-      if (offset > 0) {
-        // Inside a second with more emails than one run reads: the next page of that second only.
+      if (seen.length > 0) {
+        // Inside a second with more emails than one run reads: the whole second is listed, page by page.
         const end = new Date(nextSecond(start)).toISOString();
         const filter = encodeURIComponent(`receivedDateTime ge ${since} and receivedDateTime lt ${end} and isDraft eq false`);
-        const skip = busySkip(offset);
-        const page = await get<GraphPage>(`${GRAPH}/me/messages?$filter=${filter}&$orderby=receivedDateTime asc&$top=${MESSAGES_PER_RUN}&$skip=${skip}&$select=${select}`);
-        const next = secondDone(skip, page.value.length);
-        return { messages: page.value.map(toListed), readUntil: next.done ? end : since, offset: next.offset };
+        const inSecond: GraphMessage[] = [];
+        for (let page = 0; ; page++) {
+          if (page === GRAPH_BUSY_SECOND_PAGES) throw new Error("Too many emails in one second to list");
+          const { value } = await get<GraphPage>(`${GRAPH}/me/messages?$filter=${filter}&$orderby=receivedDateTime asc&$top=${GRAPH_PAGE}&$skip=${page * GRAPH_PAGE}&$select=${select}`);
+          inSecond.push(...value);
+          if (value.length < GRAPH_PAGE) break;
+        }
+        const next = nextInBusySecond(inSecond, (m) => m.id, seen, start, since);
+        return { messages: next.batch.map(toListed), readUntil: next.readUntil, seen: next.seen };
       }
       const filter = encodeURIComponent(`receivedDateTime ge ${since} and isDraft eq false`);
       const page = await get<GraphPage>(`${GRAPH}/me/messages?$filter=${filter}&$orderby=receivedDateTime asc&$top=${MESSAGES_PER_RUN}&$select=${select}`);
@@ -345,9 +356,9 @@ function outlookReader(accessToken: string): MailReader {
       const more = Boolean(page["@odata.nextLink"]) || page.value.length === MESSAGES_PER_RUN;
       const lastAt = messages.length ? Date.parse(messages.at(-1)!.at) : start;
       // A full page all at the second the read starts: the next runs read the rest of that second, page by page.
-      if (more && lastAt <= start) return { messages, readUntil: since, offset: messages.length };
+      if (more && lastAt <= start) return { messages, readUntil: since, seen: messages.map((m) => m.providerId) };
       const readUntil = more ? new Date(lastAt).toISOString() : caughtUpTo(since, now.getTime(), now);
-      return { messages, readUntil, offset: 0 };
+      return { messages, readUntil, seen: [] };
     },
     async content(message) {
       // uniqueBody is the new part of a reply, without the quoted thread, as text.

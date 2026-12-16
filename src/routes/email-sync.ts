@@ -128,7 +128,7 @@ async function saveMailbox(c: Context<AppEnv>, provider: Provider, address: stri
          VALUES (?, ?, ?, ?, ?, 'on', ?, ?, ?)
          ON CONFLICT (user_id) DO UPDATE SET provider = excluded.provider, address = excluded.address, refresh_token = excluded.refresh_token,
            state = 'on', state_changed_at = excluded.state_changed_at, synced_until = ${sameMailbox ? "mailboxes.synced_until" : "excluded.synced_until"},
-           synced_offset = ${sameMailbox ? "mailboxes.synced_offset" : "0"},
+           synced_seen = ${sameMailbox ? "mailboxes.synced_seen" : "'[]'"},
            connected_at = excluded.connected_at`,
       )
       .bind(id, user.id, provider, address, sealed, now, backfillFrom, now),

@@ -32,7 +32,8 @@ export interface MailboxRow {
   state: "on" | "paused" | "stopped";
   state_changed_at: string | null;
   synced_until: string;
-  synced_offset: number;
+  /** JSON array of provider ids: what is read so far of a busy second at synced_until (providers.ts MailListing). */
+  synced_seen: string;
   last_synced_at: string | null;
   excluded: string;
   connected_at: string;
@@ -315,6 +316,16 @@ async function refreshLatest(env: Env, mailbox: MailboxRow) {
  * One run for one mailbox. Does nothing for a mailbox that is paused, stopped or gone, or whose owner was deactivated
  * or no longer has Admin, Manager or Sales. Returns how many emails it logged.
  */
+/** The stored ids read of a busy second; anything unreadable starts the second over (read again, never logged twice). */
+function parseSeen(stored: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(stored);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function syncMailbox(env: Env, mailboxId: string, now = new Date()): Promise<number> {
   const db = env.DB;
   const mailbox = await db.prepare("SELECT * FROM mailboxes WHERE id = ?").bind(mailboxId).first<MailboxRow>();
@@ -324,7 +335,7 @@ export async function syncMailbox(env: Env, mailboxId: string, now = new Date())
 
   let logged = 0;
   let readUntil = mailbox.synced_until;
-  let offset = mailbox.synced_offset;
+  let seen: string[] = [];
   try {
     const tokens = await refreshLatest(env, mailbox);
     if (tokens.refreshToken) {
@@ -344,10 +355,10 @@ export async function syncMailbox(env: Env, mailboxId: string, now = new Date())
       isColleague: (address) => teammates.has(address) || isExcluded(address, colleagues),
       isBlocked: (address) => isExcluded(address, blocked),
     };
-    const read = await reader.list(mailbox.synced_until, now, mailbox.synced_offset);
+    const read = await reader.list(mailbox.synced_until, now, parseSeen(mailbox.synced_seen));
     for (const message of read.messages) logged += await logMessage(run, message);
     readUntil = read.readUntil;
-    offset = read.offset;
+    seen = read.seen;
   } catch (error) {
     if (error instanceof MailboxAccessEnded) {
       await stopMailbox(env, mailbox, owner);
@@ -356,13 +367,15 @@ export async function syncMailbox(env: Env, mailboxId: string, now = new Date())
     throw error;
   }
   // Never moves back: a slow run that overlapped a newer one can't make the next run read everything again. Every
-  // expression reads the row as it was, so the offset follows the position it belongs to.
+  // expression reads the row as it was, so the ids read follow the second they belong to. Two runs in the same
+  // second keep the last one's: at worst some emails are read again, and none is logged twice.
+  const seenJson = JSON.stringify(seen);
   await db
     .prepare(
-      `UPDATE mailboxes SET synced_offset = CASE WHEN ? > synced_until THEN ? WHEN ? = synced_until THEN max(synced_offset, ?) ELSE synced_offset END,
+      `UPDATE mailboxes SET synced_seen = CASE WHEN ? >= synced_until THEN ? ELSE synced_seen END,
               synced_until = max(synced_until, ?), last_synced_at = ? WHERE id = ?`,
     )
-    .bind(readUntil, offset, readUntil, offset, readUntil, now.toISOString(), mailbox.id)
+    .bind(readUntil, seenJson, readUntil, now.toISOString(), mailbox.id)
     .run();
   return logged;
 }

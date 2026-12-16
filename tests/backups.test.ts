@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readBackupFile } from "../src/backups/create";
 import { KEPT_AS_NOW, backedUpTables } from "../src/backups/tables";
 import { runScheduledBackups } from "../src/backups/schedule";
+import { finish } from "../src/backups/restore";
 import { handleJobs, type Job } from "../src/jobs/queue";
 import { ageSessions, call, json, seedUser, sessionAs, signIn } from "./helpers";
 
@@ -331,6 +332,16 @@ describe("backups", () => {
     const left = await admin.env.DB.prepare("SELECT id FROM activities WHERE id IN ('for-all', 'for-rep', 'kept')").all<{ id: string }>();
     expect(left.results.map((r) => r.id)).toEqual(["kept"]);
     expect(await admin.env.DB.prepare("SELECT 1 FROM synced_emails WHERE message_key = 'k-all' AND removed_at IS NOT NULL").first()).not.toBeNull();
+  });
+
+  it("a late failure can't end a restore whose data is back but not yet erased again", async () => {
+    const admin = await sessionAs("admin");
+    await admin.env.DB.prepare("INSERT INTO backup_restores (id, backup_id, status, started_by, started_at) VALUES ('late', 'b-late', 'restored', ?, ?)").bind(admin.user.id, new Date().toISOString()).run();
+    await finish(admin.env.DB, { id: "late", backup_id: "b-late", started_by: admin.user.id }, "failed", { error: "late" });
+    const row = await admin.env.DB.prepare("SELECT status FROM backup_restores WHERE id = 'late'").first<{ status: string }>();
+    await admin.env.DB.prepare("DELETE FROM backup_restores WHERE id = 'late'").run();
+    expect(row?.status).toBe("restored");
+    expect(await admin.env.DB.prepare("SELECT 1 FROM audit_log WHERE action = 'backup.restore_failed' AND object_id = 'b-late'").first()).toBeNull();
   });
 
   it("needs a recent sign-in to download", async () => {
