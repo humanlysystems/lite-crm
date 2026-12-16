@@ -574,7 +574,10 @@ export const invoiceRoutes = new Hono<AppEnv>()
       try {
         submitted = await submitForApproval(c.env, invoice.id, version, c.get("user").id);
       } catch (error) {
-        await giveBack();
+        // Given back only when this round never started: a read failing after the submit committed leaves the
+        // invoice waiting, and its last approval still emails the customer. If this read fails too, it is given back.
+        const now = await c.env.DB.prepare("SELECT status, version FROM invoices WHERE id = ?").bind(invoice.id).first<{ status: string; version: number }>().catch(() => null);
+        if (!(now?.status === "awaiting_approval" && now.version === version + 1)) await giveBack();
         throw error;
       }
       return c.json({ invoice: await fullJson(c, submitted) });

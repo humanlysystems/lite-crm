@@ -1,3 +1,4 @@
+import { runningRestore } from "../backups/read-only";
 import { effectiveRoles, isLimitedSalesperson, worksDeals, worksDealsSql } from "../auth/roles";
 import { OWN_RECORDS_KEY, type RecordTable, canSeeRecord } from "../crm/visibility";
 import { sendMail } from "../email/send-mail";
@@ -367,6 +368,15 @@ export async function syncMailbox(env: Env, mailboxId: string, now = new Date())
 }
 
 /** The cron's part: one sync job per mailbox that is on. */
+/**
+ * The 5-minute cron. While a restore holds the CRM no runs are queued: each would only wait out the pause, and the
+ * next tick after it queues a fresh one. If the check fails, runs are queued and wait as any job does.
+ */
+export async function queueMailboxSyncsUnlessRestoring(env: Env): Promise<number> {
+  const restoring = await runningRestore(env.DB).then((r) => r !== null, () => false);
+  return restoring ? 0 : queueMailboxSyncs(env);
+}
+
 export async function queueMailboxSyncs(env: Env): Promise<number> {
   const { results } = await env.DB.prepare(`SELECT m.id FROM mailboxes m JOIN users u ON u.id = m.user_id WHERE m.state = 'on' AND u.active = 1 AND ${worksDealsSql("u")}`).all<{ id: string }>();
   // sendBatch takes at most 100 messages.

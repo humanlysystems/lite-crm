@@ -22,6 +22,9 @@ export type Job = EmailReceivedJob | WebhookDeliverJob | LeadAssignedJob | Leads
 /** How long a job waits while a restore runs; restores take about a minute. */
 const RESTORE_WAIT_SECONDS = 60;
 
+/** Must match max_retries of the jobs queue in wrangler.jsonc. */
+export const JOB_MAX_RETRIES = 5;
+
 /** How long a job that ran out of retries while a restore held it waits before it is queued again. */
 const RESTORE_REQUEUE_SECONDS = 300;
 
@@ -120,8 +123,18 @@ export async function handleJobs(batch: MessageBatch<Job>, env: Env): Promise<vo
   // If the check itself fails (D1 down), each job runs, fails on its own and is retried as usual.
   const restoring = await runningRestore(env.DB).then((r) => r !== null, () => false);
   for (const message of batch.messages) {
+    // A mailbox sync is not kept: the cron queues the next run once the restore is over.
+    if (restoring && message.body?.type === "email_sync.mailbox") {
+      message.ack();
+      continue;
+    }
     if (restoring && !message.body?.type?.startsWith("backup.")) {
-      message.retry({ delaySeconds: RESTORE_WAIT_SECONDS });
+      // A retry uses up one of the job's retries, and the pause can outlast them: on its last one, a fresh copy
+      // goes back on the queue instead, so the job never reaches the dead-letter queue for waiting.
+      if (message.attempts >= JOB_MAX_RETRIES) {
+        await env.JOBS.send(message.body, { delaySeconds: RESTORE_WAIT_SECONDS });
+        message.ack();
+      } else message.retry({ delaySeconds: RESTORE_WAIT_SECONDS });
       continue;
     }
     try {
@@ -141,11 +154,13 @@ export async function handleJobs(batch: MessageBatch<Job>, env: Env): Promise<vo
 async function handleDeadLetters(batch: MessageBatch<Job>, env: Env): Promise<void> {
   // A job that only waited out a restore (each wait uses one of its retries) goes back on the queue, whole: the
   // pause lasts until erasing again works, which can be longer than the retries cover.
+  // When the check itself fails, the jobs are handled as dead letters as before: holding them on an unknown state
+  // could loop them forever.
   const restoring = await runningRestore(env.DB).then((r) => r !== null, () => false);
   for (const message of batch.messages) {
     try {
       const job = message.body;
-      if (restoring && !job?.type?.startsWith("backup.")) {
+      if (restoring && !job?.type?.startsWith("backup.") && job?.type !== "email_sync.mailbox") {
         await env.JOBS.send(job, { delaySeconds: RESTORE_REQUEUE_SECONDS });
         message.ack();
         continue;

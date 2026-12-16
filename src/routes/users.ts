@@ -107,13 +107,13 @@ function auditIfApplied(db: D1Database, id: string, at: string, actorId: string,
 }
 
 /**
- * Someone who may no longer approve invoices (the permission taken away, or deactivated) leaves the approval steps
- * waiting on them by name open to any approver, as deleting them does: otherwise those invoices wait for nobody.
+ * Someone who may no longer approve invoices or documents (the permission taken away, or deactivated) leaves the
+ * approval steps waiting on them by name open to any approver, as deleting them does: otherwise those wait for nobody.
  */
-function openApprovalStepsIfApplied(db: D1Database, id: string, at: string, actorId: string) {
+function openApprovalStepsIfApplied(db: D1Database, id: string, at: string, actorId: string, subjectType: "invoice" | "document") {
   return db
-    .prepare(`UPDATE route_recipients SET user_id = NULL WHERE subject_type = 'invoice' AND role = 'approve' AND status = 'waiting' AND user_id = ? AND ${APPLIED}`)
-    .bind(id, id, at, actorId);
+    .prepare(`UPDATE route_recipients SET user_id = NULL WHERE subject_type = ? AND role = 'approve' AND status = 'waiting' AND user_id = ? AND ${APPLIED}`)
+    .bind(subjectType, id, id, at, actorId);
 }
 
 function revokeSessionsIfApplied(db: D1Database, id: string, at: string, actorId: string) {
@@ -373,7 +373,8 @@ export const userRoutes = new Hono<AppEnv>()
       }),
     ];
     if (active === 0) statements.push(revokeSessionsIfApplied(c.env.DB, id, at, actor.id));
-    if (active === 0 || permissions.canApproveInvoices === 0) statements.push(openApprovalStepsIfApplied(c.env.DB, id, at, actor.id));
+    if (active === 0 || permissions.canApproveInvoices === 0) statements.push(openApprovalStepsIfApplied(c.env.DB, id, at, actor.id, "invoice"));
+    if (active === 0 || permissions.canApproveDocuments === 0) statements.push(openApprovalStepsIfApplied(c.env.DB, id, at, actor.id, "document"));
     if (removesAdmin) statements.push(...archiveConnectionsIfApplied(c.env.DB, id, at, actor.id));
     if (active === 0 || !worksDeals([role, ...extraRoles])) statements.push(...leaveTeamsIfApplied(c.env.DB, id, at, actor.id));
     const [update] = await c.env.DB.batch(statements);

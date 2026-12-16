@@ -489,8 +489,9 @@ export async function withdrawInvoice(env: Env, invoiceId: string, actorId: stri
   const guard = "EXISTS (SELECT 1 FROM invoices WHERE id = ? AND status = 'draft' AND updated_at = ? AND updated_by = ?)";
   const [update] = await env.DB.batch([
     env.DB
-      .prepare("UPDATE invoices SET status = 'draft', version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'awaiting_approval' AND submitted_by = ?")
-      .bind(now, actorId, invoiceId, actorId),
+      // Tied to the round read above, so the hold given back below is that round's.
+      .prepare("UPDATE invoices SET status = 'draft', version = version + 1, updated_at = ?, updated_by = ? WHERE id = ? AND status = 'awaiting_approval' AND submitted_by = ? AND version = ?")
+      .bind(now, actorId, invoiceId, actorId, invoice.version),
     env.DB
       .prepare(`UPDATE route_recipients SET status = 'cancelled' WHERE subject_type = 'invoice' AND subject_id = ? AND status = 'waiting' AND ${guard}`)
       .bind(invoiceId, invoiceId, now, actorId),

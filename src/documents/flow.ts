@@ -687,10 +687,11 @@ export async function reopenDeclinedDocument(env: Env, documentId: string, actor
 }
 
 /**
- * How many sends from the daily allowance one Send takes: one per signer (the request) and per copy (the signed PDF),
- * the mail that goes to addresses the sender types. Approval requests go to our own users and aren't counted.
+ * How many sends from the daily allowance one Send takes: two per signer (the request, then the signed PDF) and one per
+ * copy (the signed PDF), the mail that goes to addresses the sender types. Approval requests go to our own users and
+ * aren't counted.
  */
-export const outsideMailCount = (route: readonly { role: string }[]): number => route.filter((r) => r.role === "sign" || r.role === "copy").length;
+export const outsideMailCount = (route: readonly { role: string }[]): number => route.reduce((n, r) => n + (r.role === "sign" ? 2 : r.role === "copy" ? 1 : 0), 0);
 
 /** How many sends one reminder takes: one per signer still waiting. */
 export const reminderMailCount = (route: readonly DocRouteRow[]): number => openRows(route).filter((r) => r.role === "sign").length;
@@ -705,14 +706,17 @@ async function claimManualReminder(db: D1Database, doc: DocumentRow, at: string)
   if (claim.meta.changes !== 1) throw new AppError(429, "reminded_recently", "A reminder went out in the last hour. Send another after that.");
 }
 
-/** Emails everyone whose step is open again. Signers get the same link as before. */
 /** Takes `count` outside emails from someone's allowance and returns how to give them back. */
 export type TakeSends = (count: number) => Promise<() => Promise<void>>;
 
+/** Emails everyone whose step is open again. Signers get the same link as before. */
 export async function remindDocument(env: Env, doc: DocumentRow, actorId: string | null, takeSends: TakeSends): Promise<number> {
   if (doc.status !== "sent" && doc.status !== "partially_signed") throw new AppError(409, "not_live", "Only a document out for signing can be reminded.");
   if (!doc.original_sha256) {
-    // The job after Send never finished (Browser Run was down): try it again instead of reminding.
+    // The job after Send never finished (Browser Run was down): try it again instead of reminding. It renders a PDF
+    // and sends nothing, so it is not charged, but it takes the reminder's slot: at most one try an hour by hand,
+    // and one per reminder interval on schedule.
+    await claimManualReminder(env.DB, doc, nowIso());
     await queue(env, { type: "document.sent", documentId: doc.id });
     return 0;
   }

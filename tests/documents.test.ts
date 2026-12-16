@@ -292,6 +292,16 @@ async function sentNda(s: Session, options: Record<string, unknown> = {}) {
 }
 
 describe("the route and the signer", () => {
+  it("opens a waiting approval step to any approver when the person it names loses the right to approve", async () => {
+    const s = await sessionAs("sales");
+    const { approver, docId } = await sentNda(s);
+    const other = await person(s, "manager", { approve: true }, "Ola Other");
+    const admin = await person(s, "admin");
+    expect((await json(s.env, other.cookie, "POST", `/api/documents/${docId}/approve`, {})).status).toBe(403);
+    expect((await json(s.env, admin.cookie, "PATCH", `/api/users/${approver.id}`, { canApproveDocuments: false })).status).toBe(200);
+    expect((await json(s.env, other.cookie, "POST", `/api/documents/${docId}/approve`, {})).status).toBe(200);
+  });
+
   it("runs in order: approve, client signs with a code, we countersign with the seal, then the final PDF goes to everyone", async () => {
     const s = await sessionAs("sales");
     // A seal image in R2, so the countersigner's signature carries it.
@@ -617,7 +627,7 @@ describe("the route and the signer", () => {
     expect((await form(s.env, `/s/${link}/verify`, { code: fresh })).location).toBe(`/s/${link}`);
   });
 
-  it("counts one send per signer and copy, and charges reminders, scheduled ones included, to the sender", async () => {
+  it("counts two sends per signer and one per copy, and charges reminders, scheduled ones included, to the sender", async () => {
     const s = await sessionAs("sales");
     htmlDependentBrowser(s);
     const { dealId } = await openDeal(s.env, s.user.id);
@@ -633,10 +643,25 @@ describe("the route and the signer", () => {
     const sends = async () => (await s.env.DB.prepare("SELECT COUNT(*) AS n FROM mail_sends WHERE user_id = ?").bind(s.user.id).first<{ n: number }>())!.n;
     await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version });
     await runJobs(s.env, s.jobs);
-    expect(await sends()).toBe(3);
+    // Two signers (the request and the signed PDF each) and one copy (the signed PDF).
+    expect(await sends()).toBe(5);
 
     await remindAndExpireDocuments(s.env, new Date(Date.now() + 2 * 24 * 3600 * 1000));
-    expect(await sends()).toBe(5);
+    expect(await sends()).toBe(7);
+  });
+
+  it("tries the PDF again at most once an hour when Remind finds the document never got it", async () => {
+    const s = await sessionAs("sales");
+    htmlDependentBrowser(s);
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const t = await template(s, "One signer.");
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    doc = await saveDraft(s, s.cookie, doc, { route: [{ role: "sign", step: 1, userId: null, email: "e@globex.example", name: "E" }] });
+    await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version });
+    s.jobs.splice(0);
+    expect((await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/remind`)).status).toBe(200);
+    expect((await json<Err>(s.env, s.cookie, "POST", `/api/documents/${doc.id}/remind`)).body.error.code).toBe("reminded_recently");
+    expect(s.jobs.filter((j) => j.type === "document.sent")).toHaveLength(1);
   });
 
   it("the scheduled reminder does not unlock a locked link", async () => {
