@@ -718,6 +718,43 @@ describe("the route and the signer", () => {
     }
   });
 
+  async function completeWithSenderOnRoute(failSenderCopy: boolean) {
+    const s = await sessionAs("sales");
+    htmlDependentBrowser(s);
+    const { dealId } = await openDeal(s.env, s.user.id);
+    const typed = `Sam.Sender.${crypto.randomUUID().slice(0, 8)}@acme.example`;
+    await s.env.DB.prepare("UPDATE users SET email = ? WHERE id = ?").bind(typed, s.user.id).run();
+    const t = await template(s, "One signer.");
+    let doc = await newDoc(s, s.cookie, t.id, dealId);
+    doc = await saveDraft(s, s.cookie, doc, {
+      route: [
+        { role: "sign", step: 1, userId: null, email: "d@globex.example", name: "Dee Signer" },
+        { role: "copy", step: 1, userId: null, email: typed, name: "Sam" },
+      ],
+    });
+    expect((await json(s.env, s.cookie, "POST", `/api/documents/${doc.id}/send`, { version: doc.version })).status).toBe(200);
+    await runJobs(s.env, s.jobs);
+    const before = s.sent.length;
+    const send = s.env.EMAIL.send.bind(s.env.EMAIL) as (message: EmailMessage | EmailMessageBuilder) => Promise<EmailSendResult>;
+    s.env.EMAIL.send = (async (message: EmailMessage | EmailMessageBuilder) => {
+      if (failSenderCopy && "subject" in message && message.subject.startsWith("Signed:") && message.to === typed.toLowerCase()) throw new Error("mail down");
+      return send(message);
+    }) as SendEmail["send"];
+    await signAs(s, linkIn(mailTo(s, "d@globex.example")[0]), "d@globex.example", "Dee Signer");
+    await runJobs(s.env, s.jobs);
+    const toSender = s.sent.slice(before).filter((m) => String(m.to).toLowerCase() === typed.toLowerCase());
+    const after = (await json<{ afterCompletion: { kind: string; names?: string[] }[] }>(s.env, s.cookie, "GET", `/api/documents/${doc.id}`)).body.afterCompletion;
+    return { signedCopies: toSender.map((m) => Boolean(m.subject?.startsWith("Signed:"))), emailed: after.find((i) => i.kind === "emailed")?.names };
+  }
+
+  it("sends the sender one signed copy and no completion notice when the route lists their address in other case", async () => {
+    expect(await completeWithSenderOnRoute(false)).toEqual({ signedCopies: [true], emailed: ["Dee Signer", "Sam"] });
+  });
+
+  it("sends the sender the completion notice when their own signed copy fails", async () => {
+    expect(await completeWithSenderOnRoute(true)).toEqual({ signedCopies: [false], emailed: ["Dee Signer"] });
+  });
+
   it("tells the sender of a return only while they can still see the document's record", async () => {
     const s = await sessionAs("sales", { name: "Sam Sender" });
     const { approver, docId } = await sentNda(s);

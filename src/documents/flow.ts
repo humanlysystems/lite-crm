@@ -580,17 +580,20 @@ export async function completeDocument(env: Env, documentId: string): Promise<vo
   // doesn't get the signed PDF.
   const goneIds = await colleaguesWithoutAccess(env.DB, doc, route.map((r) => r.user_id));
   const receiving = route.filter((r) => (r.role === "sign" || r.role === "copy") && !(r.user_id && goneIds.has(r.user_id)) && r.email);
-  const recipients = [...new Set(receiving.map((r) => r.email))];
+  // Colleague rows carry the address as the user typed it and outside rows a lowercased one, so one person can show up
+  // in two cases: compare addresses in lowercase.
+  const addressKey = (email: string) => email.toLowerCase();
+  const recipients = [...new Map(receiving.map((r) => [addressKey(r.email), r.email])).values()];
   const delivered = new Set<string>();
   for (const to of recipients) {
-    await emailFinal(env, to, doc.title, bytes).then(() => delivered.add(to), logEmail);
+    await emailFinal(env, to, doc.title, bytes).then(() => delivered.add(addressKey(to)), logEmail);
   }
   // Which route rows the signed PDF went to, for the document's "after completion" list: some rows are skipped and
   // a send can fail. Row ids, not addresses: the audit log keeps no email address in clear.
-  const rowIds = receiving.filter((r) => delivered.has(r.email)).map((r) => r.id);
+  const rowIds = receiving.filter((r) => delivered.has(addressKey(r.email))).map((r) => r.id);
   await auditStatement(env.DB, { actorId: null, action: "document.final_emailed", objectType: "document", objectId: doc.id, detail: { rowIds } }).run().catch(logEmail);
   const sender = await senderEmail(env.DB, doc);
-  if (sender && !delivered.has(sender)) await emailSender(env, sender, doc.title, doc.id, "completed", "", "").catch(logEmail);
+  if (sender && !delivered.has(addressKey(sender))) await emailSender(env, sender, doc.title, doc.id, "completed", "", "").catch(logEmail);
   await emitDocument(env, "document.completed", doc.id);
   await runOnComplete(env, doc);
 }
