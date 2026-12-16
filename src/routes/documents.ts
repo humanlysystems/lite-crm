@@ -4,7 +4,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { auditStatement } from "../audit";
 import { requireRole, requireUser } from "../auth/require-user";
-import { type RecordTable, canSeeRecord, ownerScope } from "../crm/visibility";
+import { type RecordTable, canSeeRecord, ownerScope, relatedScope } from "../crm/visibility";
 import {
   type OnCompleteDetail,
   actionableApproval,
@@ -33,6 +33,7 @@ import {
   parseOptions,
   parseRouteDraft,
   signerJobTitles,
+  factsSeenBy,
   subjectFacts,
 } from "../documents/repo";
 import { dataUrl } from "../invoices/images";
@@ -88,7 +89,7 @@ async function assertSubjectVisible(c: Context<AppEnv>, type: SubjectType, id: s
   const facts = await subjectFacts(c.env.DB, type, id);
   // Deals, contacts and companies also count deal teams (src/crm/visibility.ts); a missing subject already threw.
   if (!(await canSeeRecord(c.env.DB, await ownerScope(c), SUBJECT_TABLE[type], id))) throw new AppError(404, "not_found", "Not found.");
-  return facts;
+  return factsSeenBy(c.env.DB, facts, await relatedScope(c));
 }
 
 async function visibleDocument(c: Context<AppEnv>): Promise<{ doc: DocumentRow; subjectName: string; facts: SubjectFacts }> {

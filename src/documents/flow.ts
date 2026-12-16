@@ -1,5 +1,7 @@
 import { auditStatement } from "../audit";
+import type { Role } from "../types";
 import { emitSafely } from "../events";
+import { relatedScopeOfUser } from "../crm/visibility";
 import { DEFAULT_PROFILE_ID_SQL } from "../invoices/billing-settings";
 import { dataUrl } from "../invoices/images";
 import { sha256Hex } from "../lib/crypto";
@@ -25,6 +27,7 @@ import {
   mergeValuesFor,
   parseOptions,
   parseRouteDraft,
+  factsSeenBy,
   subjectFacts,
   profileForDocument,
 } from "./repo";
@@ -194,10 +197,12 @@ function everyNeedGetsItsOwnRow<N, R>(needs: N[], rows: R[], fits: (need: N, row
  * the Send's own moment, so {{valid_until}} names the day the links it writes expire.
  */
 async function bodyFilledForSend(db: D1Database, doc: DocumentRow, actorId: string, now: Date): Promise<string> {
-  const [facts, actor] = await Promise.all([
+  const [allFacts, actor] = await Promise.all([
     subjectFacts(db, doc.subject_type, doc.subject_id),
-    db.prepare("SELECT name, email FROM users WHERE id = ?").bind(actorId).first<{ name: string; email: string }>(),
+    db.prepare("SELECT id, name, email, role, extra_roles FROM users WHERE id = ?").bind(actorId).first<{ id: string; name: string; email: string; role: Role; extra_roles: string | null }>(),
   ]);
+  // The sender fills only what they may see: a company hidden from them stays {{client.company}} for them to type.
+  const facts = actor ? await factsSeenBy(db, allFacts, await relatedScopeOfUser(db, actor)) : allFacts;
   return fillMergeFields(doc.body_markdown, await mergeValuesFor(db, facts, actor ? actor.name || actor.email : "", now));
 }
 

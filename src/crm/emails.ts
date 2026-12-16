@@ -2,7 +2,7 @@ import { PLACEHOLDER, remainingPlaceholders } from "../documents/merge";
 import { AppError } from "../lib/errors";
 import { COMPANY_NAME_KEY, getSetting } from "../settings-repo";
 import { notFound } from "./common";
-import { visibleFilter } from "./visibility";
+import { visibleColumn, visibleFilter } from "./visibility";
 
 // Sending one email from a lead, contact, company or deal (mock email-templates, frames 1 to 4), and the fields a
 // template fills. The fields use the documents' {{…}} syntax, so one rule holds everywhere: anything still in braces
@@ -26,8 +26,18 @@ export interface EmailRecipient {
   company: string;
 }
 
-const CONTACT_COLUMNS = `c.id, trim(c.first_name || ' ' || c.last_name) AS name, c.email, c.first_name AS firstName, COALESCE(co.name, '') AS company
-  FROM contacts c LEFT JOIN companies co ON co.id = c.company_id`;
+/**
+ * A contact as a recipient. The company's name is filled in only when the sender may see that company (the same
+ * limit as the contact page), so {{client.company}} never names a company hidden from them. Its binds come first.
+ */
+function contactColumns(related: string | null): { sql: string; binds: string[] } {
+  const seen = visibleColumn(related, "companies", "co");
+  return {
+    sql: `c.id, trim(c.first_name || ' ' || c.last_name) AS name, c.email, c.first_name AS firstName, CASE WHEN ${seen.sql} THEN COALESCE(co.name, '') ELSE '' END AS company
+  FROM contacts c LEFT JOIN companies co ON co.id = c.company_id`,
+    binds: seen.binds,
+  };
+}
 
 /**
  * The people an email from this record can go to, each with an address: the lead itself, the contact itself, a
@@ -39,6 +49,8 @@ export async function emailRecipients(db: D1Database, kind: EmailRecordKind, id:
   // can be named, filled in or emailed from here.
   const listed = visibleFilter(related, "contacts", "c");
   const live = `c.archived_at IS NULL AND c.email IS NOT NULL AND c.email <> ''${listed.sql}`;
+  const columns = contactColumns(related);
+  const CONTACT_COLUMNS = columns.sql;
   const statement =
     kind === "lead"
       ? db.prepare("SELECT id, name, email, '' AS firstName, company_name AS company FROM leads WHERE id = ? AND email IS NOT NULL AND email <> ''")
@@ -47,8 +59,8 @@ export async function emailRecipients(db: D1Database, kind: EmailRecordKind, id:
         : kind === "deal"
           ? db.prepare(`SELECT ${CONTACT_COLUMNS} JOIN deal_contacts dc ON dc.contact_id = c.id WHERE dc.deal_id = ? AND ${live} ORDER BY dc.created_at`)
           : db.prepare(`SELECT ${CONTACT_COLUMNS} WHERE c.company_id = ? AND ${live} ORDER BY c.first_name, c.last_name`);
-  const extra = kind === "lead" ? [] : listed.binds;
-  const { results } = await statement.bind(id, ...extra).all<EmailRecipient>();
+  const binds = kind === "lead" ? [id] : [...columns.binds, id, ...listed.binds];
+  const { results } = await statement.bind(...binds).all<EmailRecipient>();
   // A lead has one name field; its first word stands in for a first name.
   return results.map((r) => ({ ...r, firstName: r.firstName || r.name.split(/\s+/)[0] || "" }));
 }

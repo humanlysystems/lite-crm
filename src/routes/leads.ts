@@ -192,6 +192,26 @@ export async function updateLead(c: Context<AppEnv>, id: string, body: LeadUpdat
 }
 
 
+/**
+ * Leads as JSON for this reader: a matched contact the reader can't see is left out, as on the lead's own page, so a
+ * list or a write's answer never names it.
+ */
+async function leadsJsonFor(c: Context<AppEnv>, rows: LeadRow[]) {
+  const related = await relatedScope(c);
+  const matched = [...new Set(rows.map((r) => r.matched_contact_id).filter((id): id is string => id !== null))];
+  const owners = new Map<string, string | null>();
+  if (related && matched.length) {
+    const { results } = await c.env.DB.prepare(`SELECT id, owner_id FROM contacts WHERE id IN (${matched.map(() => "?").join(", ")})`).bind(...matched).all<{ id: string; owner_id: string | null }>();
+    for (const r of results) owners.set(r.id, r.owner_id);
+  }
+  return rows.map((row) => {
+    const json = leadJson(row);
+    const seen = !related || (row.matched_contact_id !== null && canSee(related, owners.get(row.matched_contact_id) ?? null));
+    return { ...json, matchedContactId: seen ? json.matchedContactId : null };
+  });
+}
+const leadJsonFor = async (c: Context<AppEnv>, row: LeadRow) => (await leadsJsonFor(c, [row]))[0]!;
+
 export const leadRoutes = new Hono<AppEnv>()
   .use("*", requireUser)
   .use("/:id", guardRecord("leads"))
@@ -207,7 +227,7 @@ export const leadRoutes = new Hono<AppEnv>()
     ]);
     const page = pageOf(results, params.limit);
     const fileCounts = await leadFileCounts(c.env.DB, page.items.map((row) => row.id));
-    return c.json({ leads: page.items.map((row) => ({ ...leadJson(row), fileCount: fileCounts.get(row.id) ?? 0 })), nextCursor: page.nextCursor, total });
+    return c.json({ leads: (await leadsJsonFor(c, page.items)).map((lead) => ({ ...lead, fileCount: fileCounts.get(lead.id) ?? 0 })), nextCursor: page.nextCursor, total });
   })
 
   // "Select all that match": the same filters as the list, ids only.
@@ -268,7 +288,7 @@ export const leadRoutes = new Hono<AppEnv>()
       { mergeRecentRepeat: false },
     );
     await announceNewLead(c.env, result.leadId, ownerId, actor.id);
-    return c.json({ lead: leadJson(await loadLead(c.env.DB, result.leadId)) }, 201);
+    return c.json({ lead: await leadJsonFor(c, await loadLead(c.env.DB, result.leadId)) }, 201);
   })
 
   .get("/:id", async (c) => {
@@ -302,7 +322,7 @@ export const leadRoutes = new Hono<AppEnv>()
     });
   })
 
-  .patch("/:id", requireWriter, async (c) => c.json({ lead: leadJson(await updateLead(c, c.req.param("id"), await parseJson(c, UpdateBody))) }))
+  .patch("/:id", requireWriter, async (c) => c.json({ lead: await leadJsonFor(c, await updateLead(c, c.req.param("id"), await parseJson(c, UpdateBody))) }))
 
   /** Lead → contact (+ company, + deal) in one guarded batch; see convertLead. */
   .post("/:id/convert", requireWriter, async (c) => {
@@ -326,7 +346,7 @@ export const leadRoutes = new Hono<AppEnv>()
     const person = await db.prepare(`SELECT u.id FROM users u WHERE u.id = ? AND u.active = 1 AND ${worksDealsSql("u")}`).bind(userId).first();
     if (!person) throw new AppError(400, "invalid_team_member", "Pick an active Admin, Manager or Sales person.");
     await db.batch(addMemberStatements(db, "leads", id, userId, c.get("user").id, nowIso(), await ownerScope(c)));
-    return c.json({ lead: leadJson(await loadLead(db, id)) });
+    return c.json({ lead: await leadJsonFor(c, await loadLead(db, id)) });
   })
 
   .delete("/:id/team/:userId", requireWriter, async (c) => {
@@ -336,7 +356,7 @@ export const leadRoutes = new Hono<AppEnv>()
     await db.batch(removeMemberStatements(db, "leads", id, c.req.param("userId"), c.get("user").id, await ownerScope(c)));
     // Taking yourself off a lead you can only see through the team leaves nothing to show you.
     if (!(await canSeeRecord(db, await ownerScope(c), "leads", id))) return c.json({ lead: null });
-    return c.json({ lead: leadJson(await loadLead(db, id)) });
+    return c.json({ lead: await leadJsonFor(c, await loadLead(db, id)) });
   })
 
   // ---------- files: meeting minutes, proposals, spreadsheets kept with the lead ----------

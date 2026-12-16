@@ -156,15 +156,17 @@ export const companyRoutes = new Hono<AppEnv>()
 
   .get("/", async (c) => {
     const { params: { cursor, limit }, where, filterBinds } = await companyListWhere(c);
+    // Counts the contacts the company page would list for this reader, not ones hidden from them.
+    const counted = visibleFilter(await relatedScope(c), "contacts", "p");
     const [{ results }, total] = await Promise.all([
       c.env.DB.prepare(
         `SELECT c.*, o.name AS owner_name, o.email AS owner_email,
-                (SELECT COUNT(*) FROM contacts p WHERE p.company_id = c.id AND p.archived_at IS NULL) AS contact_count
+                (SELECT COUNT(*) FROM contacts p WHERE p.company_id = c.id AND p.archived_at IS NULL${counted.sql}) AS contact_count
            FROM companies c LEFT JOIN users o ON o.id = c.owner_id
           WHERE ${where} AND (? IS NULL OR c.id < ?)
           ORDER BY c.id DESC LIMIT ${limit + 1}`,
       )
-        .bind(...filterBinds, cursor ?? null, cursor ?? null)
+        .bind(...counted.binds, ...filterBinds, cursor ?? null, cursor ?? null)
         .all<CompanyRow>(),
       firstPageTotal(c.env.DB, !cursor, "companies c", where, filterBinds),
     ]);

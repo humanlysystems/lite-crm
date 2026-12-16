@@ -1,7 +1,7 @@
-import { isLimitedSalesperson } from "../auth/roles";
+import { effectiveRoles, isLimitedSalesperson } from "../auth/roles";
 import type { Context, MiddlewareHandler } from "hono";
 import { getSetting } from "../settings-repo";
-import type { AppEnv } from "../types";
+import type { AppEnv, Role } from "../types";
 import { notFound } from "./common";
 
 /** Settings key for "Sales see only own records" (design §4). "1" = on; anything else, or no row, = off. */
@@ -156,4 +156,10 @@ export async function relatedScope(c: Context<AppEnv>): Promise<string | null> {
   const scope = await ownerScope(c);
   if (!scope) return null;
   return (await getRelatedRecords(c.env.DB)) === "visible" ? null : scope;
+}
+
+/** relatedScope for a person outside a request (a background step acting for them), from their users row. */
+export async function relatedScopeOfUser(db: D1Database, user: { id: string; role: Role; extra_roles: string | null }): Promise<string | null> {
+  if (!isLimitedSalesperson({ roles: effectiveRoles(user.role, user.extra_roles) }) || (await getSetting(db, OWN_RECORDS_KEY)) !== "1") return null;
+  return (await getRelatedRecords(db)) === "visible" ? null : user.id;
 }

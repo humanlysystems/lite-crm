@@ -1,5 +1,5 @@
 import { notFound } from "../crm/common";
-import { scopeFilter, visibleFilter } from "../crm/visibility";
+import { canSeeRecord, scopeFilter, visibleFilter } from "../crm/visibility";
 import { type BusinessProfile, getBusinessProfile, getBusinessProfileForDeal } from "../invoices/billing-settings";
 import { formatAmount } from "../invoices/render";
 import { DAY } from "../lib/time";
@@ -235,6 +235,15 @@ export async function subjectFacts(db: D1Database, type: SubjectType, id: string
     values: { "client.company": lead.company_name, "client.contact_name": lead.name },
     signer: lead.email ? { name: lead.name, email: lead.email } : null,
   };
+}
+
+/**
+ * The facts as a person limited to `related` may see them: a contact's company they can't see gives no name or
+ * address to fill in, as the contact page shows no company. A deal's company is always seen by whoever sees the deal.
+ */
+export async function factsSeenBy(db: D1Database, facts: SubjectFacts, related: string | null): Promise<SubjectFacts> {
+  if (!related || !facts.info.companyId || (await canSeeRecord(db, related, "companies", facts.info.companyId))) return facts;
+  return { ...facts, values: { ...facts.values, "client.company": "", "client.address": "" } };
 }
 
 /** "4 December 2026" in the workspace's time zone. */

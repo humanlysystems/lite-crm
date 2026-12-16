@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EMAILS_PER_DAY } from "../src/crm/emails";
+import { factsSeenBy, subjectFacts } from "../src/documents/repo";
 import { json, seedUser, sessionAs, signIn } from "./helpers";
 
 type Err = { error: { code: string; message: string } };
@@ -190,5 +191,31 @@ describe("sending email from a record", () => {
     expect((await json(env, cookie, "POST", "/api/privacy/erase", { email: oldEmail, confirm: oldEmail })).status).toBe(200);
     const left = await env.DB.prepare("SELECT count(*) AS n FROM activities WHERE sent_to = ?").bind(oldEmail).first<{ n: number }>();
     expect(left?.n).toBe(0);
+  });
+});
+
+describe("a company hidden from the sender", () => {
+  it("is never named by a template or a document's merge fields", async () => {
+    const { env, cookie: adminCookie, sent } = await sessionAs("admin");
+    const rep = await seedUser(env, { role: "sales" });
+    const repCookie = await signIn(env, sent, rep.email);
+    const company = await json<{ company: { id: string } }>(env, adminCookie, "POST", "/api/companies", { name: "Quarry Lane Freight", address: "12 Quarry Lane" });
+    const contact = await json<{ contact: { id: string } }>(env, repCookie, "POST", "/api/contacts", { firstName: "Tess", email: "tess@quarrylane.example", companyId: company.body.company.id });
+    expect(contact.status).toBe(201);
+    const template = await newTemplate(env, adminCookie);
+    expect((await json(env, adminCookie, "PUT", "/api/settings/general", { ownRecordsOnly: true, relatedRecordsOfOthers: "hidden" })).status).toBe(200);
+    try {
+      const filled = await json<{ body: string }>(env, repCookie, "POST", "/api/emails/fill", { kind: "contact", id: contact.body.contact.id, to: contact.body.contact.id, templateId: template.id });
+      expect(filled.status).toBe(200);
+      expect(filled.body.body).toContain("{{client.company}}");
+      expect(filled.body.body).not.toContain("Quarry Lane Freight");
+
+      const facts = await subjectFacts(env.DB, "contact", contact.body.contact.id);
+      expect(facts.values["client.company"]).toBe("Quarry Lane Freight");
+      const seen = await factsSeenBy(env.DB, facts, rep.id);
+      expect(seen.values).toMatchObject({ "client.company": "", "client.address": "" });
+    } finally {
+      await env.DB.prepare("DELETE FROM settings WHERE key IN ('own_records_only', 'related_records_of_others')").run();
+    }
   });
 });
