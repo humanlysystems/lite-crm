@@ -21,6 +21,9 @@ export interface PriceLine {
   name: string;
   quantityMilli: number;
   unitPriceMinor: number;
+  /** The line's discount, as on the deal (mock discounts): a percentage or an amount off, at most one. */
+  discountBp?: number | null;
+  discountMinor?: number | null;
   /** Null for a line without tax. */
   rate: TaxRateRef | null;
 }
@@ -30,18 +33,30 @@ export function priceTableMarkdown(lines: PriceLine[], currency: string): string
   if (lines.length === 0) return "";
   const money = (minor: number) => formatAmount(minor, currency);
   const withCode = (minor: number) => `${currency} ${money(minor)}`;
-  const amounts = lines.map((l) => lineAmounts({ quantityMilli: l.quantityMilli, unitPriceMinor: l.unitPriceMinor, rates: l.rate ? [l.rate] : [] }));
+  const amounts = lines.map((l) => lineAmounts({ ...l, rates: l.rate ? [l.rate] : [] }));
   const totals = invoiceTotals(amounts);
+  // As on the invoice paper: a Discount column and the list price and discounts above the subtotal, only when
+  // a line has a discount, so the quote shows the original price next to what is charged.
+  const discounted = totals.discountMinor !== 0;
+  const discountCell = (l: PriceLine, off: number) => (off ? `${money(-off)}${l.discountBp ? ` (${formatRate(l.discountBp)})` : ""}` : "");
   const body = lines.map((l, i) =>
-    row([cell(l.name), formatQuantity(l.quantityMilli), money(l.unitPriceMinor), taxCell(l.rate), money(amounts[i]!.subtotalMinor)]),
+    row([
+      cell(l.name),
+      formatQuantity(l.quantityMilli),
+      money(l.unitPriceMinor),
+      ...(discounted ? [discountCell(l, amounts[i]!.discountMinor)] : []),
+      taxCell(l.rate),
+      money(amounts[i]!.subtotalMinor),
+    ]),
   );
   // Tax names come from the Admin's tax rates, so they're escaped like any other value.
   const taxRows = totals.taxes.map((t) => row([cell(`${t.name} ${formatRate(t.rateBp)}`), withCode(t.amountMinor)]));
   return [
-    row(["Description", "Qty", "Unit price", "Tax", `Amount (${currency})`]),
-    row(["---", "---:", "---:", "---:", "---:"]),
+    row(["Description", "Qty", "Unit price", ...(discounted ? ["Discount"] : []), "Tax", `Amount (${currency})`]),
+    row(["---", "---:", "---:", ...(discounted ? ["---:"] : []), "---:", "---:"]),
     ...body,
     row(["---", "---:"]),
+    ...(discounted ? [row(["List price", withCode(totals.listMinor)]), row(["Discounts", withCode(-totals.discountMinor)])] : []),
     row(["Subtotal", withCode(totals.subtotalMinor)]),
     ...taxRows,
     row(["Total", withCode(totals.totalMinor)]),
@@ -57,6 +72,6 @@ export async function dealPriceTable(db: D1Database, dealId: string | null): Pro
   ]);
   if (!deal || results.length === 0) return "";
   const rates = await taxRatesById(db, results.map((r) => r.tax_rate_id).filter((id): id is string => id !== null));
-  const lines = results.map((r: DealProductRow) => ({ name: r.name, quantityMilli: r.quantity_milli, unitPriceMinor: r.unit_price_minor, rate: r.tax_rate_id ? (rates.get(r.tax_rate_id) ?? null) : null }));
+  const lines = results.map((r: DealProductRow) => ({ name: r.name, quantityMilli: r.quantity_milli, unitPriceMinor: r.unit_price_minor, discountBp: r.discount_bp, discountMinor: r.discount_minor, rate: r.tax_rate_id ? (rates.get(r.tax_rate_id) ?? null) : null }));
   return priceTableMarkdown(lines, deal.currency);
 }

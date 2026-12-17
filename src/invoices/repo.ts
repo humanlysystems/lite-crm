@@ -5,7 +5,7 @@ import { dataUrl } from "./images";
 import type { ApprovedBy, BankAccountBlock, InvoiceView, PartyBlock } from "./render";
 import type { SampleIssuer } from "./sample";
 import { type TemplateLayout, type TemplateOptions, parseTemplateOptions } from "./templates";
-import { type InvoiceTotals, type LineAmounts, type TaxAmount, type TaxPart, type TaxRateRef, invoiceTotals, lineAmounts, taxRateLabel } from "./totals";
+import { type InvoiceTotals, type LineAmounts, type LineDiscount, discountProblem, type TaxAmount, type TaxPart, type TaxRateRef, invoiceTotals, lineAmounts, taxRateLabel } from "./totals";
 
 export type InvoiceStatus = "draft" | "awaiting_approval" | "sent" | "paid" | "void";
 
@@ -29,6 +29,8 @@ export interface InvoiceRow {
   payment_methods: string;
   notes: string;
   snapshot: string | null;
+  /** The lines' discounts added up; list price = subtotal_minor + discount_minor. */
+  discount_minor: number;
   subtotal_minor: number;
   tax_minor: number;
   total_minor: number;
@@ -68,6 +70,10 @@ export interface LineRow {
   tax_labels: string | null;
   /** On a deal invoice: the sent PoC invoice line this line takes off (migration 0038). */
   poc_credit_line_id: string | null;
+  discount_bp: number | null;
+  discount_minor: number | null;
+  /** What the discount took off at save; subtotal_minor is the line after it. */
+  discount_off_minor: number;
   subtotal_minor: number;
   tax_minor: number;
   total_minor: number;
@@ -154,7 +160,7 @@ export async function taxRatesById(db: D1Database, ids: string[]): Promise<Map<s
   return new Map(results.map((r) => [r.id, { id: r.id, name: r.name, rateBp: r.rate_bp, parts: parseTaxParts(r.parts) }]));
 }
 
-export interface LineInput {
+export interface LineInput extends LineDiscount {
   description: string;
   quantityMilli: number;
   unitPriceMinor: number;
@@ -200,11 +206,18 @@ export async function pocCreditMismatch(db: D1Database, input: LineInput[], amou
   return matches ? null : changed;
 }
 
+/** A stored line's discount as the line input and JSON carry it: null for none. */
+export const storedDiscount = (l: Pick<LineRow, "discount_bp" | "discount_minor">) => ({ discountBp: l.discount_bp, discountMinor: l.discount_minor });
+
 /** The most lines one invoice holds: a deal's products plus the lines taking its PoC fee off. Same as web MAX_LINES. */
 export const MAX_INVOICE_LINES = 200;
 
 /** Lines priced at current tax rates, as a draft saves them: each line's amounts and the invoice totals. */
 export async function draftAmounts(db: D1Database, input: LineInput[]): Promise<{ rates: Map<string, TaxRateRef>; amounts: LineAmounts[]; totals: InvoiceTotals }> {
+  for (const line of input) {
+    const problem = discountProblem(line);
+    if (problem) throw new AppError(400, "bad_discount", problem);
+  }
   const rates = await taxRatesById(db, input.flatMap((l) => l.taxRateIds));
   for (const id of input.flatMap((l) => l.taxRateIds)) {
     if (!rates.has(id)) throw new AppError(400, "unknown_tax_rate", "One of the tax rates no longer exists. Pick another.");
@@ -238,8 +251,9 @@ export async function replaceLinesStatements(
     statements.push(
       db
         .prepare(
-          `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, tax_labels, poc_credit_line_id, subtotal_minor, tax_minor, total_minor)
-           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${onlyIf.sql}`,
+          `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, tax_labels, poc_credit_line_id,
+                                      discount_bp, discount_minor, discount_off_minor, subtotal_minor, tax_minor, total_minor)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${onlyIf.sql}`,
         )
         .bind(
           `${invoiceId}-${i + 1}`,
@@ -252,6 +266,9 @@ export async function replaceLinesStatements(
           JSON.stringify(a.taxes),
           JSON.stringify(labelsPerLine[i]),
           l.pocCreditLineId ?? null,
+          l.discountBp || null,
+          l.discountMinor || null,
+          a.discountMinor,
           a.subtotalMinor,
           a.taxMinor,
           a.totalMinor,
@@ -261,8 +278,8 @@ export async function replaceLinesStatements(
   });
   statements.push(
     db
-      .prepare(`UPDATE invoices SET subtotal_minor = ?, tax_minor = ?, total_minor = ?, taxes = ? WHERE id = ? AND ${onlyIf.sql}`)
-      .bind(totals.subtotalMinor, totals.taxMinor, totals.totalMinor, JSON.stringify(totals.taxes), invoiceId, ...onlyIf.binds),
+      .prepare(`UPDATE invoices SET discount_minor = ?, subtotal_minor = ?, tax_minor = ?, total_minor = ?, taxes = ? WHERE id = ? AND ${onlyIf.sql}`)
+      .bind(totals.discountMinor, totals.subtotalMinor, totals.taxMinor, totals.totalMinor, JSON.stringify(totals.taxes), invoiceId, ...onlyIf.binds),
   );
   return statements;
 }
@@ -515,7 +532,7 @@ async function usedTaxLabels(
 }
 
 function currentRatesReproduceLine(line: LineRow, rateIds: string[], currentRates: Map<string, TaxRateRef>): boolean {
-  const recomputed = lineAmounts({ quantityMilli: line.quantity_milli, unitPriceMinor: line.unit_price_minor, rates: rateIds.map((id) => currentRates.get(id)!) });
+  const recomputed = lineAmounts({ ...storedDiscount(line), quantityMilli: line.quantity_milli, unitPriceMinor: line.unit_price_minor, rates: rateIds.map((id) => currentRates.get(id)!) });
   return JSON.stringify(recomputed.taxes) === JSON.stringify(JSON.parse(line.taxes)) && recomputed.taxMinor === line.tax_minor;
 }
 
@@ -611,10 +628,13 @@ export async function invoiceView(env: Env, invoice: InvoiceRow, lineRows: LineR
       description: l.description,
       quantityMilli: l.quantity_milli,
       unitPriceMinor: l.unit_price_minor,
+      ...storedDiscount(l),
+      discountOffMinor: l.discount_off_minor,
       taxes: JSON.parse(l.taxes) as TaxAmount[],
       subtotalMinor: l.subtotal_minor,
       taxLabel: lineTaxLabelFromSnapshot(l.tax_rate_ids, snapshot.taxLabels),
     })),
+    discountMinor: invoice.discount_minor,
     subtotalMinor: invoice.subtotal_minor,
     taxes: JSON.parse(invoice.taxes) as TaxAmount[],
     totalMinor: invoice.total_minor,
@@ -663,6 +683,8 @@ export function invoiceJson(row: InvoiceRow, lineRows: LineRow[] | null, related
         description: l.description,
         quantityMilli: l.quantity_milli,
         unitPriceMinor: l.unit_price_minor,
+        ...storedDiscount(l),
+        discountOffMinor: l.discount_off_minor,
         taxRateIds: JSON.parse(l.tax_rate_ids) as string[],
         pocCreditLineId: l.poc_credit_line_id,
         taxes: JSON.parse(l.taxes) as TaxAmount[],
@@ -670,6 +692,7 @@ export function invoiceJson(row: InvoiceRow, lineRows: LineRow[] | null, related
         taxMinor: l.tax_minor,
         totalMinor: l.total_minor,
       })) ?? undefined,
+    discountMinor: row.discount_minor,
     subtotalMinor: row.subtotal_minor,
     taxMinor: row.tax_minor,
     totalMinor: row.total_minor,

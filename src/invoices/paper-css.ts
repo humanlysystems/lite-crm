@@ -132,6 +132,7 @@ table{width:100%;border-collapse:collapse;margin-bottom:16px}
 th{text-align:left;font-weight:500;font-size:.72rem;color:var(--ink-3);padding:8px 6px;border-bottom:1px solid var(--line-strong)}
 td{padding:10px 6px;border-bottom:1px solid var(--line);vertical-align:top}
 .r{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.off{display:block;font-size:.72rem;color:var(--ink-3)}
 .sums{margin-left:auto;width:280px;display:grid;grid-template-columns:1fr auto;gap:6px 16px;font-variant-numeric:tabular-nums}
 .sums .tot{font-weight:650;font-size:1rem;border-top:1px solid var(--line-strong);padding-top:8px}
 .pay{margin-top:32px;padding-top:16px;border-top:1px solid var(--line);display:grid;grid-template-columns:1fr 1fr;gap:24px;line-height:1.6}

@@ -34,7 +34,8 @@ import { CommonFilterParams, createdSql, customFiltersSql, dealAmountSql, expect
 import { addMemberStatements, ownerChangeTeamStatements, removeMemberStatements } from "../crm/teams";
 import { assertActiveOwner, assertOwnerChangeAllowed } from "../crm/owners";
 import { loadTimeline, withRemoveRights } from "../crm/timeline";
-import { MAX_DEAL_PRODUCTS, MAX_LINE_MINOR, type ProductRow, dealAmountStatement, dealHasProducts, dealProductJson, lineAmountMinor, loadDealProducts } from "../crm/products";
+import { MAX_DEAL_PRODUCTS, MAX_LINE_MINOR, type ProductRow, dealAmountStatement, dealHasProducts, dealLineAmounts, dealProductJson, lineAmountMinor, loadDealProducts } from "../crm/products";
+import { discountProblem } from "../invoices/totals";
 import { assertLinkable, assertVisible, canSee, canSeeRecord, guardRecord, ownerScope, relatedScope, visibleFilter, visibleSqlWithParam } from "../crm/visibility";
 import { type ColumnValues, type Guard, changeDetail, changedFields, ifWritten, versionedUpdate } from "../crm/versioned-write";
 import { dealEventData, dealEventJson, emitSafely } from "../events";
@@ -130,8 +131,15 @@ const PocBody = z
 const Quantity = z.number().int().min(1).max(1_000_000_000);
 const LineWithinLimit = { message: "line amount too large" };
 const lineWithinLimit = (line: { quantityMilli: number; unitPriceMinor: number }) => lineAmountMinor(line.quantityMilli, line.unitPriceMinor) <= MAX_LINE_MINOR;
-const DealProductBody = z.object({ productId: Id, quantityMilli: Quantity, unitPriceMinor: MinorAmount }).refine(lineWithinLimit, LineWithinLimit);
-const DealProductPatch = z.object({ quantityMilli: Quantity, unitPriceMinor: MinorAmount }).refine(lineWithinLimit, LineWithinLimit);
+// A percentage (1000 = 10%) or an amount off the line (mock discounts, frame 1); null or omitted for none.
+const DiscountFields = { discountBp: z.number().int().min(0).max(10_000).nullable().default(null), discountMinor: MinorAmount.nullable().default(null) };
+const DealProductBody = z.object({ productId: Id, quantityMilli: Quantity, unitPriceMinor: MinorAmount, ...DiscountFields }).refine(lineWithinLimit, LineWithinLimit);
+const DealProductPatch = z.object({ quantityMilli: Quantity, unitPriceMinor: MinorAmount, ...DiscountFields }).refine(lineWithinLimit, LineWithinLimit);
+/** Refuses a discount the line can't take, with the reason (both kinds, more than the line). */
+function assertDiscount(line: { quantityMilli: number; unitPriceMinor: number; discountBp: number | null; discountMinor: number | null }): void {
+  const problem = discountProblem(line);
+  if (problem) throw new AppError(400, "bad_discount", problem);
+}
 /** Guards a write to a deal's lines on the deal (bound as the last parameter) still being open and live. */
 const OPEN_LIVE_DEAL_SQL = "EXISTS (SELECT 1 FROM deals WHERE id = ? AND outcome = 'open' AND archived_at IS NULL)";
 
@@ -831,6 +839,7 @@ export const dealRoutes = new Hono<AppEnv>()
 
   .post("/:id/products", requireWriter, async (c) => {
     const body = await parseJson(c, DealProductBody);
+    assertDiscount(body);
     const db = c.env.DB;
     const id = c.req.param("id");
     const deal = await loadDeal(db, id);
@@ -850,11 +859,11 @@ export const dealRoutes = new Hono<AppEnv>()
     const [inserted] = await db.batch([
       db
         .prepare(
-          `INSERT INTO deal_products (id, deal_id, product_id, name, quantity_milli, unit_price_minor, tax_rate_id, created_at, created_by)
-           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT count(*) FROM deal_products WHERE deal_id = ?) < ${MAX_DEAL_PRODUCTS}
+          `INSERT INTO deal_products (id, deal_id, product_id, name, quantity_milli, unit_price_minor, tax_rate_id, discount_bp, discount_minor, created_at, created_by)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT count(*) FROM deal_products WHERE deal_id = ?) < ${MAX_DEAL_PRODUCTS}
              AND ${OPEN_LIVE_DEAL_SQL}`,
         )
-        .bind(lineId, id, product.id, product.name, body.quantityMilli, body.unitPriceMinor, taxRateId, now, actorId, id, id),
+        .bind(lineId, id, product.id, product.name, body.quantityMilli, body.unitPriceMinor, taxRateId, body.discountBp || null, body.discountMinor || null, now, actorId, id, id),
       dealAmountStatement(db, id, actorId, now),
       dealProductAudit(db, actorId, id, "deal.product_added", product.name, body, deal.currency),
     ]);
@@ -867,6 +876,7 @@ export const dealRoutes = new Hono<AppEnv>()
 
   .patch("/:id/products/:lineId", requireWriter, async (c) => {
     const body = await parseJson(c, DealProductPatch);
+    assertDiscount(body);
     const db = c.env.DB;
     const id = c.req.param("id");
     const deal = await loadDeal(db, id);
@@ -877,8 +887,8 @@ export const dealRoutes = new Hono<AppEnv>()
     const now = nowIso();
     const [changed] = await db.batch([
       db
-        .prepare(`UPDATE deal_products SET quantity_milli = ?, unit_price_minor = ? WHERE id = ? AND deal_id = ? AND ${OPEN_LIVE_DEAL_SQL}`)
-        .bind(body.quantityMilli, body.unitPriceMinor, c.req.param("lineId"), id, id),
+        .prepare(`UPDATE deal_products SET quantity_milli = ?, unit_price_minor = ?, discount_bp = ?, discount_minor = ? WHERE id = ? AND deal_id = ? AND ${OPEN_LIVE_DEAL_SQL}`)
+        .bind(body.quantityMilli, body.unitPriceMinor, body.discountBp || null, body.discountMinor || null, c.req.param("lineId"), id, id),
       dealAmountStatement(db, id, actorId, now),
       dealProductAudit(db, actorId, id, "deal.product_changed", line.name, body, deal.currency),
     ]);
@@ -948,13 +958,29 @@ export const dealRoutes = new Hono<AppEnv>()
 
 /** The timeline line for a product added or changed: "Added Installation day, 4 at USD 1,200.00". */
 /** The audit row for an added or changed line; written only if the amount statement before it ran (changes() = 1). */
-function dealProductAudit(db: D1Database, actorId: string, dealId: string, action: string, name: string, line: { quantityMilli: number; unitPriceMinor: number }, currency: string) {
+function dealProductAudit(
+  db: D1Database,
+  actorId: string,
+  dealId: string,
+  action: string,
+  name: string,
+  line: { quantityMilli: number; unitPriceMinor: number; discountBp: number | null; discountMinor: number | null },
+  currency: string,
+) {
+  const { amountMinor, discountOffMinor } = dealLineAmounts(line);
   return auditStatementAfterChange(db, {
     actorId,
     action,
     objectType: "deal",
     objectId: dealId,
-    detail: { product: name, quantityMilli: line.quantityMilli, unitPriceMinor: line.unitPriceMinor, amountMinor: lineAmountMinor(line.quantityMilli, line.unitPriceMinor), currency },
+    detail: {
+      product: name,
+      quantityMilli: line.quantityMilli,
+      unitPriceMinor: line.unitPriceMinor,
+      ...(discountOffMinor ? { discountBp: line.discountBp, discountOffMinor } : {}),
+      amountMinor,
+      currency,
+    },
   });
 }
 

@@ -1,16 +1,29 @@
 import { type FormEvent, useEffect, useState } from "react";
 import { errorMessage } from "../lib/errors";
-import { type TaxRate, invoiceMoney } from "../lib/invoices";
+import { type Discount, type TaxRate, discountInputText, discountOff, invoiceMoney, parseDiscount, percentText } from "../lib/invoices";
 import { parseMoney } from "../lib/money";
 import { type Product, priceInputValue, fetchProducts, fetchTaxRates, lineAmountMinor, parseQuantityText, productLineIn, quantityAtPrice, quantityText } from "../lib/products";
 import { Icon } from "./Icon";
 import { Sheet } from "./Sheet";
 
 /** A line being changed: its product's name, quantity and price, without the pick list. */
-export interface EditedLine {
+export interface EditedLine extends Partial<Discount> {
   name: string;
   quantityMilli: number;
   unitPriceMinor: number;
+}
+
+/**
+ * The hint under the fields (mock discounts, frame 1): "60 at USD 480.00 is USD 28,800.00. Less 10%, USD 2,880.00:
+ * USD 25,920.00, before tax." Without a discount, "60 at USD 480.00 is USD 28,800.00, before tax."
+ */
+function amountHint(quantityMilli: number, unitPriceMinor: number, discount: Discount, currency: string): string {
+  const listMinor = lineAmountMinor(quantityMilli, unitPriceMinor);
+  const start = `${quantityAtPrice(quantityMilli, unitPriceMinor, currency)} is ${invoiceMoney(listMinor, currency)}`;
+  if (!discount.discountBp && !discount.discountMinor) return `${start}, before tax.`;
+  const off = discountOff(listMinor, discount);
+  const less = discount.discountBp ? `Less ${percentText(discount.discountBp)}, ${invoiceMoney(off, currency)}` : `Less ${invoiceMoney(off, currency)}`;
+  return `${start}. ${less}: ${invoiceMoney(listMinor - off, currency)}, before tax.`;
 }
 
 /**
@@ -32,7 +45,7 @@ export function ProductSheet({
   line?: EditedLine | null;
   submitLabel: string;
   onClose: () => void;
-  onPick: (picked: { product: Product | null; quantityMilli: number; unitPriceMinor: number }) => Promise<void>;
+  onPick: (picked: { product: Product | null; quantityMilli: number; unitPriceMinor: number } & Discount) => Promise<void>;
   onRemove?: () => Promise<void>;
 }) {
   const [products, setProducts] = useState<Product[] | null>(null);
@@ -41,6 +54,7 @@ export function ProductSheet({
   const [chosen, setChosen] = useState<Product | null>(null);
   const [quantity, setQuantity] = useState("1");
   const [price, setPrice] = useState("");
+  const [discountText, setDiscountText] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -51,6 +65,7 @@ export function ProductSheet({
     setError("");
     setQuantity(line ? quantityText(line.quantityMilli) : "1");
     setPrice(line ? priceInputValue(line.unitPriceMinor, currency) : "");
+    setDiscountText(line ? discountInputText(line, currency) : "");
     if (line) return;
     let live = true;
     Promise.all([fetchProducts(), fetchTaxRates()])
@@ -68,18 +83,21 @@ export function ProductSheet({
 
   const quantityMilli = parseQuantityText(quantity);
   const unitPriceMinor = parseMoney(price, currency);
+  const discount = parseDiscount(discountText, currency);
   // Nothing to add up until a product is picked (or a line is being changed) and a price is in.
   const amountLine =
-    (line || chosen) && price.trim() !== "" && quantityMilli && unitPriceMinor !== null ? `${quantityAtPrice(quantityMilli, unitPriceMinor, currency)} is ${invoiceMoney(lineAmountMinor(quantityMilli, unitPriceMinor), currency)}, before tax.` : "";
+    (line || chosen) && price.trim() !== "" && quantityMilli && unitPriceMinor !== null && discount ? amountHint(quantityMilli, unitPriceMinor, discount, currency) : "";
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!line && !chosen) return setError("Pick a product.");
     if (!quantityMilli) return setError("Enter how many, like 1 or 2.5.");
     if (unitPriceMinor === null) return setError(`Enter the price in ${currency}, like 480 or 1,200.50.`);
+    if (!discount) return setError("Enter the discount as a percentage, like 10%, or an amount, like 500.");
+    if (discount.discountMinor && discount.discountMinor > lineAmountMinor(quantityMilli, unitPriceMinor)) return setError("A discount can't be more than the line.");
     setBusy(true);
     try {
-      await onPick({ product: chosen, quantityMilli, unitPriceMinor });
+      await onPick({ product: chosen, quantityMilli, unitPriceMinor, ...discount });
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -134,6 +152,12 @@ export function ProductSheet({
           <label className="dlg-field">
             Price in {currency}
             <input className="num" inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} />
+          </label>
+        </div>
+        <div className="field-row sheet-rows">
+          <label className="dlg-field">
+            Discount
+            <input className="num" inputMode="decimal" placeholder="10% or 500.00" value={discountText} onChange={(e) => setDiscountText(e.target.value)} />
           </label>
         </div>
         <p className="hint" aria-live="polite">

@@ -3,7 +3,7 @@ import { api } from "./api";
 import { type BusinessProfileSummary, loadProfiles } from "./business-profiles";
 import { loadCurrencies } from "./deals";
 import { joinNames } from "./format";
-import { minorDigits } from "./money";
+import { minorDigits, parseMoney } from "./money";
 
 export type InvoiceStatus = "draft" | "awaiting_approval" | "sent" | "paid" | "void";
 
@@ -28,6 +28,11 @@ export interface InvoiceLine {
   unitPriceMinor: number;
   taxRateIds: string[];
   pocCreditLineId?: string | null;
+  /** A percentage (1000 = 10%) or an amount off the line, at most one (mock discounts). */
+  discountBp?: number | null;
+  discountMinor?: number | null;
+  /** What the discount took off at save. */
+  discountOffMinor?: number;
   taxes?: TaxAmount[];
   subtotalMinor?: number;
   totalMinor?: number;
@@ -54,6 +59,8 @@ export interface Invoice {
   paymentMethods: { bankAccountIds: string[]; paymentLinkIds: string[] };
   notes: string;
   lines?: InvoiceLine[];
+  /** The lines' discounts added up; the list price is subtotal plus this. */
+  discountMinor: number;
   subtotalMinor: number;
   taxMinor: number;
   totalMinor: number;
@@ -234,6 +241,9 @@ export function invoiceMoney(minor: number, currency: string): string {
   return `${currency} ${(minor / 10 ** digits).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 }
 
+/** An amount as an editor field shows it (mock discounts, frame 3): "1,200.00" or "-5,000.00", without the code. */
+export const amountInputText = (minor: number, currency: string) => invoiceMoney(minor, currency).slice(currency.length + 1);
+
 /** A threshold as the mock's rule note prints it (M:1467): "USD 50,000" when whole, decimals only when it has them. */
 export function thresholdMoney(minor: number, currency: string): string {
   const digits = minorDigits(currency);
@@ -263,13 +273,47 @@ export function parseQuantity(text: string): number | null {
 /** Half-up, symmetric, as the server rounds (src/invoices/totals.ts): −0.5 → −1, so negative lines mirror positive ones. */
 export const roundHalfUp = (value: number) => Math.sign(value) * Math.floor(Math.abs(value) + 0.5) || 0;
 
+/** A line's discount (mock discounts): a percentage in basis points or an amount off; both null for none. */
+export interface Discount {
+  discountBp: number | null;
+  discountMinor: number | null;
+}
+
+export const NO_DISCOUNT: Discount = { discountBp: null, discountMinor: null };
+
+/** What a discount takes off a line of `listMinor`, as the server works it out (src/invoices/totals.ts discountOff). */
+export const discountOff = (listMinor: number, d: Partial<Discount>) => (d.discountBp ? roundHalfUp((listMinor * d.discountBp) / 10_000) : (d.discountMinor ?? 0));
+
+/** "10%" or "12.5%" is a percentage, "500" or "1,200.00" an amount off, empty is none; null when it's neither. */
+export function parseDiscount(text: string, currency: string): Discount | null {
+  const trimmed = text.trim();
+  if (trimmed === "") return NO_DISCOUNT;
+  const percent = /^(\d+(?:[.,]\d{1,2})?)\s*%$/.exec(trimmed);
+  if (percent) {
+    const bp = Math.round(Number(percent[1]!.replace(",", ".")) * 100);
+    return bp > 0 && bp <= 10_000 ? { discountBp: bp, discountMinor: null } : null;
+  }
+  const minor = parseMoney(trimmed, currency);
+  return minor === null ? null : minor === 0 ? NO_DISCOUNT : { discountBp: null, discountMinor: minor };
+}
+
+/** The discount as its field shows it (mock discounts, frame 1b): "10%", "1,200.00", or "" for none. */
+export const discountInputText = (d: Partial<Discount>, currency: string) =>
+  d.discountBp ? percentText(d.discountBp) : d.discountMinor ? amountInputText(d.discountMinor, currency) : "";
+
 /** The editor's live totals. The server recomputes on save; this is only so the numbers move as you type. */
-export function draftTotals(lines: { quantityMilli: number; unitPriceMinor: number; taxRateIds: string[] }[], rates: TaxRate[]) {
+export function draftTotals(lines: ({ quantityMilli: number; unitPriceMinor: number; taxRateIds: string[] } & Partial<Discount>)[], rates: TaxRate[]) {
   const byId = new Map(rates.map((r) => [r.id, r]));
   let subtotalMinor = 0;
+  let listMinor = 0;
+  let discountMinor = 0;
   const taxes = new Map<string, TaxAmount>();
   for (const line of lines) {
-    const lineSubtotal = roundHalfUp((line.quantityMilli * line.unitPriceMinor) / 1000);
+    const lineList = roundHalfUp((line.quantityMilli * line.unitPriceMinor) / 1000);
+    const lineOff = discountOff(lineList, line);
+    const lineSubtotal = lineList - lineOff;
+    listMinor += lineList;
+    discountMinor += lineOff;
     subtotalMinor += lineSubtotal;
     for (const id of line.taxRateIds) {
       const rate = byId.get(id);
@@ -284,7 +328,7 @@ export function draftTotals(lines: { quantityMilli: number; unitPriceMinor: numb
     }
   }
   const taxMinor = [...taxes.values()].reduce((sum, t) => sum + t.amountMinor, 0);
-  return { subtotalMinor, taxes: [...taxes.values()], taxMinor, totalMinor: subtotalMinor + taxMinor };
+  return { listMinor, discountMinor, subtotalMinor, taxes: [...taxes.values()], taxMinor, totalMinor: subtotalMinor + taxMinor };
 }
 
 export interface BillingLists {

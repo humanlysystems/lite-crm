@@ -16,6 +16,8 @@ describe("invoice totals", () => {
   it("works out a line from quantity in thousandths and a unit price in minor units", () => {
     // 1.5 × 10.01 = 15.015 → 15.02; VAT 5% of 15.02 = 0.751 → 0.75
     expect(lineAmounts({ quantityMilli: 1500, unitPriceMinor: 1001, rates: [VAT5] })).toEqual({
+      listMinor: 1502,
+      discountMinor: 0,
       subtotalMinor: 1502,
       taxes: [{ name: "VAT", rateBp: 500, amountMinor: 75 }],
       taxMinor: 75,
@@ -40,6 +42,8 @@ describe("invoice totals", () => {
       lineAmounts({ quantityMilli: 1000, unitPriceMinor: 1000, rates: [{ id: "r9", name: "VAT", rateBp: 0 }] }),
     ]);
     expect(totals).toEqual({
+      listMinor: 12_333,
+      discountMinor: 0,
       subtotalMinor: 12_333,
       taxes: [
         { name: "VAT", rateBp: 500, amountMinor: 550 },

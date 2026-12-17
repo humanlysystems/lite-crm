@@ -1,5 +1,5 @@
 import { api } from "./api";
-import { type TaxRate, invoiceMoney, rateLabel } from "./invoices";
+import { type TaxRate, invoiceMoney, percentText, rateLabel } from "./invoices";
 import { minorDigits } from "./money";
 
 /** A product on the price list (src/crm/products.ts productJson). */
@@ -20,6 +20,13 @@ export interface DealProduct {
   quantityMilli: number;
   unitPriceMinor: number;
   taxRateId: string | null;
+  /** A percentage (1000 = 10%) or an amount off, at most one (mock discounts). */
+  discountBp: number | null;
+  discountMinor: number | null;
+  /** Quantity times price, before the discount. */
+  listMinor: number;
+  discountOffMinor: number;
+  /** What is charged: the list amount less the discount. */
   amountMinor: number;
 }
 
@@ -56,6 +63,16 @@ export const quantityText = (quantityMilli: number) => (quantityMilli / 1000).to
 
 /** "60 at USD 480.00" (frames 3 and 4). */
 export const quantityAtPrice = (quantityMilli: number, unitPriceMinor: number, currency: string) => `${quantityText(quantityMilli)} at ${invoiceMoney(unitPriceMinor, currency)}`;
+
+/**
+ * A deal line's subline (mock discounts, frame 2): "60 at USD 480.00, 10% off", "4 at USD 1,200.00, less 1,200.00",
+ * or "60 at USD 240.00" without a discount.
+ */
+export function dealLineText(line: Pick<DealProduct, "quantityMilli" | "unitPriceMinor" | "discountBp" | "discountMinor">, currency: string): string {
+  const start = quantityAtPrice(line.quantityMilli, line.unitPriceMinor, currency);
+  if (line.discountBp) return `${start}, ${percentText(line.discountBp)} off`;
+  return line.discountMinor ? `${start}, less ${invoiceMoney(line.discountMinor, currency).slice(currency.length + 1)}` : start;
+}
 
 /** One line's amount before tax, rounded like an invoice line (src/crm/products.ts lineAmountMinor). */
 export const lineAmountMinor = (quantityMilli: number, unitPriceMinor: number) => Math.round((quantityMilli * unitPriceMinor) / 1000);

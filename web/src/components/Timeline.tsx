@@ -6,7 +6,7 @@ import { dayOnly, dueDay, longWhen, overdueText } from "../lib/format";
 import { formatMoney } from "../lib/money";
 import { invoiceMoney } from "../lib/invoices";
 import { Icon, type IconName } from "./Icon";
-import { quantityAtPrice } from "../lib/products";
+import { dealLineText } from "../lib/products";
 import { PROVIDER_LABEL } from "../lib/email-sync";
 
 const ACTIVITY_ICON: Record<ActivityEntry["type"], IconName> = { note: "note", task: "check", call: "phone", meeting: "calendar", email: "mail" };
@@ -15,6 +15,12 @@ const ACTIVITY_VERB: Record<ActivityEntry["type"], string> = { note: "Note", tas
 const by = (e: { actor: { name: string } | null; detail?: Record<string, unknown> }) => (e.actor?.name ? ` by ${e.actor.name}${viaApiKey(e.detail)}` : "");
 
 const DAY_MS = 86_400_000;
+
+/** A product event's discount as its audit row records it: the percentage, or the amount it took off. */
+const discountFromAudit = (d: Record<string, unknown>) => ({
+  discountBp: typeof d.discountBp === "number" ? d.discountBp : null,
+  discountMinor: typeof d.discountBp !== "number" && typeof d.discountOffMinor === "number" ? d.discountOffMinor : null,
+});
 
 /**
  * The mock's timeline dates: today and yesterday with the time ("Today, 11:20"), anything older as the day
@@ -125,7 +131,9 @@ function dealEventLine(e: EventEntry, origin: DealOrigin | undefined): DealEvent
         content: (
           <>
             {e.action === "deal.product_added" ? "Added" : "Changed"} <b>{d.product ?? "a product"}</b>
-            {typeof d.quantityMilli === "number" && typeof d.unitPriceMinor === "number" && typeof d.currency === "string" ? `, ${quantityAtPrice(d.quantityMilli, d.unitPriceMinor, d.currency)}` : ""}
+            {typeof d.quantityMilli === "number" && typeof d.unitPriceMinor === "number" && typeof d.currency === "string"
+              ? `, ${dealLineText({ quantityMilli: d.quantityMilli, unitPriceMinor: d.unitPriceMinor, ...discountFromAudit(d) }, d.currency)}`
+              : ""}
           </>
         ),
       };
