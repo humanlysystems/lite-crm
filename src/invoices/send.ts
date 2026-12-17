@@ -159,9 +159,9 @@ const CREDITED_INVOICE_STILL_OPEN = `kind != 'credit_note' OR credits_invoice_id
  * invoice off goes out only while that one is still sent or paid, and a credit note for a PoC invoice goes out
  * only once no live invoice takes it off any more. Otherwise the fee would be both refunded and taken off.
  */
-const POC_CREDIT_IN_STEP = `(poc_credit_invoice_id IS NULL
-    OR NOT EXISTS (SELECT 1 FROM invoice_lines cl WHERE cl.invoice_id = invoices.id AND cl.poc_credit_line_id IS NOT NULL)
-    OR EXISTS (SELECT 1 FROM invoices src WHERE src.id = invoices.poc_credit_invoice_id AND src.status IN ('sent', 'paid') AND src.currency = invoices.currency))
+const POC_CREDIT_IN_STEP = `(NOT EXISTS (SELECT 1 FROM invoice_lines cl WHERE cl.invoice_id = invoices.id AND cl.poc_credit_line_id IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM invoices src WHERE src.id = invoices.poc_credit_invoice_id AND src.status IN ('sent', 'paid')
+      AND src.currency = invoices.currency AND src.business_id IS invoices.business_id))
   AND (kind != 'credit_note' OR credits_invoice_id IS NULL
     OR NOT EXISTS (SELECT 1 FROM invoices taker WHERE taker.poc_credit_invoice_id = invoices.credits_invoice_id AND taker.status != 'void'))
   AND (poc_deal_id IS NULL OR EXISTS (SELECT 1 FROM deal_pocs p JOIN deals d ON d.id = p.deal_id
@@ -192,15 +192,14 @@ async function assertPocCreditInStep(db: D1Database, invoice: InvoiceRow): Promi
       throw new AppError(409, "poc_fee_taken_off", `${which} takes this PoC fee off. Credit or delete it first.`);
     }
   }
-  if (invoice.poc_credit_invoice_id) {
+  // Lines taking a PoC fee off need their PoC invoice still sent or paid, by this issuer, in this currency.
+  const creditLines = await db.prepare("SELECT 1 AS yes FROM invoice_lines WHERE invoice_id = ? AND poc_credit_line_id IS NOT NULL").bind(invoice.id).first();
+  if (creditLines) {
     const live = await db
-      .prepare(
-        `SELECT 1 AS yes FROM invoices WHERE id = ? AND ((status IN ('sent', 'paid') AND currency = ?)
-            OR NOT EXISTS (SELECT 1 FROM invoice_lines WHERE invoice_id = ? AND poc_credit_line_id IS NOT NULL))`,
-      )
-      .bind(invoice.poc_credit_invoice_id, invoice.currency, invoice.id)
+      .prepare("SELECT 1 AS yes FROM invoices WHERE id = ? AND status IN ('sent', 'paid') AND currency = ? AND business_id IS ?")
+      .bind(invoice.poc_credit_invoice_id, invoice.currency, invoice.business_id)
       .first();
-    if (!live) throw new AppError(409, "poc_credit_changed", "The PoC invoice this takes off was credited, or is in another currency. Remove the PoC fee lines first.");
+    if (!live) throw new AppError(409, "poc_credit_changed", "The PoC invoice this takes off was credited, or is from another business or currency. Remove the PoC fee lines first.");
   }
 }
 

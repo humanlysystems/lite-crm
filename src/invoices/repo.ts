@@ -163,10 +163,12 @@ export interface LineInput {
   pocCreditLineId?: string | null;
 }
 
-/** The sent PoC invoice a deal invoice takes off, and the currency the deal invoice is in (they must agree). */
+/** The sent PoC invoice a deal invoice takes off, and the deal invoice's currency and issuer (they must agree). */
 export interface PocCreditSource {
   invoiceId: string;
   currency: string;
+  /** Null on rows from before business profiles, compared with IS so null matches null. */
+  businessId: string | null;
 }
 
 /**
@@ -184,9 +186,9 @@ export async function pocCreditMismatch(db: D1Database, input: LineInput[], amou
   const { results } = await db
     .prepare(
       `SELECT l.id, l.taxes, l.subtotal_minor FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
-        WHERE i.id = ? AND i.status IN ('sent', 'paid') AND i.currency = ? AND l.id IN (SELECT value FROM json_each(?))`,
+        WHERE i.id = ? AND i.status IN ('sent', 'paid') AND i.currency = ? AND i.business_id IS ? AND l.id IN (SELECT value FROM json_each(?))`,
     )
-    .bind(pocCredit.invoiceId, pocCredit.currency, JSON.stringify(ids))
+    .bind(pocCredit.invoiceId, pocCredit.currency, pocCredit.businessId, JSON.stringify(ids))
     .all<{ id: string; taxes: string; subtotal_minor: number }>();
   const source = new Map(results.map((r) => [r.id, r]));
   const matches = input.every((l, i) => {

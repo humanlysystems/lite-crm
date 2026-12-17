@@ -38,3 +38,6 @@ CREATE UNIQUE INDEX invoices_poc_credit ON invoices(poc_credit_invoice_id) WHERE
 -- On a deal invoice, the PoC invoice line a credit line takes off. Every save and Send checks the credit still
 -- matches that line's amount and tax, so a tax rate changed since never takes off a different tax than was charged.
 ALTER TABLE invoice_lines ADD COLUMN poc_credit_line_id TEXT;
+-- Set by each draft save, and the only thing its line writes are guarded on: two saves by one person in the same
+-- millisecond share updated_at and updated_by, and the refused one must not write its lines.
+ALTER TABLE invoices ADD COLUMN save_id TEXT;

@@ -28,7 +28,7 @@ interface PocCardProps {
   poc: Poc | null;
   /** Open and writable: the PoC can be started or changed. Closed deals show it read-only. */
   editable: boolean;
-  /** May make invoices (canWriteInvoices): Create PoC invoice shows for them on an open deal. */
+  /** May make invoices (canWriteInvoices) and the deal is open: Create PoC invoice shows, even without CRM write. */
   canInvoice: boolean;
   onSaved: () => void;
 }
@@ -92,7 +92,7 @@ export function PocCard({ dealId, currency, poc, editable, canInvoice, onSaved }
           </>
         )}
       </dl>
-      {poc.feeMinor !== null && <PocFeeLine dealId={dealId} poc={poc} canCreate={canInvoice && editable} onError={setError} />}
+      {poc.feeMinor !== null && <PocFeeLine dealId={dealId} poc={poc} canCreate={canInvoice} onError={setError} />}
       {poc.criteria.length > 0 && (
         <>
           <p className="section-title" style={{ marginBottom: 6 }}>

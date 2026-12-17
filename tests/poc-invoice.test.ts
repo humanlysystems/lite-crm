@@ -253,6 +253,28 @@ describe("PoC fee lines kept in step", () => {
     }
   });
 
+  it("takes off only a PoC invoice the same business issued", async () => {
+    const { env, cookie, user } = await sessionAs("admin");
+    await salesTax(env, cookie);
+    const { dealId } = await openDeal(env, user.id);
+    await json(env, cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody({ feeMinor: 5_000_00 }));
+    const draft = (await json<{ invoice: Invoice }>(env, cookie, "POST", "/api/invoices/poc", { dealId })).body.invoice;
+    await json(env, cookie, "POST", `/api/invoices/${draft.id}/send`, { version: draft.version });
+    const other = (await json<{ id: string }>(env, cookie, "POST", "/api/billing/profiles", { legalName: "Acme Fleet Services", defaultCurrency: "USD" })).body.id;
+    await env.DB.prepare("UPDATE deals SET business_id = ?, outcome = 'won', closed_at = updated_at WHERE id = ?").bind(other, dealId).run();
+    const dealInvoice = await newInvoice(env, cookie, dealId);
+    expect(dealInvoice.lines.some((l) => l.pocCreditLineId)).toBe(false);
+  });
+
+  it("won't send PoC fee lines that lost their PoC invoice", async () => {
+    const { env, cookie, dealInvoice } = await takenOff();
+    await env.DB.prepare("UPDATE invoices SET poc_credit_invoice_id = NULL WHERE id = ?").bind(dealInvoice.id).run();
+    const billTo = { name: "Riverbend Auto", contactName: "", email: "billing@riverbend.test", address: "", taxIds: [] };
+    await env.DB.prepare("UPDATE invoices SET bill_to = ? WHERE id = ?").bind(JSON.stringify(billTo), dealInvoice.id).run();
+    const refused = await json<Err>(env, cookie, "POST", `/api/invoices/${dealInvoice.id}/send`, { version: dealInvoice.version });
+    expect(refused.body.error.code).toBe("poc_credit_changed");
+  });
+
   it("keeps the deal's currency while a PoC invoice lives", async () => {
     const { env, cookie, user } = await sessionAs("admin");
     await json(env, cookie, "PUT", "/api/settings/currencies", { enabled: ["USD", "EUR"], default: "USD" });
