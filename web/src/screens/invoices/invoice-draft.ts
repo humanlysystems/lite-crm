@@ -1,5 +1,5 @@
 import { type BillTo, type Invoice, parseQuantity } from "../../lib/invoices";
-import { parseMoney, toInputValue } from "../../lib/money";
+import { parseSignedMoney, toInputValue } from "../../lib/money";
 
 // A draft's editable state, shared by the in-paper editor (lines) and the side panel (template, what the paper
 // shows, and while editing: bill to, due date, notes). Everything saves through one PUT, which replaces the
@@ -54,7 +54,7 @@ export function draftFromInvoice(invoice: Invoice): InvoiceDraft {
 
 /** Each line's typed quantity and price as numbers; null where it isn't one. */
 export function parsedLines(draft: InvoiceDraft, currency: string) {
-  return draft.lines.map((l) => ({ quantityMilli: parseQuantity(l.quantity), unitPriceMinor: parseMoney(l.price, currency), taxRateIds: l.taxRateIds }));
+  return draft.lines.map((l) => ({ quantityMilli: parseQuantity(l.quantity), unitPriceMinor: parseSignedMoney(l.price, currency), taxRateIds: l.taxRateIds }));
 }
 
 /** The PUT body for a draft, or the first thing a person has to fix. */

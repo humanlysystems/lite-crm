@@ -44,6 +44,14 @@ export function parseMoney(text: string, currency: string): number | null {
   return Number(whole) * 10 ** digits + Number(fraction.padEnd(digits, "0") || "0");
 }
 
+/** As parseMoney, also taking a leading minus ("-5,000.00"): an invoice line that takes an amount off. */
+export function parseSignedMoney(text: string, currency: string): number | null {
+  const trimmed = text.trim();
+  const negative = /^[-\u2212]/.test(trimmed);
+  const minor = parseMoney(negative ? trimmed.slice(1) : trimmed, currency);
+  return minor === null || !negative ? minor : -minor;
+}
+
 /** "$412.8K": a dashboard amount, short, in the currency's own sign. */
 export const compactMoney = (minor: number, currency: string) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency, notation: "compact", maximumFractionDigits: 1 }).format(minor / 10 ** minorDigits(currency));

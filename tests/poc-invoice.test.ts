@@ -1,0 +1,138 @@
+import { describe, expect, it } from "vitest";
+import { json, sessionAs } from "./helpers";
+import { type Err, type Invoice, draftBody, newInvoice, wonDeal } from "./invoice-fixtures";
+
+// A paid proof of concept and its invoice (mock poc-invoice).
+
+type PocJson = { feeMinor: number | null; feeOffDealInvoice: boolean; invoice: { id: string; number: string | null; status: string } | null };
+type PocInvoice = Invoice & { forPoc: boolean };
+
+/** An open deal for Globex: the won fixture, reopened. */
+async function openDeal(env: Env, ownerId: string, amount = 48_000_00) {
+  const deal = await wonDeal(env, ownerId, amount);
+  await env.DB.prepare("UPDATE deals SET outcome = 'open', closed_at = NULL WHERE id = ?").bind(deal.dealId).run();
+  return deal;
+}
+
+const pocBody = (patch: Record<string, unknown> = {}) => ({ startDate: "2026-12-01", plannedEnd: "2026-12-30", criteria: [], notes: "", ...patch });
+
+async function salesTax(env: Env, cookie: string) {
+  const rate = await json<{ id: string }>(env, cookie, "POST", "/api/billing/tax-rates", { name: "Sales tax", ratePercent: 7, isDefault: true });
+  expect(rate.status).toBe(201);
+  return rate.body.id;
+}
+
+async function pocOf(env: Env, cookie: string, dealId: string) {
+  return (await json<{ poc: PocJson }>(env, cookie, "GET", `/api/deals/${dealId}`)).body.poc;
+}
+
+describe("paid proof of concept", () => {
+  it("keeps the fee and its choice when a client leaves them out", async () => {
+    const { env, cookie, user } = await sessionAs("admin");
+    const { dealId } = await openDeal(env, user.id);
+    expect((await json(env, cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody({ feeMinor: 5_000_00, feeOffDealInvoice: false }))).status).toBe(200);
+    expect((await json(env, cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody({ outcome: "passed", actualEnd: "2026-12-20" }))).status).toBe(200);
+    expect(await pocOf(env, cookie, dealId)).toMatchObject({ feeMinor: 5_000_00, feeOffDealInvoice: false, invoice: null });
+    expect((await json(env, cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody({ feeMinor: 0 }))).status).toBe(400);
+  });
+
+  it("makes one PoC invoice for the fee, while the deal is open", async () => {
+    const { env, cookie, user } = await sessionAs("admin");
+    const rateId = await salesTax(env, cookie);
+    const { dealId, tag } = await openDeal(env, user.id);
+
+    await json(env, cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody());
+    expect((await json<Err>(env, cookie, "POST", "/api/invoices/poc", { dealId })).body.error.code).toBe("poc_not_paid");
+
+    await json(env, cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody({ feeMinor: 5_000_00, actualEnd: null }));
+    // Two clicks at once make one draft.
+    const [a, b] = await Promise.all([
+      json<{ invoice: PocInvoice }>(env, cookie, "POST", "/api/invoices/poc", { dealId }),
+      json<{ invoice: PocInvoice }>(env, cookie, "POST", "/api/invoices/poc", { dealId }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 201]);
+    expect(a.body.invoice.id).toBe(b.body.invoice.id);
+    const invoice = a.body.invoice;
+    expect(invoice.forPoc).toBe(true);
+    expect(invoice.lines).toMatchObject([{ description: `Proof of concept: Rollout ${tag}, 1 Dec 2026 to 30 Dec 2026`, quantityMilli: 1000, unitPriceMinor: 5_000_00, taxRateIds: [rateId] }]);
+    expect(invoice.totalMinor).toBe(5_350_00);
+    expect((await pocOf(env, cookie, dealId)).invoice).toMatchObject({ id: invoice.id, status: "draft" });
+
+    // A voided PoC invoice (one credited after it was sent) frees the deal for a new one.
+    await env.DB.prepare("UPDATE invoices SET status = 'void', number = ? WHERE id = ?").bind(`VOID-${tag}`, invoice.id).run();
+    const again = await json<{ invoice: PocInvoice }>(env, cookie, "POST", "/api/invoices/poc", { dealId });
+    expect(again.status).toBe(201);
+    expect(again.body.invoice.id).not.toBe(invoice.id);
+
+    await env.DB.prepare("UPDATE deals SET outcome = 'won', closed_at = updated_at WHERE id = ?").bind(dealId).run();
+    expect((await json<Err>(env, cookie, "POST", "/api/invoices/poc", { dealId })).body.error.code).toBe("deal_closed");
+  });
+
+  it("is made only by people who may write invoices", async () => {
+    const admin = await sessionAs("admin");
+    const { dealId } = await openDeal(admin.env, admin.user.id);
+    await json(admin.env, admin.cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody({ feeMinor: 1_000_00 }));
+    const viewer = await sessionAs("viewer");
+    expect((await json(viewer.env, viewer.cookie, "POST", "/api/invoices/poc", { dealId })).status).toBe(403);
+  });
+
+  it("fixes the fee once its invoice is sent, and takes it off the won deal's invoice", async () => {
+    const { env, cookie, user } = await sessionAs("admin");
+    const rateId = await salesTax(env, cookie);
+    const { dealId } = await openDeal(env, user.id);
+    await json(env, cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody({ feeMinor: 5_000_00 }));
+    const draft = (await json<{ invoice: PocInvoice }>(env, cookie, "POST", "/api/invoices/poc", { dealId })).body.invoice;
+
+    // A draft PoC invoice doesn't fix the fee yet.
+    expect((await json(env, cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody({ feeMinor: 4_000_00 }))).status).toBe(200);
+    await json(env, cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody({ feeMinor: 5_000_00 }));
+
+    const sent = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${draft.id}/send`, { version: draft.version });
+    expect(sent.status).toBe(200);
+    expect((await json<Err>(env, cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody({ feeMinor: 4_000_00 }))).body.error.code).toBe("poc_invoiced");
+    expect((await json<Err>(env, cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody({ feeMinor: null }))).body.error.code).toBe("poc_invoiced");
+    // Everything else still saves: the outcome, and whether the fee comes off.
+    expect((await json(env, cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody({ outcome: "passed", actualEnd: "2026-12-30" }))).status).toBe(200);
+
+    await env.DB.prepare("UPDATE deals SET outcome = 'won', closed_at = updated_at WHERE id = ?").bind(dealId).run();
+    const dealInvoice = await newInvoice(env, cookie, dealId);
+    expect(dealInvoice.lines.at(-1)).toMatchObject({ description: `Less proof of concept fee, invoice ${sent.body.invoice.number}`, quantityMilli: 1000, unitPriceMinor: -5_000_00, taxRateIds: [rateId] });
+    // USD 48,000 on the deal's own line less USD 5,000, with tax on both.
+    expect(dealInvoice.subtotalMinor).toBe(43_000_00);
+    expect(dealInvoice.totalMinor).toBe(43_000_00 + 3_010_00);
+
+    // The deal is won, so its PoC can't be edited from the card any more; set the choice as it was before winning.
+    await env.DB.prepare("UPDATE deal_pocs SET fee_off_deal_invoice = 0 WHERE deal_id = ?").bind(dealId).run();
+    const kept = await newInvoice(env, cookie, dealId);
+    expect(kept.lines.some((l) => l.unitPriceMinor < 0)).toBe(false);
+  });
+
+  it("takes nothing off when the fee is more than the deal bills", async () => {
+    const { env, cookie, user } = await sessionAs("admin");
+    await salesTax(env, cookie);
+    const { dealId } = await openDeal(env, user.id, 1_000_00);
+    await json(env, cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody({ feeMinor: 5_000_00 }));
+    const draft = (await json<{ invoice: PocInvoice }>(env, cookie, "POST", "/api/invoices/poc", { dealId })).body.invoice;
+    expect((await json(env, cookie, "POST", `/api/invoices/${draft.id}/send`, { version: draft.version })).status).toBe(200);
+    await env.DB.prepare("UPDATE deals SET outcome = 'won', closed_at = updated_at WHERE id = ?").bind(dealId).run();
+    expect((await newInvoice(env, cookie, dealId)).lines).toHaveLength(1);
+  });
+});
+
+describe("negative invoice lines", () => {
+  it("are allowed while the invoice's total stays at zero or more", async () => {
+    const { env, cookie, user } = await sessionAs("admin");
+    const { dealId } = await wonDeal(env, user.id, 1_000_00);
+    const invoice = await newInvoice(env, cookie, dealId);
+    const line = (unitPriceMinor: number) => ({ description: "Discount", quantityMilli: 1000, unitPriceMinor, taxRateIds: [] });
+    const base = draftBody(invoice).lines;
+
+    const ok = await json<{ invoice: Invoice }>(env, cookie, "PUT", `/api/invoices/${invoice.id}`, draftBody(invoice, { lines: [...base.map((l) => ({ ...l, taxRateIds: [] })), line(-200_00)] }));
+    expect(ok.status).toBe(200);
+    expect(ok.body.invoice.totalMinor).toBe(800_00);
+
+    const below = await json<Err>(env, cookie, "PUT", `/api/invoices/${invoice.id}`, draftBody(ok.body.invoice, { lines: [...base.map((l) => ({ ...l, taxRateIds: [] })), line(-2_000_00)] }));
+    expect(below.status).toBe(400);
+    expect(below.body.error.code).toBe("negative_total");
+  });
+});

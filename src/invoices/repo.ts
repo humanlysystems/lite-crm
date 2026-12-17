@@ -16,6 +16,8 @@ export interface InvoiceRow {
   status: InvoiceStatus;
   template_id: string;
   deal_id: string | null;
+  /** Set on the invoice that bills this deal's PoC fee (mock poc-invoice, frame 3). */
+  poc_deal_id: string | null;
   company_id: string | null;
   contact_id: string | null;
   credits_invoice_id: string | null;
@@ -176,6 +178,7 @@ export async function replaceLinesStatements(
   // worked out at, whatever happens to the rate before Send.
   const labelsPerLine = input.map((l) => taxLabelsFor(l.taxRateIds, rates));
   const totals = invoiceTotals(amounts);
+  if (totals.totalMinor < 0) throw new AppError(400, "negative_total", "The total can't be below zero. Lower the amounts taken off.");
   const statements = [db.prepare(`DELETE FROM invoice_lines WHERE invoice_id = ? AND ${onlyIf.sql}`).bind(invoiceId, ...onlyIf.binds)];
   input.forEach((l, i) => {
     const a = amounts[i]!;
@@ -589,6 +592,7 @@ export function invoiceJson(row: InvoiceRow, lineRows: LineRow[] | null, related
     templateId: row.template_id,
     businessId: row.business_id,
     deal: row.deal_id ? { id: row.deal_id, name: related.dealName ?? "" } : null,
+    forPoc: row.poc_deal_id !== null,
     companyId: row.company_id,
     contactId: row.contact_id,
     credits: row.credits_invoice_id ? { id: row.credits_invoice_id, number: related.creditsNumber ?? null } : null,

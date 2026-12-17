@@ -40,6 +40,8 @@ export interface Invoice {
   overdue: boolean;
   templateId: string;
   deal: { id: string; name: string } | null;
+  /** Bills the deal's PoC fee (mock poc-invoice, frame 3). */
+  forPoc: boolean;
   credits: { id: string; number: string | null } | null;
   creditedBy: { id: string; number: string | null } | null;
   /** The business profile it is issued from (its From); fixed once sent. */

@@ -4,6 +4,7 @@ import { type ActivityEntry, type EventEntry, LEAD_STATUS_LABEL, type TimelineEn
 import { POC_LABEL, type PocOutcome } from "../lib/deals";
 import { dayOnly, dueDay, longWhen, overdueText } from "../lib/format";
 import { formatMoney } from "../lib/money";
+import { invoiceMoney } from "../lib/invoices";
 import { Icon, type IconName } from "./Icon";
 import { quantityAtPrice } from "../lib/products";
 import { PROVIDER_LABEL } from "../lib/email-sync";
@@ -148,8 +149,9 @@ function dealEventLine(e: EventEntry, origin: DealOrigin | undefined): DealEvent
         ),
       };
     case "deal.poc_started":
-      return { icon: "flag", content: "PoC started" };
+      return { icon: "flag", content: d.fee?.to ? `Started a paid proof of concept, ${invoiceMoney(d.fee.to, d.fee.currency)}` : "PoC started" };
     case "deal.poc_updated":
+      if (d.fee) return { icon: "flag", content: d.fee.to ? `PoC fee set to ${invoiceMoney(d.fee.to, d.fee.currency)}` : "PoC made free" };
       return { icon: "flag", content: d.poc ? `PoC set to ${POC_LABEL[d.poc.to as PocOutcome] ?? d.poc.to}` : "PoC updated" };
     default:
       return null;

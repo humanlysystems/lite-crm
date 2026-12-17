@@ -120,6 +120,9 @@ const PocBody = z
     outcome: z.enum(["running", "passed", "failed", "extended"]).default("running"),
     criteria: z.array(z.object({ text: text(300).min(1), met: z.boolean().default(false) })).max(30).default([]),
     notes: text(5000).default(""),
+    // Omitted by clients from before paid PoCs: the PoC keeps the fee and choice it has.
+    feeMinor: MinorAmount.min(1).nullable().optional(),
+    feeOffDealInvoice: z.boolean().optional(),
   })
   .refine((b) => b.plannedEnd >= b.startDate, { message: "planned end before start" })
   .refine((b) => b.actualEnd === null || b.actualEnd >= b.startDate, { message: "actual end before start" });
@@ -171,9 +174,22 @@ function assertOpenAndLive(deal: DealRow): void {
   if (deal.outcome !== "open") throw new AppError(409, "locked", "This deal is closed. Reopen it to make changes.");
 }
 
-async function loadPoc(db: D1Database, dealId: string): Promise<PocRow | null> {
-  return db.prepare("SELECT start_date, planned_end, actual_end, outcome, criteria, notes FROM deal_pocs WHERE deal_id = ?").bind(dealId).first<PocRow>();
+/** A deal's PoC with its live (not voided) PoC invoice, if one exists. */
+type PocWithInvoice = PocRow & { invoice_id: string | null; invoice_number: string | null; invoice_status: string | null; invoice_paid_at: string | null };
+
+async function loadPoc(db: D1Database, dealId: string): Promise<PocWithInvoice | null> {
+  return db
+    .prepare(
+      `SELECT p.start_date, p.planned_end, p.actual_end, p.outcome, p.criteria, p.notes, p.fee_minor, p.fee_off_deal_invoice,
+              i.id AS invoice_id, i.number AS invoice_number, i.status AS invoice_status, i.paid_at AS invoice_paid_at
+         FROM deal_pocs p LEFT JOIN invoices i ON i.poc_deal_id = p.deal_id AND i.status != 'void'
+        WHERE p.deal_id = ?`,
+    )
+    .bind(dealId)
+    .first<PocWithInvoice>();
 }
+
+const pocFeeInvoiced = () => new AppError(409, "poc_invoiced", "The PoC fee is on a sent invoice. Credit that invoice to change the fee.");
 
 async function assertCloseReason(db: D1Database, reasonId: string, kind: "won" | "lost"): Promise<void> {
   const row = await db.prepare("SELECT 1 AS yes FROM close_reasons WHERE id = ? AND kind = ? AND active = 1").bind(reasonId, kind).first();
@@ -326,6 +342,9 @@ async function dealDetail(db: D1Database, row: DealRow, access: { scope: string 
       outcome: poc.outcome,
       criteria: JSON.parse(poc.criteria) as { text: string; met: boolean }[],
       notes: poc.notes,
+      feeMinor: poc.fee_minor,
+      feeOffDealInvoice: poc.fee_off_deal_invoice === 1,
+      invoice: poc.invoice_id ? { id: poc.invoice_id, number: poc.invoice_number, status: poc.invoice_status, paidAt: poc.invoice_paid_at } : null,
       ...pocProgress(poc, todayUtc()),
     },
     costs: {
@@ -752,27 +771,40 @@ export const dealRoutes = new Hono<AppEnv>()
     const db = c.env.DB;
     const id = c.req.param("id");
     const actorId = c.get("user").id;
-    assertOpenAndLive(await loadDeal(db, id));
+    const deal = await loadDeal(db, id);
+    assertOpenAndLive(deal);
     const before = await loadPoc(db, id);
+    const feeMinor = body.feeMinor === undefined ? (before?.fee_minor ?? null) : body.feeMinor;
+    const feeOff = body.feeOffDealInvoice ?? (before ? before.fee_off_deal_invoice === 1 : true);
+    const feeChanged = feeMinor !== (before?.fee_minor ?? null);
+    // A sent or paid PoC invoice fixes the fee: the customer has the amount on paper (mock poc-invoice, frame 1).
+    // Checked again inside the write, so an invoice sent between this read and the write still blocks the change.
+    const feeInvoiced = "EXISTS (SELECT 1 FROM invoices WHERE poc_deal_id = ? AND status IN ('sent', 'paid'))";
+    if (feeChanged && before?.invoice_status && ["sent", "paid"].includes(before.invoice_status)) throw pocFeeInvoiced();
     const at = nowIso();
-    await db.batch([
+    const [write] = await db.batch([
       db
         .prepare(
-          `INSERT INTO deal_pocs (deal_id, start_date, planned_end, actual_end, outcome, criteria, notes, created_at, updated_at, updated_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO deal_pocs (deal_id, start_date, planned_end, actual_end, outcome, criteria, notes, fee_minor, fee_off_deal_invoice, created_at, updated_at, updated_by)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT (? AND ${feeInvoiced})
            ON CONFLICT (deal_id) DO UPDATE SET start_date = excluded.start_date, planned_end = excluded.planned_end,
              actual_end = excluded.actual_end, outcome = excluded.outcome, criteria = excluded.criteria, notes = excluded.notes,
+             fee_minor = excluded.fee_minor, fee_off_deal_invoice = excluded.fee_off_deal_invoice,
              updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
         )
-        .bind(id, body.startDate, body.plannedEnd, body.actualEnd, body.outcome, JSON.stringify(body.criteria), body.notes, at, at, actorId),
-      auditStatement(db, {
+        .bind(id, body.startDate, body.plannedEnd, body.actualEnd, body.outcome, JSON.stringify(body.criteria), body.notes, feeMinor, feeOff ? 1 : 0, at, at, actorId, feeChanged ? 1 : 0, id),
+      auditStatementAfterChange(db, {
         actorId,
         action: before ? "deal.poc_updated" : "deal.poc_started",
         objectType: "deal",
         objectId: id,
-        detail: before && before.outcome !== body.outcome ? { poc: { from: before.outcome, to: body.outcome } } : {},
+        detail: {
+          ...(before && before.outcome !== body.outcome ? { poc: { from: before.outcome, to: body.outcome } } : {}),
+          ...(feeChanged ? { fee: { from: before?.fee_minor ?? null, to: feeMinor, currency: deal.currency } } : {}),
+        },
       }),
     ]);
+    if (write!.meta.changes === 0) throw pocFeeInvoiced();
     return c.json((await dealDetail(db, await loadDeal(db, id))).poc);
   })
 

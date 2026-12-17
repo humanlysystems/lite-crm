@@ -1,5 +1,6 @@
 // Shapes the Worker's deal routes return (src/routes/deals.ts, stages.ts, settings.ts). Kept by hand.
 import type { CustomValues } from "./custom-fields";
+import type { InvoiceStatus } from "./invoices";
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import type { Owner, TeamMember, TimelineEntry } from "./crm";
@@ -71,6 +72,11 @@ export interface Poc {
   outcome: PocOutcome;
   criteria: { text: string; met: boolean }[];
   notes: string;
+  /** The fee in the deal's currency; null for a free PoC (mock poc-invoice). */
+  feeMinor: number | null;
+  feeOffDealInvoice: boolean;
+  /** The live PoC invoice, if one was made. */
+  invoice: { id: string; number: string | null; status: InvoiceStatus; paidAt: string | null } | null;
   day: number;
   plannedDays: number;
   overdue: boolean;

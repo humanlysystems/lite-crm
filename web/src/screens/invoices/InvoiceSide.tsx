@@ -168,7 +168,7 @@ function DraftSide({ invoice, lists, canWrite, editing, draft, onDraft, actions 
   return (
     <>
       <h3>{invoice.billTo.name || "No customer yet"}</h3>
-      <p className="sub">{invoice.deal ? `From deal ${invoice.deal.name}` : invoice.credits ? `Credits ${invoice.credits.number ?? "an invoice"}` : ""}</p>
+      <p className="sub">{invoice.deal ? `From ${invoice.forPoc ? "the proof of concept on " : ""}deal ${invoice.deal.name}` : invoice.credits ? `Credits ${invoice.credits.number ?? "an invoice"}` : ""}</p>
       {/* App-only: a credit note says what issuing it does. */}
       {isCredit && invoice.credits && (
         <p className="muted" style={{ fontSize: ".8125rem", margin: "-8px 0 16px" }}>
