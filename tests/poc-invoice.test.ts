@@ -197,6 +197,62 @@ describe("PoC fee lines kept in step", () => {
     expect((await json(env, cookie, "POST", `/api/invoices/${note.body.invoice.id}/send`, { version: note.body.invoice.version })).status).toBe(200);
   });
 
+  it("keeps a PoC invoice billing the fee", async () => {
+    const { env, cookie, user } = await sessionAs("admin");
+    await salesTax(env, cookie);
+    const { dealId } = await openDeal(env, user.id);
+    await json(env, cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody({ feeMinor: 5_000_00 }));
+    const draft = (await json<{ invoice: Invoice }>(env, cookie, "POST", "/api/invoices/poc", { dealId })).body.invoice;
+    const lower = draftBody(draft, { lines: draftBody(draft).lines.map((l) => ({ ...l, unitPriceMinor: 1_000_00 })) });
+    expect((await json<Err>(env, cookie, "PUT", `/api/invoices/${draft.id}`, lower)).body.error.code).toBe("poc_fee_changed");
+    // Split into two lines that still come to the fee, it saves.
+    const [line] = draftBody(draft).lines;
+    const split = draftBody(draft, { lines: [{ ...line!, unitPriceMinor: 3_000_00 }, { ...line!, unitPriceMinor: 2_000_00 }] });
+    expect((await json(env, cookie, "PUT", `/api/invoices/${draft.id}`, split)).status).toBe(200);
+  });
+
+  it("keeps a deal invoice taking the fee off in the PoC invoice's currency", async () => {
+    const { env, cookie, dealInvoice } = await takenOff();
+    await json(env, cookie, "PUT", "/api/settings/currencies", { enabled: ["USD", "EUR"], default: "USD" });
+    const res = await json<Err>(env, cookie, "PUT", `/api/invoices/${dealInvoice.id}`, draftBody(dealInvoice, { currency: "EUR" }));
+    expect(res.body.error.code).toBe("poc_currency");
+  });
+
+  it("takes off a PoC invoice of 100 lines", async () => {
+    const { env, cookie, user } = await sessionAs("admin");
+    await salesTax(env, cookie);
+    const { dealId } = await openDeal(env, user.id);
+    await json(env, cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody({ feeMinor: 5_000_00 }));
+    const draft = (await json<{ invoice: Invoice }>(env, cookie, "POST", "/api/invoices/poc", { dealId })).body.invoice;
+    const [line] = draftBody(draft).lines;
+    const lines = Array.from({ length: 100 }, () => ({ ...line!, unitPriceMinor: 50_00 }));
+    const saved = (await json<{ invoice: Invoice }>(env, cookie, "PUT", `/api/invoices/${draft.id}`, draftBody(draft, { lines }))).body.invoice;
+    expect((await json(env, cookie, "POST", `/api/invoices/${saved.id}/send`, { version: saved.version })).status).toBe(200);
+    await env.DB.prepare("UPDATE deals SET outcome = 'won', closed_at = updated_at WHERE id = ?").bind(dealId).run();
+    const dealInvoice = await newInvoice(env, cookie, dealId);
+    expect(dealInvoice.lines.filter((l) => l.pocCreditLineId)).toHaveLength(100);
+  });
+
+  it("leaves the approval open when the PoC credit note can't go out yet", async () => {
+    const { env, cookie, poc } = await takenOff();
+    const approver = await sessionAs("accounts");
+    await env.DB.prepare("UPDATE users SET can_approve_invoices = 1 WHERE id = ?").bind(approver.user.id).run();
+    const approval = env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('invoice_approval', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
+    await approval.bind(JSON.stringify({ mode: "all", thresholds: {}, steps: [] }), new Date().toISOString()).run();
+    try {
+      const note = (await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${poc.id}/credit-note`, {})).body.invoice;
+      // Submitting holds it for approval; the approver's check refuses before their approval is recorded.
+      const submit = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${note.id}/send`, { version: note.version });
+      expect(submit.body.invoice.status).toBe("awaiting_approval");
+      const refused = await json<Err>(approver.env, approver.cookie, "POST", `/api/invoices/${note.id}/approve`, {});
+      expect(refused.body.error.code).toBe("poc_fee_taken_off");
+      const route = await env.DB.prepare("SELECT status FROM route_recipients WHERE subject_id = ? AND role IS NOT 'copy'").bind(note.id).all<{ status: string }>();
+      expect(route.results.map((r) => r.status)).toEqual(["waiting"]);
+    } finally {
+      await env.DB.prepare("DELETE FROM settings WHERE key = 'invoice_approval'").run();
+    }
+  });
+
   it("keeps the deal's currency while a PoC invoice lives", async () => {
     const { env, cookie, user } = await sessionAs("admin");
     await json(env, cookie, "PUT", "/api/settings/currencies", { enabled: ["USD", "EUR"], default: "USD" });

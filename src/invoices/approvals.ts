@@ -373,7 +373,16 @@ export async function sendApprovedInvoice(env: Env, invoiceId: string, approvedV
 }
 
 /** Send's readiness refusals: every 400, plus those that only a new draft and route settle. Never "busy" or "stale". */
-const FIXABLE_IN_DRAFT_CODES: ReadonlySet<string> = new Set(["tax_rates_changed", "seal_not_allowed", "payment_details_changed"]);
+// The PoC refusals depend on other invoices (a deal invoice taking the fee off, a credited PoC invoice): a change
+// to one of those, landing after the last approver's check, is settled in the draft as well.
+const FIXABLE_IN_DRAFT_CODES: ReadonlySet<string> = new Set([
+  "tax_rates_changed",
+  "seal_not_allowed",
+  "payment_details_changed",
+  "poc_fee_taken_off",
+  "poc_credit_changed",
+  "poc_fee_changed",
+]);
 function isFixableInDraft(error: AppError): boolean {
   return error.status === 400 || FIXABLE_IN_DRAFT_CODES.has(error.code);
 }

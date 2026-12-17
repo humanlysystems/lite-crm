@@ -163,23 +163,30 @@ export interface LineInput {
   pocCreditLineId?: string | null;
 }
 
+/** The sent PoC invoice a deal invoice takes off, and the currency the deal invoice is in (they must agree). */
+export interface PocCreditSource {
+  invoiceId: string;
+  currency: string;
+}
+
 /**
  * Why lines taking a PoC fee off can't be saved as priced, or null when they can. Each must name a line of the sent
  * or paid PoC invoice this invoice takes off (`pocCreditInvoiceId`), at most once, and come to exactly that line's
  * amount and taxes negated: a draft reprices its lines at today's rates, so a rate changed since the PoC invoice
  * was sent would take off a different tax than was charged.
  */
-export async function pocCreditMismatch(db: D1Database, input: LineInput[], amounts: LineAmounts[], pocCreditInvoiceId: string | null): Promise<string | null> {
+export async function pocCreditMismatch(db: D1Database, input: LineInput[], amounts: LineAmounts[], pocCredit: PocCreditSource | null): Promise<string | null> {
   const ids = input.map((l) => l.pocCreditLineId).filter((id): id is string => Boolean(id));
   if (ids.length === 0) return null;
   const changed = "A tax rate or the PoC invoice changed since its fee was taken off. Remove the PoC fee lines and take the amount off by hand.";
-  if (!pocCreditInvoiceId || new Set(ids).size !== ids.length) return changed;
+  if (!pocCredit || new Set(ids).size !== ids.length) return changed;
+  // The ids go in as one JSON parameter: a PoC invoice may have up to MAX_INVOICE_LINES lines, past D1's 100 binds.
   const { results } = await db
     .prepare(
       `SELECT l.id, l.taxes, l.subtotal_minor FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
-        WHERE i.id = ? AND i.status IN ('sent', 'paid') AND l.id IN (${ids.map(() => "?").join(", ")})`,
+        WHERE i.id = ? AND i.status IN ('sent', 'paid') AND i.currency = ? AND l.id IN (SELECT value FROM json_each(?))`,
     )
-    .bind(pocCreditInvoiceId, ...ids)
+    .bind(pocCredit.invoiceId, pocCredit.currency, JSON.stringify(ids))
     .all<{ id: string; taxes: string; subtotal_minor: number }>();
   const source = new Map(results.map((r) => [r.id, r]));
   const matches = input.every((l, i) => {
@@ -214,10 +221,10 @@ export async function replaceLinesStatements(
   invoiceId: string,
   input: LineInput[],
   onlyIf: { sql: string; binds: unknown[] } = { sql: "1 = 1", binds: [] },
-  pocCreditInvoiceId: string | null = null,
+  pocCredit: PocCreditSource | null = null,
 ): Promise<D1PreparedStatement[]> {
   const { rates, amounts, totals } = await draftAmounts(db, input);
-  const mismatch = await pocCreditMismatch(db, input, amounts, pocCreditInvoiceId);
+  const mismatch = await pocCreditMismatch(db, input, amounts, pocCredit);
   if (mismatch) throw new AppError(409, "poc_credit_changed", mismatch);
   // The labels come from the same rate rows as the amounts, so the paper never names a rate the amount wasn't
   // worked out at, whatever happens to the rate before Send.
