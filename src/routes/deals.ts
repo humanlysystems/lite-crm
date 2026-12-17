@@ -134,7 +134,10 @@ const lineWithinLimit = (line: { quantityMilli: number; unitPriceMinor: number }
 // A percentage (1000 = 10%) or an amount off the line (mock discounts, frame 1); null or omitted for none.
 const DiscountFields = { discountBp: z.number().int().min(0).max(10_000).nullable().default(null), discountMinor: MinorAmount.nullable().default(null) };
 const DealProductBody = z.object({ productId: Id, quantityMilli: Quantity, unitPriceMinor: MinorAmount, ...DiscountFields }).refine(lineWithinLimit, LineWithinLimit);
-const DealProductPatch = z.object({ quantityMilli: Quantity, unitPriceMinor: MinorAmount, ...DiscountFields }).refine(lineWithinLimit, LineWithinLimit);
+// A change that leaves both discount fields out keeps the line's discount; sending either sets the discount anew.
+const DealProductPatch = z
+  .object({ quantityMilli: Quantity, unitPriceMinor: MinorAmount, discountBp: DiscountFields.discountBp.removeDefault().optional(), discountMinor: DiscountFields.discountMinor.removeDefault().optional() })
+  .refine(lineWithinLimit, LineWithinLimit);
 /** Refuses a discount the line can't take, with the reason (both kinds, more than the line). */
 function assertDiscount(line: { quantityMilli: number; unitPriceMinor: number; discountBp: number | null; discountMinor: number | null }): void {
   const problem = discountProblem(line);
@@ -875,14 +878,23 @@ export const dealRoutes = new Hono<AppEnv>()
   })
 
   .patch("/:id/products/:lineId", requireWriter, async (c) => {
-    const body = await parseJson(c, DealProductPatch);
-    assertDiscount(body);
+    const patch = await parseJson(c, DealProductPatch);
     const db = c.env.DB;
     const id = c.req.param("id");
     const deal = await loadDeal(db, id);
     assertOpenAndLive(deal);
-    const line = await db.prepare("SELECT name FROM deal_products WHERE id = ? AND deal_id = ?").bind(c.req.param("lineId"), id).first<{ name: string }>();
+    const line = await db
+      .prepare("SELECT name, discount_bp, discount_minor FROM deal_products WHERE id = ? AND deal_id = ?")
+      .bind(c.req.param("lineId"), id)
+      .first<{ name: string; discount_bp: number | null; discount_minor: number | null }>();
     if (!line) throw notFound();
+    const keepsDiscount = patch.discountBp === undefined && patch.discountMinor === undefined;
+    const body = {
+      ...patch,
+      discountBp: keepsDiscount ? line.discount_bp : (patch.discountBp ?? null),
+      discountMinor: keepsDiscount ? line.discount_minor : (patch.discountMinor ?? null),
+    };
+    assertDiscount(body);
     const actorId = c.get("user").id;
     const now = nowIso();
     const [changed] = await db.batch([

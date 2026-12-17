@@ -84,6 +84,8 @@ describe("discounts on a deal", () => {
     const line = (await detail(admin, dealId)).products[0]!;
     await json(admin.env, admin.cookie, "PATCH", `/api/deals/${dealId}/products/${line.id}`, { quantityMilli: 30_000, unitPriceMinor: 480_00, discountBp: null, discountMinor: 100_00 });
     expect((await detail(admin, dealId)).products[0]).toMatchObject({ discountBp: null, discountMinor: 100_00, amountMinor: 14_300_00 });
+    await json(admin.env, admin.cookie, "PATCH", `/api/deals/${dealId}/products/${line.id}`, { quantityMilli: 20_000, unitPriceMinor: 480_00 });
+    expect((await detail(admin, dealId)).products[0]).toMatchObject({ discountBp: null, discountMinor: 100_00, amountMinor: 9_500_00 });
   });
 });
 
