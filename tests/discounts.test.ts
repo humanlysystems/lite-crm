@@ -39,6 +39,8 @@ async function discountedDeal(s: Session) {
 describe("a line's discount", () => {
   it("takes a percentage, rounded like tax, or an amount off", () => {
     expect(discountOff(28_800_00, { discountBp: 1000 })).toBe(2_880_00);
+    // Past 2^53 the percentage still rounds as the deal amount SQL rounds it: (list * bp + 5000) / 10000.
+    expect(discountOff(9_999_999_999_908, { discountBp: 9511 })).toBe(9_510_999_999_912);
     expect(discountOff(1_005, { discountBp: 1000 })).toBe(101);
     expect(discountOff(4_800_00, { discountMinor: 1_200_00 })).toBe(1_200_00);
     expect(discountOff(4_800_00, {})).toBe(0);

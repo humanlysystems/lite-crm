@@ -282,7 +282,13 @@ export interface Discount {
 export const NO_DISCOUNT: Discount = { discountBp: null, discountMinor: null };
 
 /** What a discount takes off a line of `listMinor`, as the server works it out (src/invoices/totals.ts discountOff). */
-export const discountOff = (listMinor: number, d: Partial<Discount>) => (d.discountBp ? roundHalfUp((listMinor * d.discountBp) / 10_000) : (d.discountMinor ?? 0));
+/** A percentage of a line in BigInt, as the server and the deal amount SQL work it (src/invoices/totals.ts percentOf). */
+export function percentOf(listMinor: number, bp: number): number {
+  const scaled = BigInt(Math.abs(listMinor)) * BigInt(bp);
+  return Math.sign(listMinor) * Number((scaled + 5000n) / 10_000n) || 0;
+}
+
+export const discountOff = (listMinor: number, d: Partial<Discount>) => (d.discountBp ? percentOf(listMinor, d.discountBp) : (d.discountMinor ?? 0));
 
 /** "10%" or "12.5%" is a percentage, "500" or "1,200.00" an amount off, empty is none; null when it's neither. */
 export function parseDiscount(text: string, currency: string): Discount | null {

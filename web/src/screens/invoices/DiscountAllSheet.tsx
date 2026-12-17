@@ -4,8 +4,11 @@ import { discountOff, invoiceMoney, parseDiscount, percentText, roundHalfUp } fr
 import { parseSignedMoney } from "../../lib/money";
 import { type InvoiceDraft, type LineDraft, parsedLines } from "./invoice-draft";
 
-/** A line that takes an amount off (a PoC fee, a credit) can't take a discount, so "all lines" leaves it alone. */
-const takesDiscount = (line: LineDraft, currency: string) => (parseSignedMoney(line.price, currency) ?? 0) >= 0;
+/**
+ * "All lines" leaves alone a line that takes an amount off, which can't carry a discount, and every PoC fee line:
+ * those must stay copies of the PoC invoice's lines, even the positive ones that reverse a negative PoC line.
+ */
+const takesDiscount = (line: LineDraft, currency: string) => !line.pocCreditLineId && (parseSignedMoney(line.price, currency) ?? 0) >= 0;
 
 /**
  * Discount all lines (mock discounts, frame 4): one percentage on every line, replacing each line's own discount.

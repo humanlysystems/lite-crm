@@ -51,9 +51,18 @@ export interface LineDiscount {
   discountMinor?: number | null;
 }
 
+/**
+ * A percentage of a line, rounded half away from zero. Worked in BigInt: list times basis points can pass 2^53,
+ * and the deal amount SQL works it in exact integers, so the deal and its invoice agree to the minor unit.
+ */
+export function percentOf(listMinor: number, bp: number): number {
+  const scaled = BigInt(Math.abs(listMinor)) * BigInt(bp);
+  return Math.sign(listMinor) * Number((scaled + 5000n) / 10_000n) || 0;
+}
+
 /** What a discount takes off a line whose amount at list price is `listMinor`. */
 export const discountOff = (listMinor: number, discount: LineDiscount): number =>
-  discount.discountBp ? roundHalfUp((listMinor * discount.discountBp) / 10_000) : (discount.discountMinor ?? 0);
+  discount.discountBp ? percentOf(listMinor, discount.discountBp) : (discount.discountMinor ?? 0);
 
 /**
  * Why a line's discount can't be used, or null when it can: only one kind at once, only on a line priced at zero

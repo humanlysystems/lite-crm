@@ -106,21 +106,24 @@ export function InvoicePaper({ invoice, paper, lists, draft, onChange }: Invoice
           ))}
         </tbody>
       </table>
-      {draft.lines.length < MAX_LINES && (
-        <span style={{ display: "flex", gap: 4 }}>
-          <button className="btn quiet add-line" type="button" onClick={addLine}>
-            <Icon name="plus" />
-            Add line
-          </button>
-          <button className="btn quiet add-line" type="button" onClick={() => setPickingProduct(true)}>
-            <Icon name="plus" />
-            Add product
-          </button>
-          <button className="btn quiet add-line" type="button" onClick={() => setDiscountingAll(true)}>
-            Discount all lines
-          </button>
-        </span>
-      )}
+      {/* A full invoice takes no new lines, but its lines can still be discounted. */}
+      <span style={{ display: "flex", gap: 4 }}>
+        {draft.lines.length < MAX_LINES && (
+          <>
+            <button className="btn quiet add-line" type="button" onClick={addLine}>
+              <Icon name="plus" />
+              Add line
+            </button>
+            <button className="btn quiet add-line" type="button" onClick={() => setPickingProduct(true)}>
+              <Icon name="plus" />
+              Add product
+            </button>
+          </>
+        )}
+        <button className="btn quiet add-line" type="button" onClick={() => setDiscountingAll(true)}>
+          Discount all lines
+        </button>
+      </span>
       <PaperSums kind={invoice.kind} currency={draft.currency} totals={totals} />
     </>
   );
