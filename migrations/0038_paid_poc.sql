@@ -30,3 +30,8 @@ INSERT INTO invoice_lines_new (id, invoice_id, position, description, quantity_m
 DROP TABLE invoice_lines;
 ALTER TABLE invoice_lines_new RENAME TO invoice_lines;
 CREATE INDEX invoice_lines_invoice ON invoice_lines(invoice_id, position);
+
+-- The sent PoC invoice a deal invoice takes off. Only one live invoice takes a PoC invoice off, so a second invoice
+-- for the same won deal doesn't take the fee off again.
+ALTER TABLE invoices ADD COLUMN poc_credit_invoice_id TEXT REFERENCES invoices(id);
+CREATE UNIQUE INDEX invoices_poc_credit ON invoices(poc_credit_invoice_id) WHERE poc_credit_invoice_id IS NOT NULL AND status != 'void';

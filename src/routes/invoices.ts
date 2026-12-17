@@ -28,6 +28,8 @@ import {
   invoiceView,
   isOverdue,
   loadInvoice,
+  MAX_INVOICE_LINES,
+  draftAmounts,
   loadLines,
   notFound,
   replaceLinesStatements,
@@ -82,7 +84,7 @@ const DraftBody = z.object({
   }),
   paymentMethods: z.object({ bankAccountIds: z.array(z.string().max(40)).max(10), paymentLinkIds: z.array(z.string().max(40)).max(10) }),
   notes: z.string().max(4000),
-  lines: z.array(LineBody).min(1).max(100),
+  lines: z.array(LineBody).min(1).max(MAX_INVOICE_LINES),
   // Only read when "Seal on invoices" is set to choose per invoice.
   applySeal: z.boolean().default(false),
   // From and Currency (mock frame 4). Omitted by clients from before business profiles: left as they are.
@@ -276,28 +278,52 @@ async function loadPocFee(db: D1Database, dealId: string): Promise<PocFee | null
 const livePocInvoice = (db: D1Database, dealId: string) =>
   db.prepare("SELECT id FROM invoices WHERE poc_deal_id = ? AND status != 'void'").bind(dealId).first<{ id: string }>();
 
+/** Lines taking a sent PoC invoice off a deal invoice, and the invoice they take off (stored on the deal invoice). */
+interface PocFeeCredit {
+  lines: LineInput[];
+  pocInvoiceId: string;
+}
+
 /**
  * Lines that take a sent PoC invoice off the won deal's invoice (mock poc-invoice, frame 5): each PoC invoice line
  * again with its price negated and the same tax rates, so the tax charged on the fee comes off too. None when the
- * PoC keeps its fee, has no sent invoice in the deal's currency, or the fee is more than the deal's own lines.
+ * PoC keeps its fee, has no sent invoice in the deal's currency, or another live invoice already took it off.
  */
-async function pocFeeCreditLines(db: D1Database, dealId: string, currency: string, dealLines: LineInput[]): Promise<LineInput[]> {
+async function pocFeeCredit(db: D1Database, dealId: string, currency: string): Promise<PocFeeCredit | null> {
   const poc = await loadPocFee(db, dealId);
-  if (!poc?.offDealInvoice) return [];
+  if (!poc?.offDealInvoice) return null;
   const invoice = await db
-    .prepare("SELECT id, number FROM invoices WHERE poc_deal_id = ? AND status IN ('sent', 'paid') AND currency = ?")
+    .prepare(
+      `SELECT id, number FROM invoices i WHERE poc_deal_id = ? AND status IN ('sent', 'paid') AND currency = ?
+         AND NOT EXISTS (SELECT 1 FROM invoices o WHERE o.poc_credit_invoice_id = i.id AND o.status != 'void')`,
+    )
     .bind(dealId, currency)
     .first<{ id: string; number: string }>();
-  if (!invoice) return [];
-  const credit = (await loadLines(db, invoice.id)).map((l) => ({
+  if (!invoice) return null;
+  const stored = await loadLines(db, invoice.id);
+  const lines = stored.map((l) => ({
     description: `Less proof of concept fee, invoice ${invoice.number}`,
     quantityMilli: l.quantity_milli,
     unitPriceMinor: -l.unit_price_minor,
     taxRateIds: JSON.parse(l.tax_rate_ids) as string[],
   }));
-  // Before tax, as the lines are priced: a credit bigger than what the deal bills would make a negative invoice.
-  const net = (lines: LineInput[]) => lines.reduce((sum, l) => sum + (l.quantityMilli * l.unitPriceMinor) / 1000, 0);
-  return net(dealLines) + net(credit) >= 0 ? credit : [];
+  // A draft prices its lines at today's rates. If a rate changed since the PoC invoice was sent, the credit would
+  // take off a different tax than was charged, so it is left for a person to add by hand.
+  const { amounts } = await draftAmounts(db, lines);
+  const sameTax = stored.every((l, i) => JSON.stringify(amounts[i]!.taxes.map((t) => ({ ...t, amountMinor: -t.amountMinor }))) === l.taxes);
+  return sameTax ? { lines, pocInvoiceId: invoice.id } : null;
+}
+
+/**
+ * The deal's lines with the PoC fee credit after them, when it fits: the total, tax included and rounded as the
+ * draft saves it, stays at zero or more, and the lines stay within one invoice's limit.
+ */
+async function withPocFeeCredit(db: D1Database, deal: { id: string; currency: string }, lines: LineInput[]): Promise<{ lines: LineInput[]; pocCreditInvoiceId: string | null }> {
+  const credit = await pocFeeCredit(db, deal.id, deal.currency);
+  if (!credit || lines.length + credit.lines.length > MAX_INVOICE_LINES) return { lines, pocCreditInvoiceId: null };
+  const combined = [...lines, ...credit.lines];
+  const { totals } = await draftAmounts(db, combined);
+  return totals.totalMinor >= 0 ? { lines: combined, pocCreditInvoiceId: credit.pocInvoiceId } : { lines, pocCreditInvoiceId: null };
 }
 
 type DraftPurpose = "deal" | "poc";
@@ -365,7 +391,7 @@ async function draftFromDeal(c: Context<AppEnv>, dealId: string, purpose: DraftP
     payment,
     issueDate: today,
     dueDate: addDays(today, profile.termsDays),
-    lines: pocFee ? [pocFeeLine(deal.name, pocFee, defaultRate?.id)] : await withPocFeeCredit(db, deal, dealLines(deal, products.results, defaultRate?.id)),
+    ...(pocFee ? { lines: [pocFeeLine(deal.name, pocFee, defaultRate?.id)], pocCreditInvoiceId: null } : await withPocFeeCredit(db, deal, dealLines(deal, products.results, defaultRate?.id))),
   };
 }
 
@@ -375,8 +401,6 @@ function dealLines(deal: { name: string; amount: number }, products: DealProduct
     ? products.map((p) => ({ description: p.name, quantityMilli: p.quantity_milli, unitPriceMinor: p.unit_price_minor, taxRateIds: p.tax_rate_id ? [p.tax_rate_id] : [] }))
     : [{ description: deal.name, quantityMilli: 1000, unitPriceMinor: deal.amount, taxRateIds: defaultRateId ? [defaultRateId] : [] }];
 }
-
-const withPocFeeCredit = async (db: D1Database, deal: { id: string; currency: string }, lines: LineInput[]) => [...lines, ...(await pocFeeCreditLines(db, deal.id, deal.currency, lines))];
 
 /** "Proof of concept: Riverbend fleet renewal, 1 Dec 2026 to 30 Dec 2026", once, at the fee, with the default tax rate. */
 const pocFeeLine = (dealName: string, poc: PocFee, defaultRateId: string | undefined): LineInput => ({
@@ -526,13 +550,15 @@ export const invoiceRoutes = new Hono<AppEnv>()
     // draft on an archived profile could never be sent.
     const [created] = await c.env.DB.batch([
       c.env.DB.prepare(
-        `INSERT INTO invoices (id, kind, status, business_id, template_id, deal_id, company_id, contact_id, currency, issue_date, due_date, bill_to, payment_methods, created_at, updated_at, created_by, updated_by)
-         SELECT ?, 'invoice', 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM business_profiles WHERE id = ? AND archived_at IS NULL)`,
-      ).bind(id, draft.businessId, draft.templateId, draft.deal.id, draft.deal.company_id, draft.deal.primary_contact_id, draft.deal.currency, draft.issueDate, draft.dueDate, JSON.stringify(draft.billTo), JSON.stringify(draft.payment), now, now, actor.id, actor.id, draft.businessId),
+        `INSERT INTO invoices (id, kind, status, business_id, template_id, deal_id, poc_credit_invoice_id, company_id, contact_id, currency, issue_date, due_date, bill_to, payment_methods, created_at, updated_at, created_by, updated_by)
+         SELECT ?, 'invoice', 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE EXISTS (SELECT 1 FROM business_profiles WHERE id = ? AND archived_at IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM invoices WHERE ? IS NOT NULL AND poc_credit_invoice_id = ? AND status != 'void')`,
+      ).bind(id, draft.businessId, draft.templateId, draft.deal.id, draft.pocCreditInvoiceId, draft.deal.company_id, draft.deal.primary_contact_id, draft.deal.currency, draft.issueDate, draft.dueDate, JSON.stringify(draft.billTo), JSON.stringify(draft.payment), now, now, actor.id, actor.id, draft.businessId, draft.pocCreditInvoiceId, draft.pocCreditInvoiceId),
       auditStatementAfterChange(c.env.DB, { actorId: actor.id, action: "invoice.created", objectType: "invoice", objectId: id, detail: { dealId } }),
       ...(await replaceLinesStatements(c.env.DB, id, draft.lines, { sql: "EXISTS (SELECT 1 FROM invoices WHERE id = ?)", binds: [id] })),
     ]);
-    if (created!.meta.changes === 0) throw new AppError(409, "stale", "This deal's business profile changed. Reload and try again.");
+    if (created!.meta.changes === 0) throw new AppError(409, "stale", "This deal's invoices changed. Reload and try again.");
     return c.json({ invoice: await fullJson(c, await loadInvoice(c.env.DB, id)) }, 201);
   })
 

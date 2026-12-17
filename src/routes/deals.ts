@@ -189,7 +189,7 @@ async function loadPoc(db: D1Database, dealId: string): Promise<PocWithInvoice |
     .first<PocWithInvoice>();
 }
 
-const pocFeeInvoiced = () => new AppError(409, "poc_invoiced", "The PoC fee is on a sent invoice. Credit that invoice to change the fee.");
+const pocFeeInvoiced = () => new AppError(409, "poc_invoiced", "The PoC fee is on its invoice. Delete that draft, or credit the sent invoice, to change the fee.");
 
 async function assertCloseReason(db: D1Database, reasonId: string, kind: "won" | "lost"): Promise<void> {
   const row = await db.prepare("SELECT 1 AS yes FROM close_reasons WHERE id = ? AND kind = ? AND active = 1").bind(reasonId, kind).first();
@@ -774,25 +774,35 @@ export const dealRoutes = new Hono<AppEnv>()
     const deal = await loadDeal(db, id);
     assertOpenAndLive(deal);
     const before = await loadPoc(db, id);
-    const feeMinor = body.feeMinor === undefined ? (before?.fee_minor ?? null) : body.feeMinor;
-    const feeOff = body.feeOffDealInvoice ?? (before ? before.fee_off_deal_invoice === 1 : true);
+    const feeGiven = body.feeMinor !== undefined;
+    const feeMinor = feeGiven ? body.feeMinor! : (before?.fee_minor ?? null);
     const feeChanged = feeMinor !== (before?.fee_minor ?? null);
-    // A sent or paid PoC invoice fixes the fee: the customer has the amount on paper (mock poc-invoice, frame 1).
-    // Checked again inside the write, so an invoice sent between this read and the write still blocks the change.
-    const feeInvoiced = "EXISTS (SELECT 1 FROM invoices WHERE poc_deal_id = ? AND status IN ('sent', 'paid'))";
-    if (feeChanged && before?.invoice_status && ["sent", "paid"].includes(before.invoice_status)) throw pocFeeInvoiced();
+    // Any live PoC invoice, draft included, fixes the fee: the invoice bills the amount it was made with, so a
+    // changed fee would leave the card and the invoice disagreeing (mock poc-invoice, frame 1).
+    if (feeChanged && before?.invoice_id) throw pocFeeInvoiced();
+    // An omitted fee or choice keeps what the row holds at write time, not what this request read, and a given fee is
+    // compared with the stored one inside the write: a PoC invoice made, or a fee changed, since the read above
+    // cannot be overwritten by a stale value.
+    const feeLocked = `EXISTS (SELECT 1 FROM invoices WHERE poc_deal_id = ? AND status != 'void')
+      AND ? IS NOT (SELECT fee_minor FROM deal_pocs WHERE deal_id = ?)`;
     const at = nowIso();
     const [write] = await db.batch([
       db
         .prepare(
           `INSERT INTO deal_pocs (deal_id, start_date, planned_end, actual_end, outcome, criteria, notes, fee_minor, fee_off_deal_invoice, created_at, updated_at, updated_by)
-           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT (? AND ${feeInvoiced})
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT (? AND ${feeLocked})
            ON CONFLICT (deal_id) DO UPDATE SET start_date = excluded.start_date, planned_end = excluded.planned_end,
              actual_end = excluded.actual_end, outcome = excluded.outcome, criteria = excluded.criteria, notes = excluded.notes,
-             fee_minor = excluded.fee_minor, fee_off_deal_invoice = excluded.fee_off_deal_invoice,
+             fee_minor = CASE WHEN ? THEN excluded.fee_minor ELSE deal_pocs.fee_minor END,
+             fee_off_deal_invoice = CASE WHEN ? THEN excluded.fee_off_deal_invoice ELSE deal_pocs.fee_off_deal_invoice END,
              updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
         )
-        .bind(id, body.startDate, body.plannedEnd, body.actualEnd, body.outcome, JSON.stringify(body.criteria), body.notes, feeMinor, feeOff ? 1 : 0, at, at, actorId, feeChanged ? 1 : 0, id),
+        .bind(
+          id, body.startDate, body.plannedEnd, body.actualEnd, body.outcome, JSON.stringify(body.criteria), body.notes,
+          feeMinor, (body.feeOffDealInvoice ?? true) ? 1 : 0, at, at, actorId,
+          feeGiven ? 1 : 0, id, feeMinor, id,
+          feeGiven ? 1 : 0, body.feeOffDealInvoice !== undefined ? 1 : 0,
+        ),
       auditStatementAfterChange(db, {
         actorId,
         action: before ? "deal.poc_updated" : "deal.poc_started",

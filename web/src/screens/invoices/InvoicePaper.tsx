@@ -15,6 +15,7 @@ import {
   invoiceMoney,
   paperDate,
   rateLabel,
+  roundHalfUp,
   taxGroupLabel,
 } from "../../lib/invoices";
 import { type InvoiceDraft, type LineDraft, newLineKey, parsedLines } from "./invoice-draft";
@@ -25,7 +26,8 @@ import { type InvoiceDraft, type LineDraft, newLineKey, parsedLines } from "./in
 // the server's own paper rules (src/invoices/paper-css.ts) scoped to this element. So whichever of the ten
 // layouts the draft picks, editing looks like the preview and the PDF, and switches as soon as it's picked.
 
-const MAX_LINES = 100;
+/** Same as the server's MAX_INVOICE_LINES (src/invoices/repo.ts). */
+const MAX_LINES = 200;
 /** The element the paper's rules are scoped to (see scopePaperCss). */
 const PAPER_SCOPE = "invoice-sheet";
 
@@ -336,7 +338,7 @@ interface EditLineProps {
 /** One line as inputs: description, qty, unit price, one tax group (the mock's 150px select), and the amount. */
 function EditLine({ line, index, draft, lists, currency, onLine, onRemove }: EditLineProps) {
   const parsed = parsedLines(draft, currency)[index]!;
-  const amountMinor = Math.round(((parsed.quantityMilli ?? 0) * (parsed.unitPriceMinor ?? 0)) / 1000);
+  const amountMinor = roundHalfUp(((parsed.quantityMilli ?? 0) * (parsed.unitPriceMinor ?? 0)) / 1000);
   const n = index + 1;
   return (
     <tr>

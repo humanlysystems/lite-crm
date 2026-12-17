@@ -5,7 +5,7 @@ import { dataUrl } from "./images";
 import type { ApprovedBy, BankAccountBlock, InvoiceView, PartyBlock } from "./render";
 import type { SampleIssuer } from "./sample";
 import { type TemplateLayout, type TemplateOptions, parseTemplateOptions } from "./templates";
-import { type LineAmounts, type TaxAmount, type TaxPart, type TaxRateRef, invoiceTotals, lineAmounts, taxRateLabel } from "./totals";
+import { type InvoiceTotals, type LineAmounts, type TaxAmount, type TaxPart, type TaxRateRef, invoiceTotals, lineAmounts, taxRateLabel } from "./totals";
 
 export type InvoiceStatus = "draft" | "awaiting_approval" | "sent" | "paid" | "void";
 
@@ -18,6 +18,7 @@ export interface InvoiceRow {
   deal_id: string | null;
   /** Set on the invoice that bills this deal's PoC fee (mock poc-invoice, frame 3). */
   poc_deal_id: string | null;
+  poc_credit_invoice_id: string | null;
   company_id: string | null;
   contact_id: string | null;
   credits_invoice_id: string | null;
@@ -158,6 +159,19 @@ export interface LineInput {
   taxRateIds: string[];
 }
 
+/** The most lines one invoice holds: a deal's products plus the lines taking its PoC fee off. Same as web MAX_LINES. */
+export const MAX_INVOICE_LINES = 200;
+
+/** Lines priced at current tax rates, as a draft saves them: each line's amounts and the invoice totals. */
+export async function draftAmounts(db: D1Database, input: LineInput[]): Promise<{ rates: Map<string, TaxRateRef>; amounts: LineAmounts[]; totals: InvoiceTotals }> {
+  const rates = await taxRatesById(db, input.flatMap((l) => l.taxRateIds));
+  for (const id of input.flatMap((l) => l.taxRateIds)) {
+    if (!rates.has(id)) throw new AppError(400, "unknown_tax_rate", "One of the tax rates no longer exists. Pick another.");
+  }
+  const amounts = input.map((l) => lineAmounts({ ...l, rates: l.taxRateIds.map((id) => rates.get(id)!) }));
+  return { rates, amounts, totals: invoiceTotals(amounts) };
+}
+
 /**
  * Statements that replace a draft's lines and its totals with amounts worked out from current tax rates.
  * `onlyIf` (SQL plus binds) makes every statement conditional, so they apply only when the batch's guarded
@@ -169,15 +183,10 @@ export async function replaceLinesStatements(
   input: LineInput[],
   onlyIf: { sql: string; binds: unknown[] } = { sql: "1 = 1", binds: [] },
 ): Promise<D1PreparedStatement[]> {
-  const rates = await taxRatesById(db, input.flatMap((l) => l.taxRateIds));
-  for (const id of input.flatMap((l) => l.taxRateIds)) {
-    if (!rates.has(id)) throw new AppError(400, "unknown_tax_rate", "One of the tax rates no longer exists. Pick another.");
-  }
-  const amounts: LineAmounts[] = input.map((l) => lineAmounts({ ...l, rates: l.taxRateIds.map((id) => rates.get(id)!) }));
+  const { rates, amounts, totals } = await draftAmounts(db, input);
   // The labels come from the same rate rows as the amounts, so the paper never names a rate the amount wasn't
   // worked out at, whatever happens to the rate before Send.
   const labelsPerLine = input.map((l) => taxLabelsFor(l.taxRateIds, rates));
-  const totals = invoiceTotals(amounts);
   if (totals.totalMinor < 0) throw new AppError(400, "negative_total", "The total can't be below zero. Lower the amounts taken off.");
   const statements = [db.prepare(`DELETE FROM invoice_lines WHERE invoice_id = ? AND ${onlyIf.sql}`).bind(invoiceId, ...onlyIf.binds)];
   input.forEach((l, i) => {

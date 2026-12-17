@@ -231,8 +231,8 @@ function PocForm({ open, poc, currency, onClose, onSave }: PocFormProps) {
     setError("");
   }, [open, poc, currency]);
 
-  // The customer has the fee on paper once its invoice is sent: the server refuses a change then too.
-  const feeLocked = poc?.invoice?.status === "sent" || poc?.invoice?.status === "paid";
+  // Any live PoC invoice bills the fee it was made with, so the fee is fixed from the draft on; the server refuses too.
+  const feeLocked = Boolean(poc?.invoice);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -280,7 +280,7 @@ function PocForm({ open, poc, currency, onClose, onSave }: PocFormProps) {
               <input type="checkbox" checked={feeOff} onChange={(e) => setFeeOff(e.target.checked)} /> Take the fee off the deal's invoice
             </label>
             <p className="hint" style={{ margin: "6px 0 0" }}>
-              {feeLocked ? "The fee is on a sent invoice, so it can't change." : "The fee is invoiced on its own, before the deal is won."}
+              {feeLocked ? "The fee is on its PoC invoice, so it can't change. Delete a draft invoice to change it." : "The fee is invoiced on its own, before the deal is won."}
               {feeOff && " When the deal is won, its invoice takes the fee off the total."}
             </p>
           </div>

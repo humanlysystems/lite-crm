@@ -259,8 +259,8 @@ export function parseQuantity(text: string): number | null {
   return Number.isFinite(n) && n >= 0 ? Math.round(n * 1000) : null;
 }
 
-/** Half-up like src/invoices/totals.ts, so the editor's running totals match what the server stores. */
-const roundHalfUp = (value: number) => Math.sign(value) * Math.floor(Math.abs(value) + 0.5) || 0;
+/** Half-up, symmetric, as the server rounds (src/invoices/totals.ts): −0.5 → −1, so negative lines mirror positive ones. */
+export const roundHalfUp = (value: number) => Math.sign(value) * Math.floor(Math.abs(value) + 0.5) || 0;
 
 /** The editor's live totals. The server recomputes on save; this is only so the numbers move as you type. */
 export function draftTotals(lines: { quantityMilli: number; unitPriceMinor: number; taxRateIds: string[] }[], rates: TaxRate[]) {
