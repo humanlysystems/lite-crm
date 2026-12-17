@@ -12,6 +12,8 @@ export interface LineDraft {
   quantity: string;
   price: string;
   taxRateIds: string[];
+  /** A line taking a PoC fee off names the PoC invoice line it takes off; the server set it, so it goes back as is. */
+  pocCreditLineId: string | null;
 }
 
 export interface InvoiceDraft {
@@ -48,6 +50,7 @@ export function draftFromInvoice(invoice: Invoice): InvoiceDraft {
       quantity: String(l.quantityMilli / 1000),
       price: toInputValue(l.unitPriceMinor, invoice.currency),
       taxRateIds: l.taxRateIds,
+      pocCreditLineId: l.pocCreditLineId ?? null,
     })),
   };
 }
@@ -75,7 +78,7 @@ export function draftRequestBody(draft: InvoiceDraft, invoice: Pick<Invoice, "ve
       paymentMethods: { bankAccountIds: draft.bankAccountIds, paymentLinkIds: draft.paymentLinkIds },
       notes: draft.notes,
       applySeal: draft.applySeal,
-      lines: draft.lines.map((l, i) => ({ description: l.description, quantityMilli: parsed[i]!.quantityMilli!, unitPriceMinor: parsed[i]!.unitPriceMinor!, taxRateIds: l.taxRateIds })),
+      lines: draft.lines.map((l, i) => ({ description: l.description, quantityMilli: parsed[i]!.quantityMilli!, unitPriceMinor: parsed[i]!.unitPriceMinor!, taxRateIds: l.taxRateIds, pocCreditLineId: l.pocCreditLineId })),
     },
   };
 }

@@ -66,6 +66,8 @@ export interface LineRow {
    * parts. NULL on lines saved before labels were recorded; see usedTaxLabels.
    */
   tax_labels: string | null;
+  /** On a deal invoice: the sent PoC invoice line this line takes off (migration 0038). */
+  poc_credit_line_id: string | null;
   subtotal_minor: number;
   tax_minor: number;
   total_minor: number;
@@ -157,6 +159,36 @@ export interface LineInput {
   quantityMilli: number;
   unitPriceMinor: number;
   taxRateIds: string[];
+  /** The sent PoC invoice line this line takes off; set by the server and sent back unchanged by the editor. */
+  pocCreditLineId?: string | null;
+}
+
+/**
+ * Why lines taking a PoC fee off can't be saved as priced, or null when they can. Each must name a line of the sent
+ * or paid PoC invoice this invoice takes off (`pocCreditInvoiceId`), at most once, and come to exactly that line's
+ * amount and taxes negated: a draft reprices its lines at today's rates, so a rate changed since the PoC invoice
+ * was sent would take off a different tax than was charged.
+ */
+export async function pocCreditMismatch(db: D1Database, input: LineInput[], amounts: LineAmounts[], pocCreditInvoiceId: string | null): Promise<string | null> {
+  const ids = input.map((l) => l.pocCreditLineId).filter((id): id is string => Boolean(id));
+  if (ids.length === 0) return null;
+  const changed = "A tax rate or the PoC invoice changed since its fee was taken off. Remove the PoC fee lines and take the amount off by hand.";
+  if (!pocCreditInvoiceId || new Set(ids).size !== ids.length) return changed;
+  const { results } = await db
+    .prepare(
+      `SELECT l.id, l.taxes, l.subtotal_minor FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
+        WHERE i.id = ? AND i.status IN ('sent', 'paid') AND l.id IN (${ids.map(() => "?").join(", ")})`,
+    )
+    .bind(pocCreditInvoiceId, ...ids)
+    .all<{ id: string; taxes: string; subtotal_minor: number }>();
+  const source = new Map(results.map((r) => [r.id, r]));
+  const matches = input.every((l, i) => {
+    if (!l.pocCreditLineId) return true;
+    const from = source.get(l.pocCreditLineId);
+    const negatedTaxes = JSON.stringify(amounts[i]!.taxes.map((t) => ({ ...t, amountMinor: -t.amountMinor })));
+    return from !== undefined && amounts[i]!.subtotalMinor === -from.subtotal_minor && negatedTaxes === JSON.stringify(JSON.parse(from.taxes));
+  });
+  return matches ? null : changed;
 }
 
 /** The most lines one invoice holds: a deal's products plus the lines taking its PoC fee off. Same as web MAX_LINES. */
@@ -182,8 +214,11 @@ export async function replaceLinesStatements(
   invoiceId: string,
   input: LineInput[],
   onlyIf: { sql: string; binds: unknown[] } = { sql: "1 = 1", binds: [] },
+  pocCreditInvoiceId: string | null = null,
 ): Promise<D1PreparedStatement[]> {
   const { rates, amounts, totals } = await draftAmounts(db, input);
+  const mismatch = await pocCreditMismatch(db, input, amounts, pocCreditInvoiceId);
+  if (mismatch) throw new AppError(409, "poc_credit_changed", mismatch);
   // The labels come from the same rate rows as the amounts, so the paper never names a rate the amount wasn't
   // worked out at, whatever happens to the rate before Send.
   const labelsPerLine = input.map((l) => taxLabelsFor(l.taxRateIds, rates));
@@ -194,8 +229,8 @@ export async function replaceLinesStatements(
     statements.push(
       db
         .prepare(
-          `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, tax_labels, subtotal_minor, tax_minor, total_minor)
-           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${onlyIf.sql}`,
+          `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, tax_labels, poc_credit_line_id, subtotal_minor, tax_minor, total_minor)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${onlyIf.sql}`,
         )
         .bind(
           `${invoiceId}-${i + 1}`,
@@ -207,6 +242,7 @@ export async function replaceLinesStatements(
           JSON.stringify(l.taxRateIds),
           JSON.stringify(a.taxes),
           JSON.stringify(labelsPerLine[i]),
+          l.pocCreditLineId ?? null,
           a.subtotalMinor,
           a.taxMinor,
           a.totalMinor,
@@ -619,6 +655,7 @@ export function invoiceJson(row: InvoiceRow, lineRows: LineRow[] | null, related
         quantityMilli: l.quantity_milli,
         unitPriceMinor: l.unit_price_minor,
         taxRateIds: JSON.parse(l.tax_rate_ids) as string[],
+        pocCreditLineId: l.poc_credit_line_id,
         taxes: JSON.parse(l.taxes) as TaxAmount[],
         subtotalMinor: l.subtotal_minor,
         taxMinor: l.tax_minor,

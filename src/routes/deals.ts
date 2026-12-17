@@ -189,6 +189,9 @@ async function loadPoc(db: D1Database, dealId: string): Promise<PocWithInvoice |
     .first<PocWithInvoice>();
 }
 
+/** A live (not voided) PoC invoice of the deal bound as the parameter. */
+const LIVE_POC_INVOICE_SQL = "poc_deal_id = ? AND status != 'void'";
+
 const pocFeeInvoiced = () => new AppError(409, "poc_invoiced", "The PoC fee is on its invoice. Delete that draft, or credit the sent invoice, to change the fee.");
 
 async function assertCloseReason(db: D1Database, reasonId: string, kind: "won" | "lost"): Promise<void> {
@@ -392,6 +395,11 @@ export async function updateDeal(c: Context<AppEnv>, id: string, body: DealUpdat
     await assertEnabledCurrency(db, body.currency);
     next.currency = body.currency;
   }
+  // The PoC fee is in the deal's currency, and its invoice fixes it: the currency stays while that invoice lives.
+  const currencyChanges = body.currency !== undefined && body.currency !== current.currency;
+  if (currencyChanges && (await db.prepare(`SELECT 1 AS yes FROM invoices WHERE ${LIVE_POC_INVOICE_SQL}`).bind(id).first())) {
+    throw new AppError(409, "poc_invoiced", "The PoC fee is invoiced in this currency. Delete that draft, or credit the sent invoice, to change it.");
+  }
   await assertAmountNotFromProducts(db, current, next);
   if (body.businessId !== undefined) {
     await assertLiveProfile(db, body.businessId);
@@ -433,7 +441,8 @@ export async function updateDeal(c: Context<AppEnv>, id: string, body: DealUpdat
     set: changed,
     actorId: actor.id,
     audit: { action: "deal.updated", objectType: "deal", detail: withCustomFieldNames(changeDetail(current.owner_id, changed), custom?.changedNames ?? []) },
-    extraWhere: "outcome = 'open' AND archived_at IS NULL",
+    // Checked again in the write: a PoC invoice made since the read above keeps the currency.
+    extraWhere: currencyChanges ? `outcome = 'open' AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM invoices WHERE ${LIVE_POC_INVOICE_SQL.replace("?", "deals.id")})` : "outcome = 'open' AND archived_at IS NULL",
     // The primary contact is always one of the deal's people. A new owner leaves the team (the owner is never a
     // team row) and the previous owner joins it, so no one loses a deal they were working.
     followUps: (writeId, at) => {

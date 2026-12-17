@@ -69,10 +69,10 @@ export function InvoicePaper({ invoice, paper, lists, draft, onChange }: Invoice
       ...draft,
       lines: [
         ...draft.lines,
-        { key: newLineKey(), description: line.name, quantity: quantityText(line.quantityMilli), price: toInputValue(line.unitPriceMinor, draft.currency), taxRateIds: line.taxRateId ? [line.taxRateId] : [] },
+        { key: newLineKey(), description: line.name, quantity: quantityText(line.quantityMilli), price: toInputValue(line.unitPriceMinor, draft.currency), taxRateIds: line.taxRateId ? [line.taxRateId] : [], pocCreditLineId: null },
       ],
     });
-  const addLine = () => onChange({ ...draft, lines: [...draft.lines, { key: newLineKey(), description: "", quantity: "1", price: "", taxRateIds: defaultRateIds.slice(0, 1) }] });
+  const addLine = () => onChange({ ...draft, lines: [...draft.lines, { key: newLineKey(), description: "", quantity: "1", price: "", taxRateIds: defaultRateIds.slice(0, 1), pocCreditLineId: null }] });
 
   const watermark = <div className="watermark">{invoice.status === "awaiting_approval" ? "Waiting for approval. Not sent yet." : "Draft. Not sent yet."}</div>;
   const meta = <PaperMeta invoice={invoice} paper={paper} dueDate={draft.dueDate} />;

@@ -27,6 +27,7 @@ export interface InvoiceLine {
   quantityMilli: number;
   unitPriceMinor: number;
   taxRateIds: string[];
+  pocCreditLineId?: string | null;
   taxes?: TaxAmount[];
   subtotalMinor?: number;
   totalMinor?: number;

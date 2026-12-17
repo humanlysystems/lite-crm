@@ -154,6 +154,62 @@ describe("paid proof of concept", () => {
   });
 });
 
+describe("PoC fee lines kept in step", () => {
+  /** A won deal whose USD 5,000 PoC invoice (7% tax) is sent, and the deal invoice drafted with the fee taken off. */
+  async function takenOff() {
+    const { env, cookie, user } = await sessionAs("admin");
+    const rateId = await salesTax(env, cookie);
+    const { dealId } = await openDeal(env, user.id);
+    await json(env, cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody({ feeMinor: 5_000_00 }));
+    const draft = (await json<{ invoice: PocInvoice }>(env, cookie, "POST", "/api/invoices/poc", { dealId })).body.invoice;
+    const poc = (await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${draft.id}/send`, { version: draft.version })).body.invoice;
+    await env.DB.prepare("UPDATE deals SET outcome = 'won', closed_at = updated_at WHERE id = ?").bind(dealId).run();
+    const dealInvoice = await newInvoice(env, cookie, dealId);
+    expect(dealInvoice.lines.at(-1)!.pocCreditLineId).toBeTruthy();
+    return { env, cookie, rateId, dealId, poc, dealInvoice };
+  }
+
+  it("refuses a save that would take off a different tax than was charged", async () => {
+    const { env, cookie, rateId, dealInvoice } = await takenOff();
+    await env.DB.prepare("UPDATE tax_rates SET rate_bp = 800 WHERE id = ?").bind(rateId).run();
+    const refused = await json<Err>(env, cookie, "PUT", `/api/invoices/${dealInvoice.id}`, draftBody(dealInvoice, { notes: "Thanks" }));
+    expect(refused.body.error.code).toBe("poc_credit_changed");
+    // Without the PoC fee lines it saves, and no longer holds that PoC invoice.
+    const without = await json<{ invoice: Invoice }>(env, cookie, "PUT", `/api/invoices/${dealInvoice.id}`, draftBody(dealInvoice, { lines: draftBody(dealInvoice).lines.slice(0, -1) }));
+    expect(without.status).toBe(200);
+    expect((await env.DB.prepare("SELECT poc_credit_invoice_id AS id FROM invoices WHERE id = ?").bind(dealInvoice.id).first<{ id: string | null }>())!.id).toBeNull();
+  });
+
+  it("refuses a credit line naming a line it doesn't take off", async () => {
+    const { env, cookie, dealInvoice } = await takenOff();
+    const lines = draftBody(dealInvoice).lines;
+    const forged = lines.map((l, i) => (i === 0 ? { ...l, pocCreditLineId: lines.at(-1)!.pocCreditLineId } : l));
+    expect((await json<Err>(env, cookie, "PUT", `/api/invoices/${dealInvoice.id}`, draftBody(dealInvoice, { lines: forged }))).body.error.code).toBe("poc_credit_changed");
+  });
+
+  it("won't credit the PoC invoice while a live invoice takes its fee off", async () => {
+    const { env, cookie, poc, dealInvoice } = await takenOff();
+    const note = await json<{ invoice: Invoice }>(env, cookie, "POST", `/api/invoices/${poc.id}/credit-note`, {});
+    expect(note.status).toBe(201);
+    const refused = await json<Err>(env, cookie, "POST", `/api/invoices/${note.body.invoice.id}/send`, { version: note.body.invoice.version });
+    expect(refused.body.error.code).toBe("poc_fee_taken_off");
+    expect((await json(env, cookie, "DELETE", `/api/invoices/${dealInvoice.id}`)).status).toBe(200);
+    expect((await json(env, cookie, "POST", `/api/invoices/${note.body.invoice.id}/send`, { version: note.body.invoice.version })).status).toBe(200);
+  });
+
+  it("keeps the deal's currency while a PoC invoice lives", async () => {
+    const { env, cookie, user } = await sessionAs("admin");
+    await json(env, cookie, "PUT", "/api/settings/currencies", { enabled: ["USD", "EUR"], default: "USD" });
+    const { dealId } = await openDeal(env, user.id);
+    await json(env, cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody({ feeMinor: 5_000_00 }));
+    await json(env, cookie, "POST", "/api/invoices/poc", { dealId });
+    await env.DB.prepare("DELETE FROM deal_products WHERE deal_id = ?").bind(dealId).run();
+    const deal = (await json<{ deal: { version: number } }>(env, cookie, "GET", `/api/deals/${dealId}`)).body.deal;
+    const res = await json<Err>(env, cookie, "PATCH", `/api/deals/${dealId}`, { version: deal.version, currency: "EUR" });
+    expect(res.body.error.code).toBe("poc_invoiced");
+  });
+});
+
 describe("negative invoice lines", () => {
   it("are allowed while the invoice's total stays at zero or more", async () => {
     const { env, cookie, user } = await sessionAs("admin");

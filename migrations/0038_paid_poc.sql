@@ -35,3 +35,6 @@ CREATE INDEX invoice_lines_invoice ON invoice_lines(invoice_id, position);
 -- for the same won deal doesn't take the fee off again.
 ALTER TABLE invoices ADD COLUMN poc_credit_invoice_id TEXT REFERENCES invoices(id);
 CREATE UNIQUE INDEX invoices_poc_credit ON invoices(poc_credit_invoice_id) WHERE poc_credit_invoice_id IS NOT NULL AND status != 'void';
+-- On a deal invoice, the PoC invoice line a credit line takes off. Every save and Send checks the credit still
+-- matches that line's amount and tax, so a tax rate changed since never takes off a different tax than was charged.
+ALTER TABLE invoice_lines ADD COLUMN poc_credit_line_id TEXT;
