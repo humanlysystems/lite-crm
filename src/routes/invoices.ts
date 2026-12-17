@@ -307,10 +307,11 @@ async function pocFeeCredit(db: D1Database, dealId: string, issuer: { currency: 
     .bind(dealId, issuer.currency, issuer.businessId)
     .first<{ id: string; number: string }>();
   if (!invoice) return null;
+  // A discounted PoC line comes off as one unit at what it charged: a line taking an amount off can't carry a
+  // discount, and copying its list price would take off more than was billed.
   const lines = (await loadLines(db, invoice.id)).map((l) => ({
     description: `Less proof of concept fee, invoice ${invoice.number}`,
-    quantityMilli: l.quantity_milli,
-    unitPriceMinor: -l.unit_price_minor,
+    ...(l.discount_off_minor > 0 ? { quantityMilli: 1000, unitPriceMinor: -l.subtotal_minor } : { quantityMilli: l.quantity_milli, unitPriceMinor: -l.unit_price_minor }),
     taxRateIds: JSON.parse(l.tax_rate_ids) as string[],
     pocCreditLineId: l.id,
   }));

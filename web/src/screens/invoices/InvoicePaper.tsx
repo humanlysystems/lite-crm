@@ -214,7 +214,6 @@ export function InvoicePaper({ invoice, paper, lists, draft, onChange }: Invoice
       <DiscountAllSheet
         open={discountingAll}
         draft={draft}
-        listMinor={totals.listMinor}
         onClose={() => setDiscountingAll(false)}
         onApply={(lines) => (onChange({ ...draft, lines }), setDiscountingAll(false))}
       />

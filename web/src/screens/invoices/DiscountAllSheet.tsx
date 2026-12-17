@@ -1,8 +1,8 @@
 import { type FormEvent, useEffect, useState } from "react";
 import { Sheet } from "../../components/Sheet";
-import { invoiceMoney, parseDiscount, percentText, roundHalfUp } from "../../lib/invoices";
+import { discountOff, invoiceMoney, parseDiscount, percentText, roundHalfUp } from "../../lib/invoices";
 import { parseSignedMoney } from "../../lib/money";
-import type { InvoiceDraft, LineDraft } from "./invoice-draft";
+import { type InvoiceDraft, type LineDraft, parsedLines } from "./invoice-draft";
 
 /** A line that takes an amount off (a PoC fee, a credit) can't take a discount, so "all lines" leaves it alone. */
 const takesDiscount = (line: LineDraft, currency: string) => (parseSignedMoney(line.price, currency) ?? 0) >= 0;
@@ -14,14 +14,11 @@ const takesDiscount = (line: LineDraft, currency: string) => (parseSignedMoney(l
 export function DiscountAllSheet({
   open,
   draft,
-  listMinor,
   onClose,
   onApply,
 }: {
   open: boolean;
   draft: InvoiceDraft;
-  /** The draft's list price, before any discount. */
-  listMinor: number;
   onClose: () => void;
   onApply: (lines: LineDraft[]) => void;
 }) {
@@ -31,12 +28,16 @@ export function DiscountAllSheet({
     if (open) (setPercent(""), setError(""));
   }, [open]);
 
-  const count = draft.lines.filter((l) => takesDiscount(l, draft.currency)).length;
+  const eligible = parsedLines(draft, draft.currency).filter((_, i) => takesDiscount(draft.lines[i]!, draft.currency));
+  const count = eligible.length;
   const lineWord = count === 1 ? "line" : "lines";
   const bp = parseDiscount(percent.trim() === "" ? "" : `${percent.trim().replace(/%$/, "")}%`, draft.currency)?.discountBp ?? null;
-  // The hint works the percentage on the list price as a whole; the saved totals round it line by line.
+  // The lines it changes, each rounded the way the saved totals round it, so the hint matches what Apply gives.
+  const lineLists = eligible.map((p) => roundHalfUp(((p.quantityMilli ?? 0) * (p.unitPriceMinor ?? 0)) / 1000));
+  const listMinor = lineLists.reduce((sum, list) => sum + list, 0);
+  const offMinor = bp ? lineLists.reduce((sum, list) => sum + discountOff(list, { discountBp: bp }), 0) : 0;
   const hint = bp
-    ? `Replaces the discount on all ${count} ${lineWord}. List price ${invoiceMoney(listMinor, draft.currency)}, less ${percentText(bp)}: ${invoiceMoney(listMinor - roundHalfUp((listMinor * bp) / 10_000), draft.currency)}, before tax.`
+    ? `Replaces the discount on all ${count} ${lineWord}. List price ${invoiceMoney(listMinor, draft.currency)}, less ${percentText(bp)}: ${invoiceMoney(listMinor - offMinor, draft.currency)}, before tax.`
     : `Replaces the discount on all ${count} ${lineWord}.`;
 
   function submit(event: FormEvent) {
