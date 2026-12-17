@@ -899,12 +899,21 @@ export const dealRoutes = new Hono<AppEnv>()
     const now = nowIso();
     const [changed] = await db.batch([
       db
-        .prepare(`UPDATE deal_products SET quantity_milli = ?, unit_price_minor = ?, discount_bp = ?, discount_minor = ? WHERE id = ? AND deal_id = ? AND ${OPEN_LIVE_DEAL_SQL}`)
-        .bind(body.quantityMilli, body.unitPriceMinor, body.discountBp || null, body.discountMinor || null, c.req.param("lineId"), id, id),
+        // A kept discount is written back only while it is still the one read, so a discount set meanwhile stands.
+        .prepare(
+          `UPDATE deal_products SET quantity_milli = ?, unit_price_minor = ?, discount_bp = ?, discount_minor = ?
+            WHERE id = ? AND deal_id = ? AND (? = 0 OR (discount_bp IS ? AND discount_minor IS ?)) AND ${OPEN_LIVE_DEAL_SQL}`,
+        )
+        .bind(body.quantityMilli, body.unitPriceMinor, body.discountBp || null, body.discountMinor || null, c.req.param("lineId"), id, keepsDiscount ? 1 : 0, line.discount_bp, line.discount_minor, id),
       dealAmountStatement(db, id, actorId, now),
       dealProductAudit(db, actorId, id, "deal.product_changed", line.name, body, deal.currency),
     ]);
-    if (changed!.meta.changes === 0) refusedLineWrite(await loadDeal(db, id));
+    if (changed!.meta.changes === 0) {
+      assertOpenAndLive(await loadDeal(db, id));
+      if (keepsDiscount && (await db.prepare("SELECT 1 AS yes FROM deal_products WHERE id = ? AND deal_id = ?").bind(c.req.param("lineId"), id).first()))
+        throw new AppError(409, "line_changed", "Someone changed this line's discount. Reload and try again.");
+      throw notFound();
+    }
     return c.json(await dealDetail(db, await loadDeal(db, id), { scope: await ownerScope(c), related: await relatedScope(c) }));
   })
 
