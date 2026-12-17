@@ -170,6 +170,8 @@ export interface EventEntry {
     note?: string;
     from?: string;
     poc?: { from: string; to: string };
+    /** A PoC fee set or changed (mock poc-invoice): minor units in the deal's currency, null for free. */
+    fee?: { from: number | null; to: number | null; currency: string };
     dealId?: string | null;
     /** deal.team_added, lead.team_added and their team_removed: who joined or left, and their name as the timeline read it. */
     member?: string;

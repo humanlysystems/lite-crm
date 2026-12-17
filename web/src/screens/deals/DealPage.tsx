@@ -193,7 +193,7 @@ export function DealPage({ me, id }: { me: Me; id: string }) {
                 {error}
               </p>
             )}
-            <PocCard dealId={deal.id} poc={detail.data.poc} editable={editable} onSaved={reload} />
+            <PocCard dealId={deal.id} currency={deal.currency} poc={detail.data.poc} editable={editable} canInvoice={canWriteInvoices(me.user) && open} onSaved={reload} />
             {canWrite && !deal.archivedAt && <Composer kind="deal" id={deal.id} onSaved={reload} />}
             <p className="section-title">Activity</p>
             <Timeline entries={detail.data.timeline} canWrite={canWrite} onChanged={reload} dealOrigin={{ leadName: detail.data.sourceLead?.name ?? null, source }} />

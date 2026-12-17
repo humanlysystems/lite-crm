@@ -5,7 +5,7 @@ import { dataUrl } from "./images";
 import type { ApprovedBy, BankAccountBlock, InvoiceView, PartyBlock } from "./render";
 import type { SampleIssuer } from "./sample";
 import { type TemplateLayout, type TemplateOptions, parseTemplateOptions } from "./templates";
-import { type LineAmounts, type TaxAmount, type TaxPart, type TaxRateRef, invoiceTotals, lineAmounts, taxRateLabel } from "./totals";
+import { type InvoiceTotals, type LineAmounts, type TaxAmount, type TaxPart, type TaxRateRef, invoiceTotals, lineAmounts, taxRateLabel } from "./totals";
 
 export type InvoiceStatus = "draft" | "awaiting_approval" | "sent" | "paid" | "void";
 
@@ -16,6 +16,9 @@ export interface InvoiceRow {
   status: InvoiceStatus;
   template_id: string;
   deal_id: string | null;
+  /** Set on the invoice that bills this deal's PoC fee (mock poc-invoice, frame 3). */
+  poc_deal_id: string | null;
+  poc_credit_invoice_id: string | null;
   company_id: string | null;
   contact_id: string | null;
   credits_invoice_id: string | null;
@@ -63,6 +66,8 @@ export interface LineRow {
    * parts. NULL on lines saved before labels were recorded; see usedTaxLabels.
    */
   tax_labels: string | null;
+  /** On a deal invoice: the sent PoC invoice line this line takes off (migration 0038). */
+  poc_credit_line_id: string | null;
   subtotal_minor: number;
   tax_minor: number;
   total_minor: number;
@@ -141,10 +146,10 @@ export function parseTaxParts(raw: string | null): TaxPart[] | null {
 /** Live tax rates by id, archived ones included: a draft may still carry a rate archived since. */
 export async function taxRatesById(db: D1Database, ids: string[]): Promise<Map<string, TaxRateRef>> {
   if (ids.length === 0) return new Map();
-  const unique = [...new Set(ids)];
+  // One JSON parameter: an invoice of MAX_INVOICE_LINES lines may name more rates than D1's 100 binds.
   const { results } = await db
-    .prepare(`SELECT id, name, rate_bp, parts FROM tax_rates WHERE id IN (${unique.map(() => "?").join(", ")})`)
-    .bind(...unique)
+    .prepare("SELECT id, name, rate_bp, parts FROM tax_rates WHERE id IN (SELECT value FROM json_each(?))")
+    .bind(JSON.stringify([...new Set(ids)]))
     .all<{ id: string; name: string; rate_bp: number; parts: string | null }>();
   return new Map(results.map((r) => [r.id, { id: r.id, name: r.name, rateBp: r.rate_bp, parts: parseTaxParts(r.parts) }]));
 }
@@ -154,6 +159,58 @@ export interface LineInput {
   quantityMilli: number;
   unitPriceMinor: number;
   taxRateIds: string[];
+  /** The sent PoC invoice line this line takes off; set by the server and sent back unchanged by the editor. */
+  pocCreditLineId?: string | null;
+}
+
+/** The sent PoC invoice a deal invoice takes off, and the deal invoice's currency and issuer (they must agree). */
+export interface PocCreditSource {
+  invoiceId: string;
+  currency: string;
+  /** Null on rows from before business profiles, compared with IS so null matches null. */
+  businessId: string | null;
+}
+
+/**
+ * Why lines taking a PoC fee off can't be saved as priced, or null when they can. Each must name a line of the sent
+ * or paid PoC invoice this invoice takes off (`pocCreditInvoiceId`), at most once, and come to exactly that line's
+ * amount and taxes negated: a draft reprices its lines at today's rates, so a rate changed since the PoC invoice
+ * was sent would take off a different tax than was charged.
+ */
+export async function pocCreditMismatch(db: D1Database, input: LineInput[], amounts: LineAmounts[], pocCredit: PocCreditSource | null): Promise<string | null> {
+  const ids = input.map((l) => l.pocCreditLineId).filter((id): id is string => Boolean(id));
+  if (ids.length === 0) return null;
+  const changed = "A tax rate or the PoC invoice changed since its fee was taken off. Remove the PoC fee lines and take the amount off by hand.";
+  if (!pocCredit || new Set(ids).size !== ids.length) return changed;
+  // The ids go in as one JSON parameter: a PoC invoice may have up to MAX_INVOICE_LINES lines, past D1's 100 binds.
+  const { results } = await db
+    .prepare(
+      `SELECT l.id, l.taxes, l.subtotal_minor FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
+        WHERE i.id = ? AND i.status IN ('sent', 'paid') AND i.currency = ? AND i.business_id IS ? AND l.id IN (SELECT value FROM json_each(?))`,
+    )
+    .bind(pocCredit.invoiceId, pocCredit.currency, pocCredit.businessId, JSON.stringify(ids))
+    .all<{ id: string; taxes: string; subtotal_minor: number }>();
+  const source = new Map(results.map((r) => [r.id, r]));
+  const matches = input.every((l, i) => {
+    if (!l.pocCreditLineId) return true;
+    const from = source.get(l.pocCreditLineId);
+    const negatedTaxes = JSON.stringify(amounts[i]!.taxes.map((t) => ({ ...t, amountMinor: -t.amountMinor })));
+    return from !== undefined && amounts[i]!.subtotalMinor === -from.subtotal_minor && negatedTaxes === JSON.stringify(JSON.parse(from.taxes));
+  });
+  return matches ? null : changed;
+}
+
+/** The most lines one invoice holds: a deal's products plus the lines taking its PoC fee off. Same as web MAX_LINES. */
+export const MAX_INVOICE_LINES = 200;
+
+/** Lines priced at current tax rates, as a draft saves them: each line's amounts and the invoice totals. */
+export async function draftAmounts(db: D1Database, input: LineInput[]): Promise<{ rates: Map<string, TaxRateRef>; amounts: LineAmounts[]; totals: InvoiceTotals }> {
+  const rates = await taxRatesById(db, input.flatMap((l) => l.taxRateIds));
+  for (const id of input.flatMap((l) => l.taxRateIds)) {
+    if (!rates.has(id)) throw new AppError(400, "unknown_tax_rate", "One of the tax rates no longer exists. Pick another.");
+  }
+  const amounts = input.map((l) => lineAmounts({ ...l, rates: l.taxRateIds.map((id) => rates.get(id)!) }));
+  return { rates, amounts, totals: invoiceTotals(amounts) };
 }
 
 /**
@@ -166,24 +223,23 @@ export async function replaceLinesStatements(
   invoiceId: string,
   input: LineInput[],
   onlyIf: { sql: string; binds: unknown[] } = { sql: "1 = 1", binds: [] },
+  pocCredit: PocCreditSource | null = null,
 ): Promise<D1PreparedStatement[]> {
-  const rates = await taxRatesById(db, input.flatMap((l) => l.taxRateIds));
-  for (const id of input.flatMap((l) => l.taxRateIds)) {
-    if (!rates.has(id)) throw new AppError(400, "unknown_tax_rate", "One of the tax rates no longer exists. Pick another.");
-  }
-  const amounts: LineAmounts[] = input.map((l) => lineAmounts({ ...l, rates: l.taxRateIds.map((id) => rates.get(id)!) }));
+  const { rates, amounts, totals } = await draftAmounts(db, input);
+  const mismatch = await pocCreditMismatch(db, input, amounts, pocCredit);
+  if (mismatch) throw new AppError(409, "poc_credit_changed", mismatch);
   // The labels come from the same rate rows as the amounts, so the paper never names a rate the amount wasn't
   // worked out at, whatever happens to the rate before Send.
   const labelsPerLine = input.map((l) => taxLabelsFor(l.taxRateIds, rates));
-  const totals = invoiceTotals(amounts);
+  if (totals.totalMinor < 0) throw new AppError(400, "negative_total", "The total can't be below zero. Lower the amounts taken off.");
   const statements = [db.prepare(`DELETE FROM invoice_lines WHERE invoice_id = ? AND ${onlyIf.sql}`).bind(invoiceId, ...onlyIf.binds)];
   input.forEach((l, i) => {
     const a = amounts[i]!;
     statements.push(
       db
         .prepare(
-          `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, tax_labels, subtotal_minor, tax_minor, total_minor)
-           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${onlyIf.sql}`,
+          `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, tax_labels, poc_credit_line_id, subtotal_minor, tax_minor, total_minor)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${onlyIf.sql}`,
         )
         .bind(
           `${invoiceId}-${i + 1}`,
@@ -195,6 +251,7 @@ export async function replaceLinesStatements(
           JSON.stringify(l.taxRateIds),
           JSON.stringify(a.taxes),
           JSON.stringify(labelsPerLine[i]),
+          l.pocCreditLineId ?? null,
           a.subtotalMinor,
           a.taxMinor,
           a.totalMinor,
@@ -589,6 +646,7 @@ export function invoiceJson(row: InvoiceRow, lineRows: LineRow[] | null, related
     templateId: row.template_id,
     businessId: row.business_id,
     deal: row.deal_id ? { id: row.deal_id, name: related.dealName ?? "" } : null,
+    forPoc: row.poc_deal_id !== null,
     companyId: row.company_id,
     contactId: row.contact_id,
     credits: row.credits_invoice_id ? { id: row.credits_invoice_id, number: related.creditsNumber ?? null } : null,
@@ -606,6 +664,7 @@ export function invoiceJson(row: InvoiceRow, lineRows: LineRow[] | null, related
         quantityMilli: l.quantity_milli,
         unitPriceMinor: l.unit_price_minor,
         taxRateIds: JSON.parse(l.tax_rate_ids) as string[],
+        pocCreditLineId: l.poc_credit_line_id,
         taxes: JSON.parse(l.taxes) as TaxAmount[],
         subtotalMinor: l.subtotal_minor,
         taxMinor: l.tax_minor,

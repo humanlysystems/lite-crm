@@ -1,5 +1,5 @@
 import { type BillTo, type Invoice, parseQuantity } from "../../lib/invoices";
-import { parseMoney, toInputValue } from "../../lib/money";
+import { parseSignedMoney, toInputValue } from "../../lib/money";
 
 // A draft's editable state, shared by the in-paper editor (lines) and the side panel (template, what the paper
 // shows, and while editing: bill to, due date, notes). Everything saves through one PUT, which replaces the
@@ -12,6 +12,8 @@ export interface LineDraft {
   quantity: string;
   price: string;
   taxRateIds: string[];
+  /** A line taking a PoC fee off names the PoC invoice line it takes off; the server set it, so it goes back as is. */
+  pocCreditLineId: string | null;
 }
 
 export interface InvoiceDraft {
@@ -48,13 +50,14 @@ export function draftFromInvoice(invoice: Invoice): InvoiceDraft {
       quantity: String(l.quantityMilli / 1000),
       price: toInputValue(l.unitPriceMinor, invoice.currency),
       taxRateIds: l.taxRateIds,
+      pocCreditLineId: l.pocCreditLineId ?? null,
     })),
   };
 }
 
 /** Each line's typed quantity and price as numbers; null where it isn't one. */
 export function parsedLines(draft: InvoiceDraft, currency: string) {
-  return draft.lines.map((l) => ({ quantityMilli: parseQuantity(l.quantity), unitPriceMinor: parseMoney(l.price, currency), taxRateIds: l.taxRateIds }));
+  return draft.lines.map((l) => ({ quantityMilli: parseQuantity(l.quantity), unitPriceMinor: parseSignedMoney(l.price, currency), taxRateIds: l.taxRateIds }));
 }
 
 /** The PUT body for a draft, or the first thing a person has to fix. */
@@ -75,7 +78,7 @@ export function draftRequestBody(draft: InvoiceDraft, invoice: Pick<Invoice, "ve
       paymentMethods: { bankAccountIds: draft.bankAccountIds, paymentLinkIds: draft.paymentLinkIds },
       notes: draft.notes,
       applySeal: draft.applySeal,
-      lines: draft.lines.map((l, i) => ({ description: l.description, quantityMilli: parsed[i]!.quantityMilli!, unitPriceMinor: parsed[i]!.unitPriceMinor!, taxRateIds: l.taxRateIds })),
+      lines: draft.lines.map((l, i) => ({ description: l.description, quantityMilli: parsed[i]!.quantityMilli!, unitPriceMinor: parsed[i]!.unitPriceMinor!, taxRateIds: l.taxRateIds, pocCreditLineId: l.pocCreditLineId })),
     },
   };
 }

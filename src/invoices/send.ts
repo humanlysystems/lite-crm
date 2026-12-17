@@ -44,6 +44,7 @@ export async function sealCheck(env: Env, invoice: Pick<InvoiceRow, "apply_seal"
 export async function assertReadyToSend(env: Env, invoice: InvoiceRow, sealUserId: string): Promise<void> {
   if (invoice.status === "awaiting_approval") await assertPaymentDetailsUnchangedSinceSubmit(env.DB, invoice);
   await sealCheck(env, invoice, sealUserId);
+  await assertPocCreditInStep(env.DB, invoice);
   await buildSnapshot(env, invoice, "send");
 }
 
@@ -153,6 +154,55 @@ export interface SendOptions {
 const CREDITED_INVOICE_STILL_OPEN = `kind != 'credit_note' OR credits_invoice_id IS NULL
   OR EXISTS (SELECT 1 FROM invoices credited WHERE credited.id = invoices.credits_invoice_id AND credited.status IN ('sent', 'paid'))`;
 
+/**
+ * The PoC fee lines stay in step with the PoC invoice they take off (migration 0038): an invoice taking a PoC
+ * invoice off goes out only while that one is still sent or paid, and a credit note for a PoC invoice goes out
+ * only once no live invoice takes it off any more. Otherwise the fee would be both refunded and taken off.
+ */
+const POC_CREDIT_IN_STEP = `(NOT EXISTS (SELECT 1 FROM invoice_lines cl WHERE cl.invoice_id = invoices.id AND cl.poc_credit_line_id IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM invoices src WHERE src.id = invoices.poc_credit_invoice_id AND src.status IN ('sent', 'paid')
+      AND src.currency = invoices.currency AND src.business_id IS invoices.business_id))
+  AND (kind != 'credit_note' OR credits_invoice_id IS NULL
+    OR NOT EXISTS (SELECT 1 FROM invoices taker WHERE taker.poc_credit_invoice_id = invoices.credits_invoice_id AND taker.status != 'void'))
+  AND (poc_deal_id IS NULL OR EXISTS (SELECT 1 FROM deal_pocs p JOIN deals d ON d.id = p.deal_id
+    WHERE p.deal_id = invoices.poc_deal_id AND p.fee_minor = invoices.subtotal_minor AND d.currency = invoices.currency))`;
+
+/**
+ * The reason POC_CREDIT_IN_STEP refuses this Send, for a clear message before the guarded write. The last approver
+ * runs it too (assertReadyToSend), so a refusal leaves the step open instead of approved and unsent.
+ */
+async function assertPocCreditInStep(db: D1Database, invoice: InvoiceRow): Promise<void> {
+  if (invoice.poc_deal_id) {
+    const billsFee = await db
+      .prepare(
+        `SELECT 1 AS yes FROM deal_pocs p JOIN deals d ON d.id = p.deal_id
+          WHERE p.deal_id = ? AND p.fee_minor = ? AND d.currency = ?`,
+      )
+      .bind(invoice.poc_deal_id, invoice.subtotal_minor, invoice.currency)
+      .first();
+    if (!billsFee) throw new AppError(409, "poc_fee_changed", "This PoC invoice no longer bills the deal's PoC fee. Set its lines back to the fee, or delete the draft.");
+  }
+  if (invoice.kind === "credit_note" && invoice.credits_invoice_id) {
+    const taker = await db
+      .prepare("SELECT number FROM invoices WHERE poc_credit_invoice_id = ? AND status != 'void'")
+      .bind(invoice.credits_invoice_id)
+      .first<{ number: string | null }>();
+    if (taker) {
+      const which = taker.number ? `Invoice ${taker.number}` : "A draft invoice for the deal";
+      throw new AppError(409, "poc_fee_taken_off", `${which} takes this PoC fee off. Credit or delete it first.`);
+    }
+  }
+  // Lines taking a PoC fee off need their PoC invoice still sent or paid, by this issuer, in this currency.
+  const creditLines = await db.prepare("SELECT 1 AS yes FROM invoice_lines WHERE invoice_id = ? AND poc_credit_line_id IS NOT NULL").bind(invoice.id).first();
+  if (creditLines) {
+    const live = await db
+      .prepare("SELECT 1 AS yes FROM invoices WHERE id = ? AND status IN ('sent', 'paid') AND currency = ? AND business_id IS ?")
+      .bind(invoice.poc_credit_invoice_id, invoice.currency, invoice.business_id)
+      .first();
+    if (!live) throw new AppError(409, "poc_credit_changed", "The PoC invoice this takes off was credited, or is from another business or currency. Remove the PoC fee lines first.");
+  }
+}
+
 async function assertStillCreditable(db: D1Database, creditedId: string): Promise<void> {
   const credited = await db.prepare("SELECT status FROM invoices WHERE id = ?").bind(creditedId).first<{ status: string }>();
   if (credited?.status !== "sent" && credited?.status !== "paid") throw new AppError(409, "already_credited", "The invoice this credits is already void. Delete this credit note.");
@@ -172,6 +222,7 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
     if (!billTo.name.trim()) throw new AppError(400, "no_bill_to", "Add who the invoice is for before sending.");
     if (invoice.kind === "invoice" && !billTo.email.trim()) throw new AppError(400, "no_email", "Add the email the invoice goes to before sending.");
     if (invoice.kind === "credit_note" && invoice.credits_invoice_id) await assertStillCreditable(env.DB, invoice.credits_invoice_id);
+    await assertPocCreditInStep(env.DB, invoice);
 
     const sealed = await sealCheck(env, invoice, options.sealUserId ?? actorId);
     const [built, profile, printApprover, lines, timeZone] = await Promise.all([
@@ -228,7 +279,8 @@ export async function sendInvoice(env: Env, invoiceId: string, version: number, 
                   version = version + 1, updated_at = ?, updated_by = ?
             WHERE id = ? AND status = ? AND version = ?
               AND (SELECT ${counterColumn} FROM business_profiles WHERE id = ? AND archived_at IS NULL) = ?
-              AND (${CREDITED_INVOICE_STILL_OPEN})`,
+              AND (${CREDITED_INVOICE_STILL_OPEN})
+              AND ${POC_CREDIT_IN_STEP}`,
         )
         .bind(number, profile.id, snapshotJson, today, now, viewTokenHash, now, viewTokenHash, sentEvent, now, actorId, invoiceId, from, version, profile.id, counter),
       env.DB.prepare(`UPDATE business_profiles SET ${counterColumn} = ? WHERE id = ? AND ${counterColumn} = ? AND changes() = 1`).bind(counter + 1, profile.id, counter),

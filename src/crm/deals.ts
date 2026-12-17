@@ -300,12 +300,15 @@ export interface PocRow {
   outcome: "running" | "passed" | "failed" | "extended";
   criteria: string;
   notes: string;
+  /** The PoC's fee in the deal's currency; null for a free PoC. */
+  fee_minor: number | null;
+  fee_off_deal_invoice: number;
 }
 
 export const LIVE_POC_OUTCOMES = ["running", "extended"] as const;
 
 /** "Day N of M", counting both the first and last day, and whether a live PoC has run past its planned end. */
-export function pocProgress(poc: PocRow, today: string) {
+export function pocProgress(poc: Pick<PocRow, "start_date" | "planned_end" | "actual_end" | "outcome">, today: string) {
   const lastDay = poc.actual_end ?? today;
   const day = Math.max(0, Math.round((Date.parse(lastDay) - Date.parse(poc.start_date)) / DAY) + 1);
   const plannedDays = Math.round((Date.parse(poc.planned_end) - Date.parse(poc.start_date)) / DAY) + 1;
