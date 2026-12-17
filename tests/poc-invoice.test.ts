@@ -233,6 +233,23 @@ describe("PoC fee lines kept in step", () => {
     expect(dealInvoice.lines.filter((l) => l.pocCreditLineId)).toHaveLength(100);
   });
 
+  it("takes off what a discounted PoC invoice charged, not its list price", async () => {
+    const { env, cookie, user } = await sessionAs("admin");
+    await salesTax(env, cookie);
+    const { dealId } = await openDeal(env, user.id);
+    await json(env, cookie, "PUT", `/api/deals/${dealId}/poc`, pocBody({ feeMinor: 5_000_00 }));
+    const draft = (await json<{ invoice: Invoice }>(env, cookie, "POST", "/api/invoices/poc", { dealId })).body.invoice;
+    // USD 10,000.00 less 50% bills the USD 5,000.00 fee.
+    const [line] = draftBody(draft).lines;
+    const lines = [{ ...line!, unitPriceMinor: 10_000_00, discountBp: 5000 }];
+    const saved = (await json<{ invoice: Invoice }>(env, cookie, "PUT", `/api/invoices/${draft.id}`, draftBody(draft, { lines }))).body.invoice;
+    expect((await json(env, cookie, "POST", `/api/invoices/${saved.id}/send`, { version: saved.version })).status).toBe(200);
+    await env.DB.prepare("UPDATE deals SET outcome = 'won', closed_at = updated_at WHERE id = ?").bind(dealId).run();
+    const dealInvoice = await newInvoice(env, cookie, dealId);
+    expect(dealInvoice.lines.at(-1)).toMatchObject({ quantityMilli: 1000, unitPriceMinor: -5_000_00, pocCreditLineId: expect.any(String) });
+    expect(dealInvoice.subtotalMinor).toBe(43_000_00);
+  });
+
   it("leaves the approval open when the PoC credit note can't go out yet", async () => {
     const { env, cookie, poc } = await takenOff();
     const approver = await sessionAs("accounts");

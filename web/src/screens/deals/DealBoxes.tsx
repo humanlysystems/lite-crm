@@ -11,7 +11,7 @@ import { dueDay, overdueText } from "../../lib/format";
 import { initials } from "../../lib/initials";
 import { formatMoney, parseMoney } from "../../lib/money";
 import { invoiceMoney } from "../../lib/invoices";
-import { type DealProduct, quantityAtPrice } from "../../lib/products";
+import { type DealProduct, dealLineText } from "../../lib/products";
 import { ProductSheet } from "../../components/ProductPicker";
 import { Link } from "../../lib/router";
 
@@ -67,6 +67,7 @@ export function ProductsBox({ dealId, currency, products, canWrite, onChanged }:
   const [line, setLine] = useState<DealProduct | null | undefined>(undefined);
   if (products.length === 0 && !canWrite) return null;
   const total = products.reduce((sum, p) => sum + p.amountMinor, 0);
+  const discounts = products.reduce((sum, p) => sum + p.discountOffMinor, 0);
   const done = () => (setLine(undefined), onChanged());
 
   return (
@@ -93,6 +94,23 @@ export function ProductsBox({ dealId, currency, products, canWrite, onChanged }:
             </div>
           ),
         )}
+        {/* With a discount, the list price and the discounts come before the total (mock discounts, frame 2). */}
+        {discounts !== 0 && (
+          <>
+            <div className="cost">
+              <div>
+                <span>List price</span>
+              </div>
+              <span className="num">{invoiceMoney(total + discounts, currency)}</span>
+            </div>
+            <div className="cost">
+              <div>
+                <span>Discounts</span>
+              </div>
+              <span className="num">{invoiceMoney(-discounts, currency)}</span>
+            </div>
+          </>
+        )}
         {products.length > 0 && (
           <div className="cost total">
             <div>
@@ -110,9 +128,10 @@ export function ProductsBox({ dealId, currency, products, canWrite, onChanged }:
         line={line ?? null}
         submitLabel={line ? "Save" : "Add to deal"}
         onClose={() => setLine(undefined)}
-        onPick={async ({ product, quantityMilli, unitPriceMinor }) => {
-          if (line) await api("PATCH", `/api/deals/${dealId}/products/${line.id}`, { quantityMilli, unitPriceMinor });
-          else await api("POST", `/api/deals/${dealId}/products`, { productId: product!.id, quantityMilli, unitPriceMinor });
+        onPick={async ({ product, quantityMilli, unitPriceMinor, discountBp, discountMinor }) => {
+          const priced = { quantityMilli, unitPriceMinor, discountBp, discountMinor };
+          if (line) await api("PATCH", `/api/deals/${dealId}/products/${line.id}`, priced);
+          else await api("POST", `/api/deals/${dealId}/products`, { productId: product!.id, ...priced });
           done();
         }}
         onRemove={
@@ -133,7 +152,7 @@ function ProductLine({ product, currency }: { product: DealProduct; currency: st
     <>
       <div>
         <b>{product.name}</b>
-        <span>{quantityAtPrice(product.quantityMilli, product.unitPriceMinor, currency)}</span>
+        <span>{dealLineText(product, currency)}</span>
       </div>
       <span className="num">{invoiceMoney(product.amountMinor, currency)}</span>
     </>

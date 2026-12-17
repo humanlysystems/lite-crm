@@ -65,14 +65,20 @@ import type { AppEnv, Role } from "../types";
 const INVOICE_WRITERS = requireRole("admin", "manager", "sales", "accounts");
 
 const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+/** The largest unit price, either way, a line may carry. */
+const MAX_LINE_PRICE_MINOR = 1e13;
+
 const LineBody = z.object({
   description: z.string().trim().max(2000),
   quantityMilli: z.number().int().min(0).max(1_000_000_000),
   // Negative takes an amount off, as "Less proof of concept fee" does; the invoice's total stays at zero or more.
-  unitPriceMinor: z.number().int().min(-1e13).max(1e13),
+  unitPriceMinor: z.number().int().min(-MAX_LINE_PRICE_MINOR).max(MAX_LINE_PRICE_MINOR),
   taxRateIds: z.array(z.string().max(40)).max(4),
   // Sent back as the server set it on a line taking a PoC fee off; checked against that PoC invoice line at save.
   pocCreditLineId: z.string().max(80).nullable().optional(),
+  // A percentage (1000 = 10%) or an amount off the line (mock discounts); checked against the line at save.
+  discountBp: z.number().int().min(0).max(10_000).nullable().optional(),
+  discountMinor: z.number().int().min(0).max(1e13).nullable().optional(),
 });
 const DraftBody = z.object({
   version: z.number().int(),
@@ -304,15 +310,18 @@ async function pocFeeCredit(db: D1Database, dealId: string, issuer: { currency: 
     .bind(dealId, issuer.currency, issuer.businessId)
     .first<{ id: string; number: string }>();
   if (!invoice) return null;
+  // A discounted PoC line comes off as one unit at what it charged: a line taking an amount off can't carry a
+  // discount, and copying its list price would take off more than was billed.
   const lines = (await loadLines(db, invoice.id)).map((l) => ({
     description: `Less proof of concept fee, invoice ${invoice.number}`,
-    quantityMilli: l.quantity_milli,
-    unitPriceMinor: -l.unit_price_minor,
+    ...(l.discount_off_minor > 0 ? { quantityMilli: 1000, unitPriceMinor: -l.subtotal_minor } : { quantityMilli: l.quantity_milli, unitPriceMinor: -l.unit_price_minor }),
     taxRateIds: JSON.parse(l.tax_rate_ids) as string[],
     pocCreditLineId: l.id,
   }));
-  // A rate changed since the PoC invoice was sent would take off a different tax than was charged: the credit is
-  // then left for a person to add by hand.
+  // A one-unit line past the price a saved line may carry would make the deal invoice unsaveable, and a rate
+  // changed since the PoC invoice was sent would take off a different tax than was charged: either way the credit is
+  // left for a person to add by hand.
+  if (lines.some((l) => Math.abs(l.unitPriceMinor) > MAX_LINE_PRICE_MINOR)) return null;
   const { amounts } = await draftAmounts(db, lines);
   return (await pocCreditMismatch(db, lines, amounts, { invoiceId: invoice.id, ...issuer })) ? null : { lines, pocInvoiceId: invoice.id };
 }
@@ -423,7 +432,14 @@ async function draftFromDeal(c: Context<AppEnv>, dealId: string, purpose: DraftP
 /** One line per product, as priced on the deal (mock products, frame 6); without products, one for the deal. */
 function dealLines(deal: { name: string; amount: number }, products: DealProductRow[], defaultRateId: string | undefined): LineInput[] {
   return products.length > 0
-    ? products.map((p) => ({ description: p.name, quantityMilli: p.quantity_milli, unitPriceMinor: p.unit_price_minor, taxRateIds: p.tax_rate_id ? [p.tax_rate_id] : [] }))
+    ? products.map((p) => ({
+        description: p.name,
+        quantityMilli: p.quantity_milli,
+        unitPriceMinor: p.unit_price_minor,
+        taxRateIds: p.tax_rate_id ? [p.tax_rate_id] : [],
+        discountBp: p.discount_bp,
+        discountMinor: p.discount_minor,
+      }))
     : [{ description: deal.name, quantityMilli: 1000, unitPriceMinor: deal.amount, taxRateIds: defaultRateId ? [defaultRateId] : [] }];
 }
 
@@ -931,11 +947,12 @@ export const invoiceRoutes = new Hono<AppEnv>()
       // Same lines with the tax rates they were sent with: the credit mirrors the invoice exactly.
       ...lines.map((l) =>
         c.env.DB.prepare(
-          `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, tax_labels, subtotal_minor, tax_minor, total_minor)
-           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${mine}`,
-        ).bind(`${id}-${l.position}`, id, l.position, l.description, l.quantity_milli, l.unit_price_minor, l.tax_rate_ids, l.taxes, JSON.stringify(creditedLabels(l)), l.subtotal_minor, l.tax_minor, l.total_minor, id),
+          `INSERT INTO invoice_lines (id, invoice_id, position, description, quantity_milli, unit_price_minor, tax_rate_ids, taxes, tax_labels,
+                                      discount_bp, discount_minor, discount_off_minor, subtotal_minor, tax_minor, total_minor)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${mine}`,
+        ).bind(`${id}-${l.position}`, id, l.position, l.description, l.quantity_milli, l.unit_price_minor, l.tax_rate_ids, l.taxes, JSON.stringify(creditedLabels(l)), l.discount_bp, l.discount_minor, l.discount_off_minor, l.subtotal_minor, l.tax_minor, l.total_minor, id),
       ),
-      c.env.DB.prepare("UPDATE invoices SET subtotal_minor = ?, tax_minor = ?, total_minor = ?, taxes = ? WHERE id = ?").bind(invoice.subtotal_minor, invoice.tax_minor, invoice.total_minor, invoice.taxes, id),
+      c.env.DB.prepare("UPDATE invoices SET discount_minor = ?, subtotal_minor = ?, tax_minor = ?, total_minor = ?, taxes = ? WHERE id = ?").bind(invoice.discount_minor, invoice.subtotal_minor, invoice.tax_minor, invoice.total_minor, invoice.taxes, id),
       auditStatementAfterChange(c.env.DB, { actorId: actor.id, action: "credit_note.created", objectType: "invoice", objectId: id, detail: { credits: invoice.number } }),
     ]);
     if (!header!.meta.changes) {

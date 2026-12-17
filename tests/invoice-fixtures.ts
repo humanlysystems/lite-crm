@@ -19,7 +19,7 @@ export interface Invoice {
   taxes: { name: string; rateBp: number; amountMinor: number }[];
   billTo: { name: string; contactName: string; email: string; address: string; taxIds: { label: string; value: string }[] };
   paymentMethods: { bankAccountIds: string[]; paymentLinkIds: string[] };
-  lines: { description: string; quantityMilli: number; unitPriceMinor: number; taxRateIds: string[]; pocCreditLineId?: string | null }[];
+  lines: { description: string; quantityMilli: number; unitPriceMinor: number; taxRateIds: string[]; pocCreditLineId?: string | null; discountBp?: number | null; discountMinor?: number | null }[];
   templateId: string;
   dueDate: string;
   issueDate: string;
@@ -84,7 +84,15 @@ export function draftBody(inv: Invoice, patch: Partial<Record<string, unknown>> 
     billTo: inv.billTo,
     paymentMethods: inv.paymentMethods,
     notes: inv.notes,
-    lines: inv.lines.map((l) => ({ description: l.description, quantityMilli: l.quantityMilli, unitPriceMinor: l.unitPriceMinor, taxRateIds: l.taxRateIds, pocCreditLineId: l.pocCreditLineId ?? null })),
+    lines: inv.lines.map((l) => ({
+      description: l.description,
+      quantityMilli: l.quantityMilli,
+      unitPriceMinor: l.unitPriceMinor,
+      taxRateIds: l.taxRateIds,
+      pocCreditLineId: l.pocCreditLineId ?? null,
+      discountBp: l.discountBp ?? null,
+      discountMinor: l.discountMinor ?? null,
+    })),
     ...patch,
   };
 }

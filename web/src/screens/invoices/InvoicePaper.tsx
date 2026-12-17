@@ -3,14 +3,18 @@ import { paperStyle, scopePaperCss } from "../../../../src/invoices/paper-css";
 import { useStyleSheet } from "../../lib/use-style-sheet";
 import { Icon } from "../../components/Icon";
 import { ProductSheet } from "../../components/ProductPicker";
-import { minorDigits, toInputValue } from "../../lib/money";
+import { DiscountAllSheet } from "./DiscountAllSheet";
+import { minorDigits } from "../../lib/money";
 import { quantityText } from "../../lib/products";
 import {
   type BillingLists,
   type Invoice,
   type PaperView,
   approverWords,
+  amountInputText,
   daysBetween,
+  discountInputText,
+  discountOff,
   draftTotals,
   invoiceMoney,
   paperDate,
@@ -56,23 +60,28 @@ export function InvoicePaper({ invoice, paper, lists, draft, onChange }: Invoice
   useStyleSheet(useMemo(() => scopePaperCss(paperStyle(layout, accent, "", "viewport"), `.${PAPER_SCOPE}`), [layout, accent]));
   const title = invoice.kind === "credit_note" ? "Credit note" : template.title;
   const totals = useMemo(() => {
-    const parsed = parsedLines(draft, draft.currency).map((p) => ({ quantityMilli: p.quantityMilli ?? 0, unitPriceMinor: p.unitPriceMinor ?? 0, taxRateIds: p.taxRateIds }));
+    const parsed = parsedLines(draft, draft.currency).map((p) => ({ quantityMilli: p.quantityMilli ?? 0, unitPriceMinor: p.unitPriceMinor ?? 0, ...p.discount, taxRateIds: p.taxRateIds }));
     // Archived rates a line still carries count, as they do in the totals the server saves.
     return draftTotals(parsed, [...lists.taxRates, ...lists.archivedTaxRates]);
   }, [draft, lists.taxRates, lists.archivedTaxRates]);
   const setLine = (key: number, patch: Partial<LineDraft>) => onChange({ ...draft, lines: draft.lines.map((l) => (l.key === key ? { ...l, ...patch } : l)) });
   const defaultRateIds = lists.taxRates.filter((r) => r.isDefault).map((r) => r.id);
   const [pickingProduct, setPickingProduct] = useState(false);
+  const [discountingAll, setDiscountingAll] = useState(false);
   // A product adds a line filled from the price list (mock products, frame 6); it edits like any other line.
-  const addProductLine = (line: { name: string; quantityMilli: number; unitPriceMinor: number; taxRateId: string | null }) =>
+  const addProductLine = (line: { name: string; quantityMilli: number; unitPriceMinor: number; taxRateId: string | null; discountBp: number | null; discountMinor: number | null }) =>
     onChange({
       ...draft,
       lines: [
         ...draft.lines,
-        { key: newLineKey(), description: line.name, quantity: quantityText(line.quantityMilli), price: toInputValue(line.unitPriceMinor, draft.currency), taxRateIds: line.taxRateId ? [line.taxRateId] : [], pocCreditLineId: null },
+        { key: newLineKey(), description: line.name, quantity: quantityText(line.quantityMilli), price: amountInputText(line.unitPriceMinor, draft.currency),
+          discount: discountInputText(line, draft.currency),
+          taxRateIds: line.taxRateId ? [line.taxRateId] : [],
+          pocCreditLineId: null,
+        },
       ],
     });
-  const addLine = () => onChange({ ...draft, lines: [...draft.lines, { key: newLineKey(), description: "", quantity: "1", price: "", taxRateIds: defaultRateIds.slice(0, 1), pocCreditLineId: null }] });
+  const addLine = () => onChange({ ...draft, lines: [...draft.lines, { key: newLineKey(), description: "", quantity: "1", price: "", discount: "", taxRateIds: defaultRateIds.slice(0, 1), pocCreditLineId: null }] });
 
   const watermark = <div className="watermark">{invoice.status === "awaiting_approval" ? "Waiting for approval. Not sent yet." : "Draft. Not sent yet."}</div>;
   const meta = <PaperMeta invoice={invoice} paper={paper} dueDate={draft.dueDate} />;
@@ -86,6 +95,7 @@ export function InvoicePaper({ invoice, paper, lists, draft, onChange }: Invoice
             <th>Description</th>
             <th className="r">Qty</th>
             <th className="r">Unit price</th>
+            <th className="r">Discount</th>
             <th className="r">Tax</th>
             <th className="r">Amount ({draft.currency})</th>
           </tr>
@@ -96,18 +106,24 @@ export function InvoicePaper({ invoice, paper, lists, draft, onChange }: Invoice
           ))}
         </tbody>
       </table>
-      {draft.lines.length < MAX_LINES && (
-        <span style={{ display: "flex", gap: 4 }}>
-          <button className="btn quiet add-line" type="button" onClick={addLine}>
-            <Icon name="plus" />
-            Add line
-          </button>
-          <button className="btn quiet add-line" type="button" onClick={() => setPickingProduct(true)}>
-            <Icon name="plus" />
-            Add product
-          </button>
-        </span>
-      )}
+      {/* A full invoice takes no new lines, but its lines can still be discounted. */}
+      <span style={{ display: "flex", gap: 4 }}>
+        {draft.lines.length < MAX_LINES && (
+          <>
+            <button className="btn quiet add-line" type="button" onClick={addLine}>
+              <Icon name="plus" />
+              Add line
+            </button>
+            <button className="btn quiet add-line" type="button" onClick={() => setPickingProduct(true)}>
+              <Icon name="plus" />
+              Add product
+            </button>
+          </>
+        )}
+        <button className="btn quiet add-line" type="button" onClick={() => setDiscountingAll(true)}>
+          Discount all lines
+        </button>
+      </span>
       <PaperSums kind={invoice.kind} currency={draft.currency} totals={totals} />
     </>
   );
@@ -193,10 +209,16 @@ export function InvoicePaper({ invoice, paper, lists, draft, onChange }: Invoice
         currency={draft.currency}
         submitLabel="Add to invoice"
         onClose={() => setPickingProduct(false)}
-        onPick={async ({ product, quantityMilli, unitPriceMinor }) => {
-          addProductLine({ name: product!.name, quantityMilli, unitPriceMinor, taxRateId: product!.taxRateId });
+        onPick={async ({ product, quantityMilli, unitPriceMinor, discountBp, discountMinor }) => {
+          addProductLine({ name: product!.name, quantityMilli, unitPriceMinor, taxRateId: product!.taxRateId, discountBp, discountMinor });
           setPickingProduct(false);
         }}
+      />
+      <DiscountAllSheet
+        open={discountingAll}
+        draft={draft}
+        onClose={() => setDiscountingAll(false)}
+        onApply={(lines) => (onChange({ ...draft, lines }), setDiscountingAll(false))}
       />
     </>
   );
@@ -335,23 +357,28 @@ interface EditLineProps {
   onRemove: () => void;
 }
 
-/** One line as inputs: description, qty, unit price, one tax group (the mock's 150px select), and the amount. */
+/** One line as inputs: description, qty, unit price, discount, one tax group, and the amount (mock discounts, frame 3 widths). */
 function EditLine({ line, index, draft, lists, currency, onLine, onRemove }: EditLineProps) {
   const parsed = parsedLines(draft, currency)[index]!;
-  const amountMinor = roundHalfUp(((parsed.quantityMilli ?? 0) * (parsed.unitPriceMinor ?? 0)) / 1000);
+  const listMinor = roundHalfUp(((parsed.quantityMilli ?? 0) * (parsed.unitPriceMinor ?? 0)) / 1000);
+  // What is charged: the list amount less the discount, as the server saves it.
+  const amountMinor = listMinor - discountOff(listMinor, parsed.discount ?? {});
   const n = index + 1;
   return (
     <tr>
       <td>
         <input aria-label={`Line ${n} description`} placeholder="Description" value={line.description} maxLength={2000} onChange={(e) => onLine(line.key, { description: e.target.value })} />
       </td>
-      <td style={{ width: 64 }}>
+      <td style={{ width: 56 }}>
         <input className="r" aria-label={`Line ${n} quantity`} inputMode="decimal" value={line.quantity} onChange={(e) => onLine(line.key, { quantity: e.target.value })} />
       </td>
-      <td style={{ width: 116 }}>
+      <td style={{ width: 96 }}>
         <input className="r" aria-label={`Line ${n} unit price`} inputMode="decimal" value={line.price} onChange={(e) => onLine(line.key, { price: e.target.value })} />
       </td>
-      <td style={{ width: 150 }}>
+      <td style={{ width: 88 }}>
+        <input className="r" aria-label={`Line ${n} discount`} inputMode="decimal" placeholder="None" value={line.discount} onChange={(e) => onLine(line.key, { discount: e.target.value })} />
+      </td>
+      <td style={{ width: 128 }}>
         <TaxSelect line={line} lists={lists} label={`Line ${n} tax`} onPick={(taxRateIds) => onLine(line.key, { taxRateIds })} />
       </td>
       <td className="r">
@@ -397,6 +424,15 @@ function TaxSelect({ line, lists, label, onPick }: { line: LineDraft; lists: Bil
 function PaperSums({ kind, currency, totals }: { kind: Invoice["kind"]; currency: string; totals: Totals }) {
   return (
     <div className="sums" aria-label="Totals">
+      {/* The list price and the discounts lead the totals, as on the paper (mock discounts, frame 3). */}
+      {totals.discountMinor !== 0 && (
+        <>
+          <span className="muted">List price</span>
+          <span className="r">{invoiceMoney(totals.listMinor, currency)}</span>
+          <span className="muted">Discounts</span>
+          <span className="r">{invoiceMoney(-totals.discountMinor, currency)}</span>
+        </>
+      )}
       <span className="muted">Subtotal</span>
       <span className="r">{invoiceMoney(totals.subtotalMinor, currency)}</span>
       {totals.taxes.map((t) => (

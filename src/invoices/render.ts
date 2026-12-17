@@ -54,11 +54,16 @@ export interface InvoiceView {
     description: string;
     quantityMilli: number;
     unitPriceMinor: number;
+    discountBp?: number | null;
+    /** What the discount took off; 0 without one. Missing on views built before discounts. */
+    discountOffMinor?: number;
     taxes: TaxAmount[];
     subtotalMinor: number;
     /** The picked tax group's label, as the mock's Tax cell prints it. Missing on invoices sent before labels were frozen. */
     taxLabel?: string;
   }[];
+  /** The lines' discounts added up; 0 without any. */
+  discountMinor?: number;
   subtotalMinor: number;
   taxes: TaxAmount[];
   totalMinor: number;
@@ -216,14 +221,24 @@ function partiesBlock(view: InvoiceView): string {
   return `<div class="parties"><div><div class="lbl">${label}</div>${billLines.join("<br>")}</div>${ours}</div>`;
 }
 
+/**
+ * The lines. With any discount, a Discount column after Unit price (mock discounts, frame 5): the amount taken
+ * off, with the percentage under it when the discount is one. The unit price stays the list price.
+ */
 function linesTable(view: InvoiceView, money: (minor: number) => string): string {
+  const discounted = view.lines.some((l) => (l.discountOffMinor ?? 0) !== 0);
+  const discountCell = (l: InvoiceView["lines"][number]) => {
+    if (!l.discountOffMinor) return `<td class="r"></td>`;
+    return `<td class="r">${money(-l.discountOffMinor)}${l.discountBp ? `<span class="off">${formatRate(l.discountBp)}</span>` : ""}</td>`;
+  };
   const rows = view.lines
     .map(
       (l) =>
-        `<tr><td>${lines(l.description)}</td><td class="r">${formatQuantity(l.quantityMilli)}</td><td class="r">${money(l.unitPriceMinor)}</td><td class="r">${e(l.taxLabel ?? lineTaxLabel(l.taxes))}</td><td class="r">${money(l.subtotalMinor)}</td></tr>`,
+        `<tr><td>${lines(l.description)}</td><td class="r">${formatQuantity(l.quantityMilli)}</td><td class="r">${money(l.unitPriceMinor)}</td>${discounted ? discountCell(l) : ""}<td class="r">${e(l.taxLabel ?? lineTaxLabel(l.taxes))}</td><td class="r">${money(l.subtotalMinor)}</td></tr>`,
     )
     .join("");
-  return `<table><thead><tr><th>Description</th><th class="r">Qty</th><th class="r">Unit price</th><th class="r">Tax</th><th class="r">Amount (${e(view.currency)})</th></tr></thead><tbody>${rows}</tbody></table>`;
+  const discountHead = discounted ? `<th class="r">Discount</th>` : "";
+  return `<table><thead><tr><th>Description</th><th class="r">Qty</th><th class="r">Unit price</th>${discountHead}<th class="r">Tax</th><th class="r">Amount (${e(view.currency)})</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
 /** Subtotal, one row per tax name and rate, then "Total due", each amount with the currency code in front. */
@@ -231,7 +246,12 @@ function sumsBlock(view: InvoiceView): string {
   const withCode = (minor: number) => `${e(view.currency)} ${formatAmount(minor, view.currency)}`;
   const taxRows = view.taxes.map((t) => `<span class="muted">${e(t.name)} ${formatRate(t.rateBp)}</span><span class="r">${withCode(t.amountMinor)}</span>`).join("");
   const totalLabel = view.kind === "credit_note" ? "Total credit" : "Total due";
-  return `<div class="sums"><span class="muted">Subtotal</span><span class="r">${withCode(view.subtotalMinor)}</span>${taxRows}<span class="tot">${totalLabel}</span><span class="tot r">${withCode(view.totalMinor)}</span></div>`;
+  // The list price and the discounts lead the totals, so the original price stays on the paper (mock discounts).
+  const discount = view.discountMinor ?? 0;
+  const discountRows = discount
+    ? `<span class="muted">List price</span><span class="r">${withCode(view.subtotalMinor + discount)}</span><span class="muted">Discounts</span><span class="r">${withCode(-discount)}</span>`
+    : "";
+  return `<div class="sums">${discountRows}<span class="muted">Subtotal</span><span class="r">${withCode(view.subtotalMinor)}</span>${taxRows}<span class="tot">${totalLabel}</span><span class="tot r">${withCode(view.totalMinor)}</span></div>`;
 }
 
 /** One bank account as the mock prints it: bank, account name, IBAN, SWIFT; app-only fields when filled. */
