@@ -275,6 +275,18 @@ describe("PoC fee lines kept in step", () => {
     expect(refused.body.error.code).toBe("poc_credit_changed");
   });
 
+  it("saves a draft naming more tax rates than one query can bind", async () => {
+    const { env, cookie, user } = await sessionAs("admin");
+    const { dealId } = await openDeal(env, user.id);
+    await env.DB.prepare("UPDATE deals SET outcome = 'won', closed_at = updated_at WHERE id = ?").bind(dealId).run();
+    const invoice = await newInvoice(env, cookie, dealId);
+    const at = new Date().toISOString();
+    const ids = Array.from({ length: 101 }, (_, i) => `rate-many-${i}`);
+    await env.DB.batch(ids.map((id, i) => env.DB.prepare("INSERT INTO tax_rates (id, name, rate_bp, is_default, created_at, updated_at) VALUES (?, ?, 100, 0, ?, ?)").bind(id, `Levy ${i}`, at, at)));
+    const lines = ids.map((id) => ({ description: "Service", quantityMilli: 1_000, unitPriceMinor: 10_00, taxRateIds: [id] }));
+    expect((await json(env, cookie, "PUT", `/api/invoices/${invoice.id}`, draftBody(invoice, { lines }))).status).toBe(200);
+  });
+
   it("keeps the deal's currency while a PoC invoice lives", async () => {
     const { env, cookie, user } = await sessionAs("admin");
     await json(env, cookie, "PUT", "/api/settings/currencies", { enabled: ["USD", "EUR"], default: "USD" });

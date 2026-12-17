@@ -146,10 +146,10 @@ export function parseTaxParts(raw: string | null): TaxPart[] | null {
 /** Live tax rates by id, archived ones included: a draft may still carry a rate archived since. */
 export async function taxRatesById(db: D1Database, ids: string[]): Promise<Map<string, TaxRateRef>> {
   if (ids.length === 0) return new Map();
-  const unique = [...new Set(ids)];
+  // One JSON parameter: an invoice of MAX_INVOICE_LINES lines may name more rates than D1's 100 binds.
   const { results } = await db
-    .prepare(`SELECT id, name, rate_bp, parts FROM tax_rates WHERE id IN (${unique.map(() => "?").join(", ")})`)
-    .bind(...unique)
+    .prepare("SELECT id, name, rate_bp, parts FROM tax_rates WHERE id IN (SELECT value FROM json_each(?))")
+    .bind(JSON.stringify([...new Set(ids)]))
     .all<{ id: string; name: string; rate_bp: number; parts: string | null }>();
   return new Map(results.map((r) => [r.id, { id: r.id, name: r.name, rateBp: r.rate_bp, parts: parseTaxParts(r.parts) }]));
 }
