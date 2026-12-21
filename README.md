@@ -230,6 +230,10 @@ npm run e2e                              # Playwright, desktop and phone, agains
 npm run smoke -- https://crm.acme.example   # read-only checks against a live install
 ```
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as [SECURITY.md](SECURITY.md) describes.
+
 ## License
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option. Contributions are taken under the same terms.
