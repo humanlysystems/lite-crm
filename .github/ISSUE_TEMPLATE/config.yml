@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/humanlysystems/lite-crm/security/advisories/new
+    about: Report vulnerabilities privately, not as a public issue.
+  - name: Install and setup guide
+    url: https://litecrm.org
+    about: How to install Lite CRM on your own Cloudflare account.
