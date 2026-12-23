@@ -24,7 +24,7 @@ You need a Cloudflare account with a domain on it, and Node 24 or later. It take
 
 - **Brings leads in** from website forms, an API, webhooks, Google Ads and email, and catches duplicates.
 - **Tracks deals** on a pipeline board, with tasks, reminders, custom fields and saved views.
-- **Sends the paperwork**: quotes, NDAs and proposals signed by email code, then invoices with discounts that keep the list price on the paper, approval steps and optional Stripe payment links.
+- **Sends the paperwork**: quotes, NDAs and proposals signed by email code, then invoices with discounts, approval steps and optional Stripe payment links.
 - **Keeps the conversation** with email from a record, and read-only Gmail and Outlook sync.
 - **Moves your data in and out**: it recognises HubSpot and Pipedrive CSV exports, and exports to CSV.
 - **Backs itself up** every night, and an Admin can restore a backup to undo a mistake.
