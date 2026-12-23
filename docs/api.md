@@ -98,3 +98,4 @@ Errors share one shape:
 | 404 | No such record, or one the key's person can't see |
 | 409 | `stale`, `archived`, `already_archived`, `amount_from_products`, `currency_from_products`, `idempotency_mismatch` or `in_progress` |
 | 429 | More than 600 requests in a minute for this key (`rate_limited`); wait for `Retry-After` seconds |
+
