@@ -1,27 +1,46 @@
 # Lite CRM
 
-A small CRM that runs entirely on your own Cloudflare account: Workers, D1, R2, Queues, Email Service and Browser Run. No servers to look after, no third-party SaaS in the path of your customer data.
+Open-source CRM with invoices and e-signing that runs on your own Cloudflare account.
 
-One organisation per install. Sign-in by passkey (required for Admins by default, optionally for everyone) or emailed link; only people an Admin invites can get in. Each install has its own `/privacy`, `/terms` and `/security` pages.
+![Lite CRM's pipeline board, with deals in columns from Discovery to Negotiation](https://litecrm.org/shots/pipeline.webp)
 
-- **Leads** from website forms (embed script), an API, inbound webhooks (generic, Google Ads) and email, or typed in by hand; files such as meeting minutes kept on each lead (PDF, Office, text and images, up to 10 MB each)
-- **Contacts, companies and deals** with activity timelines, tasks and reminders, duplicate checks and search
-- **Email from a record**: write and send a plain text email to a lead, contact or a deal's or company's people from the Email tab, from shared templates whose fields fill in (Settings › Email templates). It goes out from the CRM's sending address with the sender's name, replies go to the sender's own mailbox, and it is added to the timeline; 100 emails per person a day
-- **Gmail and Outlook sync**: each person can connect their own work mailbox (read only), and the emails they send to and get from leads and contacts are added to those timelines every 5 minutes; mail with anyone else isn't copied
-- **Custom fields** on leads, contacts, companies and deals (text, number, date, dropdown, checkbox, link), up to 30 per record type
-- **Saved views**: filter leads, contacts, companies and the pipeline by owner, status, dates, amounts and custom fields, and keep the filters as a named view for yourself or the whole team
-- **Bulk actions**: tick leads, contacts, companies or deals and change their owner, status, stage or a custom field, or archive them, up to 1,000 at a time; each record is checked as if changed on its own
-- **Pipeline board** with stages, close reasons, costs and cycle times; currencies kept apart, never summed
-- **Products and price list**: keep what you sell with a price per currency and a default tax rate, add products to a deal so its amount adds itself up, and start the deal's invoice with the same lines
-- **Invoices and credit notes** with PDFs, approval steps, the company seal and optional Stripe payment links
-- **Documents** from templates (NDA, statement of work, proposal, quote), approved in the app and signed by email code, with a signed PDF and an audit certificate anyone can check. A quote lists the deal's products with tax and total, and can be signed until its link expires 30 days after sending
-- **Roles**: Admin, Manager, Sales, Accounts, Viewer, and one person can hold several (Sales with Accounts on top, say); optionally Sales see only their own records
-- **Outgoing webhooks** (signed, retried, replayable) and notification email
-- **CSV import** (HubSpot and Pipedrive exports recognised; checked before anything is written) and **export**
-- **Reports** (win rate, days to win or lose, cost per won and lost deal, open pipeline) and an **audit log**
-- **Privacy requests**: find everything held about an email address, download it as one JSON file, or erase it (sent invoices and signed documents are kept)
-- **Backups**: the CRM backs itself up every night and keeps each backup for 7, 30 or 90 days; an Admin can back up at any moment, download a backup, or restore one to undo a mistake ([docs/backups.md](docs/backups.md))
-- **Records API**: read and change leads, contacts, companies and deals from your own tools, with keys that act as one person and see only what that person sees ([docs/api.md](docs/api.md))
+Lite CRM keeps leads, contacts, deals, invoices and signed documents for one organisation. Records sit in your account's D1 database and files in a private R2 bucket, so there is no server to run and no fee per person. Cloudflare bills about $5 a month for a team of ten ([how that is worked out](https://litecrm.org/deploy)).
+
+```bash
+curl -fsSL https://litecrm.org/install.sh | bash
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://litecrm.org/install.ps1 | iex
+```
+
+You need a Cloudflare account with a domain on it, and Node 24 or later. It takes about ten minutes. You can also [deploy from your browser](#from-your-browser).
+
+[Screenshots](https://litecrm.org/features) · [Install guide and costs](https://litecrm.org/deploy) · [API](docs/api.md) · [Ask a question](https://github.com/humanlysystems/lite-crm/discussions)
+
+## What it does
+
+- **Brings leads in** from website forms, an API, webhooks, Google Ads and email, and catches duplicates.
+- **Tracks deals** on a pipeline board, with tasks, reminders, custom fields and saved views.
+- **Sends the paperwork**: quotes, NDAs and proposals signed by email code, then invoices with discounts that keep the list price on the paper, approval steps and optional Stripe payment links.
+- **Keeps the conversation** with email from a record, and read-only Gmail and Outlook sync.
+- **Moves your data in and out**: it recognises HubSpot and Pipedrive CSV exports, and exports to CSV.
+- **Backs itself up** every night, and an Admin can restore a backup to undo a mistake.
+
+The [full list](#every-feature) is further down.
+
+![A mutual NDA in Lite CRM, ready to send for signing](https://litecrm.org/shots/document.webp)
+
+## When to choose something else
+
+- You can't use Cloudflare's Workers Paid plan ($5 a month).
+- You need several separate organisations in one install.
+- You need custom record types. Lite CRM has custom fields, but a fixed set of records.
+- You need email campaigns or marketing automation.
+
+[How it compares](https://litecrm.org/features) with Twenty, EspoCRM, SuiteCRM and Odoo.
 
 Free and open source under MIT or Apache-2.0, at your choice. Developed by [Humanly Systems LLC](https://humanly.is).
 
@@ -87,6 +106,33 @@ node scripts/deploy.mjs        # any system, Windows included
 - `--yes` skips the final confirmation, for CI. Without a terminal the deploy reads `deploy.<target>.env` (see `deploy.env.example`) and asks nothing.
 
 Credentials come from `wrangler login`, or `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in your environment. When your login reaches more than one account, the deploy asks which one; with `--yes` or no terminal it stops and lists them, and `CLOUDFLARE_ACCOUNT_ID` picks one. `wrangler login` can't change domain settings or DNS, so step 7 then only checks them and lists the fixes. To let it make them, use an API token that also has **Zone Settings: Edit**, **Zone DNS Settings: Edit** and **DNS: Edit** on the domain. The deploy never prints or stores a token, and no account id or resource id is written to a tracked file.
+
+## Every feature
+
+A small CRM that runs entirely on your own Cloudflare account: Workers, D1, R2, Queues, Email Service and Browser Run. No servers to look after, no third-party SaaS in the path of your customer data.
+
+One organisation per install. Sign-in by passkey (required for Admins by default, optionally for everyone) or emailed link; only people an Admin invites can get in. Each install has its own `/privacy`, `/terms` and `/security` pages.
+
+- **Leads** from website forms (embed script), an API, inbound webhooks (generic, Google Ads) and email, or typed in by hand; files such as meeting minutes kept on each lead (PDF, Office, text and images, up to 10 MB each)
+- **Contacts, companies and deals** with activity timelines, tasks and reminders, duplicate checks and search
+- **Email from a record**: write and send a plain text email to a lead, contact or a deal's or company's people from the Email tab, from shared templates whose fields fill in (Settings › Email templates). It goes out from the CRM's sending address with the sender's name, replies go to the sender's own mailbox, and it is added to the timeline; 100 emails per person a day
+- **Gmail and Outlook sync**: each person can connect their own work mailbox (read only), and the emails they send to and get from leads and contacts are added to those timelines every 5 minutes; mail with anyone else isn't copied
+- **Custom fields** on leads, contacts, companies and deals (text, number, date, dropdown, checkbox, link), up to 30 per record type
+- **Saved views**: filter leads, contacts, companies and the pipeline by owner, status, dates, amounts and custom fields, and keep the filters as a named view for yourself or the whole team
+- **Bulk actions**: tick leads, contacts, companies or deals and change their owner, status, stage or a custom field, or archive them, up to 1,000 at a time; each record is checked as if changed on its own
+- **Pipeline board** with stages, close reasons, costs and cycle times; currencies kept apart, never summed
+- **Products and price list**: keep what you sell with a price per currency and a default tax rate, add products to a deal so its amount adds itself up, and start the deal's invoice with the same lines
+- **Invoices and credit notes** with PDFs, approval steps, the company seal and optional Stripe payment links
+- **Discounts**: a percentage or an amount off any line of a deal, quote or invoice; the paper keeps the list price and shows each discount next to it
+- **Paid proofs of concept**: a deal's PoC can carry a fee with its own invoice, and the fee can come off the deal's invoice once the deal is won
+- **Documents** from templates (NDA, statement of work, proposal, quote), approved in the app and signed by email code, with a signed PDF and an audit certificate anyone can check. A quote lists the deal's products with tax and total, and can be signed until its link expires 30 days after sending
+- **Roles**: Admin, Manager, Sales, Accounts, Viewer, and one person can hold several (Sales with Accounts on top, say); optionally Sales see only their own records
+- **Outgoing webhooks** (signed, retried, replayable) and notification email
+- **CSV import** (HubSpot and Pipedrive exports recognised; checked before anything is written) and **export**
+- **Reports** (win rate, days to win or lose, cost per won and lost deal, open pipeline) and an **audit log**
+- **Privacy requests**: find everything held about an email address, download it as one JSON file, or erase it (sent invoices and signed documents are kept)
+- **Backups**: the CRM backs itself up every night and keeps each backup for 7, 30 or 90 days; an Admin can back up at any moment, download a backup, or restore one to undo a mistake ([docs/backups.md](docs/backups.md))
+- **Records API**: read and change leads, contacts, companies and deals from your own tools, with keys that act as one person and see only what that person sees ([docs/api.md](docs/api.md))
 
 ## Settings
 
