@@ -21,27 +21,60 @@ jobs:
         with:
           fetch-depth: 0
 
+      # A pull request that changes only docs (Markdown, docs/, licences, issue and PR templates) skips the build,
+      # tests and smoke test: nothing in them is read by the app or its tests. The job still runs and the secret
+      # scan still checks every commit, so the required check passes or fails as usual. Pushes to master and
+      # release tags always run everything.
+      - name: Docs-only pull request?
+        id: scope
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          changed="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
+          [ -n "$changed" ] || { echo "docs_only=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          code="$(printf '%s\n' "$changed" | grep -vE '(^|/)[^/]+\.md$|^docs/|^LICENSE-(APACHE|MIT)$|^\.github/ISSUE_TEMPLATE/' || true)"
+          if [ -z "$code" ]; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Only docs changed; build, tests and smoke test are skipped."
+          else
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.scope.outputs.docs_only != 'true'
         with:
           node-version: 26
           cache: npm
 
-      - run: npm ci --ignore-scripts
-      - run: npm rebuild workerd esbuild
-      - run: npm run build:web
-      - run: npm run typecheck
-      - run: npm test
-      - run: npx wrangler deploy --dry-run --outdir dist
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npm ci --ignore-scripts
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npm rebuild workerd esbuild
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npm run build:web
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npm run typecheck
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npm test
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npx wrangler deploy --dry-run --outdir dist
 
       # End to end: local wrangler dev with throwaway secrets. AUTH_SECRET is random per run; the Turnstile
       # secret is Cloudflare's documented always-pass test secret. Nothing real is used or stored.
-      - run: printf 'AUTH_SECRET=%s\nTURNSTILE_SECRET=1x0000000000000000000000000000000AA\n' "$(openssl rand -hex 32)" > .dev.vars
-      - run: npx playwright install --with-deps chromium
-      - run: npm run e2e
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: printf 'AUTH_SECRET=%s\nTURNSTILE_SECRET=1x0000000000000000000000000000000AA\n' "$(openssl rand -hex 32)" > .dev.vars
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npx playwright install --with-deps chromium
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npm run e2e
 
       # The deploy script must at least parse, and the smoke test it ends with must pass against a fresh local Worker.
-      - run: bash -n deploy.sh install.sh && node --check scripts/deploy.mjs
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: bash -n deploy.sh install.sh && node --check scripts/deploy.mjs
       - name: Smoke test (local wrangler dev)
+        if: steps.scope.outputs.docs_only != 'true'
         run: |
           npx wrangler d1 migrations apply DB --local
           npx wrangler dev --port 8788 > wrangler-smoke.log 2>&1 &
